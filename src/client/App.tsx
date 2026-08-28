@@ -8,6 +8,7 @@ import AdminPanel from './components/AdminPanel.js';
 import AdventurerRoster from './components/AdventurerRoster.js';
 import VolumeControl from './components/VolumeControl.js';
 import { fullRefreshQuestPwa } from './pwa.js';
+import CampaignVault from './components/CampaignVault.js';
 
 const API_URL = import.meta.env.VITE_API_URL || '';
 const SOCKET_URL = import.meta.env.VITE_SOCKET_URL || 'https://pi5.tailecb90f.ts.net';
@@ -20,7 +21,7 @@ interface Player {
   token: string;
 }
 
-type View = 'login' | 'campaigns' | 'roster' | 'create-character' | 'game' | 'admin';
+type View = 'login' | 'campaigns' | 'roster' | 'create-character' | 'game' | 'admin' | 'vault';
 
 export default function App() {
   const [player, setPlayer] = useState<Player | null>(null);
@@ -123,6 +124,7 @@ export default function App() {
               AI Dungeon Master &mdash; AD&D 2nd Edition
             </span>
           </div>
+          {player && <button onClick={() => setView('vault')} className="rounded border border-leather/25 px-2 py-1 text-xs font-heading text-leather-dark">Campaign</button>}
           <div className="flex items-center gap-3">
             <VolumeControl />
             {player && (
@@ -161,6 +163,7 @@ export default function App() {
           </div>
         </div>
       </header>
+      {view === 'vault' && player && <CampaignVault apiUrl={API_URL} token={player.token} onBack={() => setView('campaigns')} />}
 
       {/* Main Content */}
       <main className={view === 'game' ? '' : 'mx-auto max-w-7xl px-3 py-3 sm:px-6 sm:py-6'}>
