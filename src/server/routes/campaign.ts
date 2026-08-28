@@ -298,6 +298,18 @@ export function createCampaignRoutes(db: Database, io: SocketServer): Router {
     res.json({ ok: true, data: { text } });
   });
 
+  router.post('/:id/chatgpt-update', requireAuth, (req: any, res) => {
+    const campaignId = req.params.id;
+    const membership = get(db, 'SELECT 1 FROM campaign_players WHERE campaign_id = ? AND player_id = ?', [campaignId, req.player.id]);
+    const update = String(req.body?.update || '').trim();
+    if (!membership) return res.status(404).json({ ok: false, error: 'Campaign not found' });
+    if (!update || update.length > 12000) return res.status(400).json({ ok: false, error: 'A session update of up to 12,000 characters is required' });
+    run(db, 'INSERT INTO game_log (id, campaign_id, type, actor, content) VALUES (?, ?, ?, ?, ?)', [
+      uuid(), campaignId, 'dm_response', 'ChatGPT session update', update,
+    ]);
+    res.json({ ok: true });
+  });
+
   // Generate AI session journal
   router.post('/:id/journal/generate', requireAuth, async (req: any, res) => {
     const campaign = get(db, 'SELECT * FROM campaigns WHERE id = ?', [req.params.id]) as any;
