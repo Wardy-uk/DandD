@@ -4,6 +4,7 @@ import CharacterSheet from './CharacterSheet.js';
 import CampaignMap from './CampaignMap.js';
 import TownView from './TownView.js';
 import { playSound, setAmbience } from '../audio/audioEngine.js';
+import ChatGptUpdate from './ChatGptUpdate.js';
 
 // ─── Narration text analysis ──────────────────────────────────────────────────
 
@@ -293,6 +294,7 @@ export default function GameView({ apiUrl, player, campaignId, characterId, sock
   const [activeContracts, setActiveContracts] = useState<ActiveContract[]>([]);
   const [contractsOpen, setContractsOpen] = useState(false);
   const [contextStatus, setContextStatus] = useState('');
+  const [showChatGptUpdate, setShowChatGptUpdate] = useState(false);
   const [rivalEncounter, setRivalEncounter] = useState<{
     rivalId: string; rivalName: string; rivalSize: number;
     rivalRelation: string; rivalStrength: number; leaderName: string;
@@ -887,8 +889,12 @@ export default function GameView({ apiUrl, player, campaignId, characterId, sock
           <button onClick={copyChatGptContext} className="flex-shrink-0 rounded border border-leather/25 px-2 py-1 text-[10px] font-heading uppercase tracking-wide text-leather-dark">
             ChatGPT
           </button>
+          <button onClick={() => setShowChatGptUpdate(true)} className="flex-shrink-0 rounded border border-leather/25 px-2 py-1 text-[10px] font-heading uppercase tracking-wide text-leather-dark">
+            Import
+          </button>
         </div>
         {contextStatus && <div className="absolute right-3 top-12 z-20 rounded bg-leather-dark px-2 py-1 text-xs text-parchment-light">{contextStatus}</div>}
+        {showChatGptUpdate && <ChatGptUpdate apiUrl={apiUrl} campaignId={campaignId} token={player.token} onClose={() => setShowChatGptUpdate(false)} />}
 
         {/* ── Scene strip ── */}
         {currentScene && (
