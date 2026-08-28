@@ -18,6 +18,7 @@ import { createGameRoutes } from './routes/game.js';
 import { createAiRoutes } from './routes/ai.js';
 import { createAdminRoutes } from './routes/admin.js';
 import { createTownRoutes } from './routes/town.js';
+import { createCampaignVaultRoutes } from './routes/campaignVault.js';
 import { setupSocketHandlers } from './socket.js';
 import { healthCheck as ollamaHealthCheck } from './ai/ollama.js';
 import { startNightlyGrowthScheduler } from './ai/scheduler.js';
@@ -65,6 +66,7 @@ async function start() {
   app.use('/api/ai', createAiRoutes());
   app.use('/api/admin', createAdminRoutes(db));
   app.use('/api/town', createTownRoutes(db, io));
+  app.use('/api/campaign-vault', createCampaignVaultRoutes(db));
 
   // ─── Health ─────────────────────────────────────────────────────────────────
 
