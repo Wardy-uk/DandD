@@ -268,6 +268,36 @@ export function createCampaignRoutes(db: Database, io: SocketServer): Router {
     }
   });
 
+  router.get('/:id/chatgpt-context', requireAuth, (req: any, res) => {
+    const id = req.params.id;
+    const campaign = get(db, 'SELECT * FROM campaigns WHERE id = ?', [id]) as any;
+    const member = get(db, 'SELECT 1 FROM campaign_players WHERE campaign_id = ? AND player_id = ?', [id, req.player.id]);
+    if (!campaign || !member) return res.status(404).json({ ok: false, error: 'Campaign not found' });
+    const scene = campaign.current_scene_id ? get(db, 'SELECT name, brief, notes FROM scenes WHERE id = ?', [campaign.current_scene_id]) as any : null;
+    const party = all(db, 'SELECT name, race, char_class, level, hp, max_hp, conditions FROM characters WHERE campaign_id = ? AND status != ?', [id, 'dead']) as any[];
+    const logs = all(db, 'SELECT actor, content FROM game_log WHERE campaign_id = ? ORDER BY timestamp DESC LIMIT 12', [id]) as any[];
+    const text = [
+      '# Campaign Session Context',
+      'You are the DM for this ongoing AD&D 2e campaign. Continue from this state, ask for rolls where appropriate, and offer clear choices.',
+      '',
+      'Campaign: ' + campaign.name,
+      'Setting: ' + (campaign.setting || 'Unspecified'),
+      'Session: ' + (campaign.session_number || 1),
+      scene ? 'Current scene: ' + scene.name : 'Current scene: Unknown',
+      scene?.brief ? 'Scene brief: ' + scene.brief : '',
+      scene?.notes ? 'Scene notes: ' + scene.notes : '',
+      '',
+      '## Party',
+      ...party.map(p => '- ' + p.name + ': level ' + p.level + ' ' + p.race + ' ' + p.char_class + '; HP ' + p.hp + '/' + p.max_hp + (JSON.parse(p.conditions || '[]').length ? '; ' + JSON.parse(p.conditions || '[]').join(', ') : '')),
+      '',
+      '## Recent Chronicle',
+      ...(logs.reverse().length ? logs.reverse().map(log => '- ' + (log.actor || 'DM') + ': ' + log.content) : ['- No events recorded yet.']),
+      '',
+      'Establish the immediate situation, then ask what the party does.',
+    ].filter(Boolean).join('\n');
+    res.json({ ok: true, data: { text } });
+  });
+
   // Generate AI session journal
   router.post('/:id/journal/generate', requireAuth, async (req: any, res) => {
     const campaign = get(db, 'SELECT * FROM campaigns WHERE id = ?', [req.params.id]) as any;

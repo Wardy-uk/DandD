@@ -292,6 +292,7 @@ export default function GameView({ apiUrl, player, campaignId, characterId, sock
   const [townName, setTownName] = useState<string>('');
   const [activeContracts, setActiveContracts] = useState<ActiveContract[]>([]);
   const [contractsOpen, setContractsOpen] = useState(false);
+  const [contextStatus, setContextStatus] = useState('');
   const [rivalEncounter, setRivalEncounter] = useState<{
     rivalId: string; rivalName: string; rivalSize: number;
     rivalRelation: string; rivalStrength: number; leaderName: string;
@@ -573,6 +574,19 @@ export default function GameView({ apiUrl, player, campaignId, characterId, sock
     playSound('action_submit');
     socket.emit('game:action', { campaignId, action: inputText });
     setInputText('');
+  };
+
+  const copyChatGptContext = async () => {
+    try {
+      const response = await fetch(apiUrl + '/api/campaigns/' + campaignId + '/chatgpt-context', { headers });
+      const data = await response.json();
+      if (!data.ok) throw new Error(data.error || 'Could not prepare campaign context');
+      await navigator.clipboard.writeText(data.data.text);
+      setContextStatus('Context copied');
+    } catch (error) {
+      setContextStatus(error instanceof Error ? error.message : 'Could not copy context');
+    }
+    window.setTimeout(() => setContextStatus(''), 3000);
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
@@ -870,7 +884,11 @@ export default function GameView({ apiUrl, player, campaignId, characterId, sock
           ) : (
             <span className="flex-1 font-heading text-sm text-ink-faint">Adventure</span>
           )}
+          <button onClick={copyChatGptContext} className="flex-shrink-0 rounded border border-leather/25 px-2 py-1 text-[10px] font-heading uppercase tracking-wide text-leather-dark">
+            ChatGPT
+          </button>
         </div>
+        {contextStatus && <div className="absolute right-3 top-12 z-20 rounded bg-leather-dark px-2 py-1 text-xs text-parchment-light">{contextStatus}</div>}
 
         {/* ── Scene strip ── */}
         {currentScene && (
