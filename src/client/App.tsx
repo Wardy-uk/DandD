@@ -11,7 +11,7 @@ import { fullRefreshQuestPwa } from './pwa.js';
 import CampaignVault from './components/CampaignVault.js';
 
 const API_URL = import.meta.env.VITE_API_URL || '';
-const SOCKET_URL = import.meta.env.VITE_SOCKET_URL || 'https://pi5.tailecb90f.ts.net';
+const SOCKET_URL = import.meta.env.VITE_SOCKET_URL || 'https://pi-apps.tailecb90f.ts.net';
 
 interface Player {
   id: string;

@@ -7,7 +7,7 @@
 
 [[redirects]]
   from = "/api/*"
-  to = "https://pi5.tailecb90f.ts.net/quest/api/:splat"
+  to = "https://pi-apps.tailecb90f.ts.net/quest/api/:splat"
   status = 200
   force = true
 
