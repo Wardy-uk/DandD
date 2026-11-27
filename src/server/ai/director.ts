@@ -5,7 +5,7 @@
  */
 
 import { v4 as uuid } from 'uuid';
-import { generate, chat, quickGenerate } from './ollama.js';
+import { generate, chat, quickGenerate } from './claude.js';
 import { DM_SYSTEM_PROMPT } from './prompts.js';
 import { getDb } from '../db/schema.js';
 import { run } from '../db/helpers.js';

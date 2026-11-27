@@ -42,7 +42,7 @@ import {
   updateCompanionRelationships,
 } from './game/companions.js';
 import { returnToTown } from './game/town.js';
-import { generate, generateStream } from './ai/ollama.js';
+import { generate, generateStream } from './ai/claude.js';
 import { aiDirector } from './ai/director.js';
 import { getCompanionReaction, inferReactionTrigger } from './game/companionReactions.js';
 import { resolveStarterSetPiece } from './game/starterPacks.js';

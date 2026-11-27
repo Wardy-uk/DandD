@@ -18,7 +18,7 @@ interface AppSettings {
 }
 
 interface RuntimeInfo {
-  ollamaReachable: boolean;
+  aiReachable: boolean;
   models: string[];
   activeModel: string;
   fastModel: string;
@@ -473,7 +473,7 @@ export default function AdminPanel({ apiUrl, player }: Props) {
                 {runtime && (
                   <div className="space-y-3 text-sm font-body text-ink-light">
                     <RuntimeRow label="Mode" value={runtime.runtimeMode} />
-                    <RuntimeRow label="Ollama" value={runtime.ollamaReachable ? 'reachable' : 'offline'} />
+                    <RuntimeRow label="Claude API" value={runtime.aiReachable ? 'reachable' : 'offline'} />
                     <RuntimeRow label="Main model" value={runtime.activeModel} />
                     <RuntimeRow label="Fast model" value={runtime.fastModel} />
                     <RuntimeRow label="Nightly growth hour" value={`${runtime.nightlyGrowthHourUtc}:00 UTC`} />

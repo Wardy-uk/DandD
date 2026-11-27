@@ -21,7 +21,7 @@ import {
 } from '../../shared/campaignModes.js';
 import { buildCampaignMapIntel } from '../game/mapIntel.js';
 import { getChronicle } from '../game/chronicle.js';
-import { generate } from '../ai/ollama.js';
+import { generate } from '../ai/claude.js';
 import { seedCampaignStarterPack } from '../game/starterPacks.js';
 import { runNightlyGrowth } from '../ai/nightlyGrowth.js';
 

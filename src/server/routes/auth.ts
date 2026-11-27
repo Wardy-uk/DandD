@@ -10,6 +10,12 @@ import type { Database } from 'sql.js';
 import { get, all, run } from '../db/helpers.js';
 import { getAppSettings } from '../db/settings.js';
 
+// The fallback is for local development only. In production a missing secret
+// would mean anyone could sign their own login (the fallback is in this repo),
+// so refuse to start instead (27 Nov 2026: pi5 ran on the fallback for months).
+if (!process.env.JWT_SECRET && process.env.NODE_ENV === 'production') {
+  throw new Error('JWT_SECRET is not set; refusing to start in production');
+}
 const JWT_SECRET = process.env.JWT_SECRET || 'quest-dm-secret-change-in-production';
 
 export function createAuthRoutes(db: Database): Router {

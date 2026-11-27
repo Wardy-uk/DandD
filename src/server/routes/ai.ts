@@ -4,7 +4,7 @@
 
 import { Router } from 'express';
 import { aiDirector } from '../ai/director.js';
-import { healthCheck, listModels } from '../ai/ollama.js';
+import { healthCheck, listModels } from '../ai/claude.js';
 
 export function createAiRoutes(): Router {
   const router = Router();
@@ -22,11 +22,11 @@ export function createAiRoutes(): Router {
     });
   });
 
-  // Ollama health
+  // Claude API health
   router.get('/health', async (_req, res) => {
     const ok = await healthCheck();
     const models = ok ? await listModels() : [];
-    res.json({ ok: true, data: { ollama: ok, models } });
+    res.json({ ok: true, data: { ai: ok, models } });
   });
 
   return router;

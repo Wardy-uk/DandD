@@ -10,7 +10,7 @@ import { authMiddleware, requireAuth } from './auth.js';
 import { assessCampaignReadiness, runNightlyGrowth as runContentGrowth } from '../ai/nightlyGrowth.js';
 import { runNightlyGrowth as runWorldGrowth, getNightlyLog } from '../game/nightlyGrowth.js';
 import { getAppSettings, updateAppSettings } from '../db/settings.js';
-import { healthCheck, listModels } from '../ai/ollama.js';
+import { healthCheck, listModels, AI_MODEL, AI_FAST_MODEL } from '../ai/claude.js';
 
 function requireAdmin(req: any, res: any, next: any) {
   if (!req.player) {
@@ -93,18 +93,18 @@ export function createAdminRoutes(db: Database): Router {
 
   router.get('/settings', requireAuth, requireAdmin, async (_req: any, res) => {
     const settings = getAppSettings(db);
-    const ollamaOk = await healthCheck();
-    const models = ollamaOk ? await listModels() : [];
+    const aiOk = await healthCheck();
+    const models = aiOk ? await listModels() : [];
 
     res.json({
       ok: true,
       data: {
         settings,
         runtime: {
-          ollamaReachable: ollamaOk,
+          aiReachable: aiOk,
           models,
-          activeModel: process.env.OLLAMA_MODEL || 'qwen2.5:7b',
-          fastModel: process.env.OLLAMA_FAST_MODEL || 'qwen2.5:3b',
+          activeModel: AI_MODEL,
+          fastModel: AI_FAST_MODEL,
           nightlyGrowthHourUtc: Number(process.env.NIGHTLY_GROWTH_HOUR_UTC || 3),
           runtimeMode: 'deterministic',
         },
