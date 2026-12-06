@@ -6,7 +6,10 @@ import { BOUNTY_ATTACK, BOUNTY_KILL, BOUNTY_PER_LEVEL, NPC_REPLACE_MS, WANTED_MS
 import type { FightState } from '../rules/fight.ts';
 import { npcName } from '../world/names.ts';
 import { LANE_LENGTH, SQUARE_HALF, regionPlan } from '../world/regions.ts';
+import type { PlacePlan, SiteKind } from '../world/regions.ts';
+import { INHABITED, SITE_RADIUS, regionSites } from '../world/sites.ts';
 import { isWalkable, regionOfTile } from '../world/tiles.ts';
+import type { Entity } from '../rules/life.ts';
 import { tx } from './db.ts';
 import type { Adv, Game } from './game.ts';
 
@@ -22,13 +25,14 @@ const WANTS = ['coin', 'news from the road', 'a quiet life', 'revenge on a neigh
 
 export interface Npc {
   id: number;
-  /** The settlement they belong to; null for an NPC out in the world (none yet: phase 3b). */
+  /** The settlement or site they belong to; null for road folk out in the world (phase 3b). */
   placeId: string | null;
   slot: number;
   role: Role;
   name: string;
   namedBy: 'template' | 'dm';
-  traits: { manner?: string; wants?: string };
+  /** title: what they are, when the role says too little ("farmer", "headman", "pilgrim"). */
+  traits: { manner?: string; wants?: string; title?: string };
   x: number;
   y: number;
   alive: boolean;
@@ -99,6 +103,61 @@ interface Slot {
 
 /** NPCs stand within this distance (tiles, straight line) of the settlement's centre: in sight from the square. */
 export const FOLK_RADIUS = 8;
+
+/** What to call an NPC's job: their title when they have one, else their role. */
+export function npcLabel(n: { role: Role; traits?: { title?: string } }): string {
+  return n.traits?.title ?? ROLE_LABEL[n.role];
+}
+
+/** Who lives or works at each kind of inhabited site (phase 3b), with their titles. */
+const SITE_FOLK: Record<string, Array<{ role: Role; title: string; chance?: number }>> = {
+  hamlet: [
+    { role: 'shopkeeper', title: 'trader' },
+    { role: 'board_keeper', title: 'headman' },
+    { role: 'local', title: 'villager' },
+    { role: 'local', title: 'villager', chance: 0.7 },
+    { role: 'local', title: 'villager', chance: 0.4 },
+  ],
+  farmstead: [{ role: 'local', title: 'farmer' }, { role: 'local', title: 'farmhand', chance: 0.5 }],
+  mill: [{ role: 'local', title: 'miller' }, { role: 'local', title: 'miller’s boy', chance: 0.4 }],
+  camp: [{ role: 'local', title: 'hunter' }, { role: 'local', title: 'charcoal burner', chance: 0.6 }],
+  shrine: [{ role: 'local', title: 'shrine keeper' }],
+  watchtower: [{ role: 'guard', title: 'warden' }, { role: 'guard', title: 'warden', chance: 0.5 }],
+};
+
+/**
+ * Who is at an inhabited site (phase 3b), where they stand and their template
+ * names. Pure and deterministic from (seed, place, the tiles), like
+ * settlementFolk: walkable tiles of the site's own footprint, doors first,
+ * never two on one tile, given names unique at the site.
+ */
+export function siteFolk(seed: number, place: PlacePlan, terrainAt: (x: number, y: number) => number): Array<Slot & { name: string; title: string }> {
+  const kind = place.kind as SiteKind;
+  const r = SITE_RADIUS[kind] ?? 2;
+  const taken = new Set<string>([`${place.x},${place.y}`]);
+  const ring: Array<[number, number]> = [];
+  for (let d = 1; d <= r + 1; d++) {
+    for (let dy = -d; dy <= d; dy++) for (let dx = -d; dx <= d; dx++) if (Math.max(Math.abs(dx), Math.abs(dy)) === d) ring.push([place.x + dx, place.y + dy]);
+  }
+  const doors: Array<[number, number]> = place.buildings.map((b) => [b.doorX, b.doorY]);
+  const free = (x: number, y: number): boolean => isWalkable(terrainAt(x, y)) && !taken.has(`${x},${y}`);
+  const out: Array<Slot & { name: string; title: string }> = [];
+  const given = new Set<string>();
+  let roll = strHash(`${seed}:${place.id}:who`);
+  for (const f of SITE_FOLK[kind] ?? []) {
+    roll = Math.imul(roll ^ (roll >>> 13), 2654435761) >>> 0;
+    if (f.chance !== undefined && (roll % 1000) / 1000 >= f.chance) continue;
+    const spot = [...(out.length < doors.length ? [doors[out.length]] : []), ...ring].find(([x, y]) => free(x, y));
+    if (!spot) continue;
+    taken.add(`${spot[0]},${spot[1]}`);
+    const slot = out.length;
+    let name = npcName(strHash(`${seed}:${place.id}:${slot}:0`));
+    for (let gen = 1; gen < 50 && given.has(givenName(name)); gen++) name = npcName(strHash(`${seed}:${place.id}:${slot}:${gen}`));
+    given.add(givenName(name));
+    out.push({ slot, role: f.role, x: spot[0], y: spot[1], name, title: f.title });
+  }
+  return out;
+}
 
 /** The given name of "First Last". */
 export function givenName(name: string): string {
@@ -173,10 +232,24 @@ export class NpcManager {
     return npcName(strHash(`${this.game.seed}:${placeId}:${slot}:${gen}`));
   }
 
-  /** Makes NPCs for every settlement someone has found (cheap: a few rows each). For boot and old saves. */
+  /** Makes NPCs for every settlement and inhabited site someone has found (cheap: a few rows each). For boot and old saves. */
   ensureDiscovered(): void {
-    const rows = this.game.ctx.db.prepare("SELECT id FROM places WHERE kind = 'settlement' AND discovered_at IS NOT NULL").all() as Array<{ id: string }>;
+    const kinds = ['settlement', ...INHABITED].map((k) => `'${k}'`).join(', ');
+    const rows = this.game.ctx.db.prepare(`SELECT id FROM places WHERE kind IN (${kinds}) AND discovered_at IS NOT NULL`).all() as Array<{ id: string }>;
     for (const r of rows) this.ensure(r.id);
+  }
+
+  /** Road folk someone hailed (phase 3b): an NPC row with no place, standing where the roamer is. */
+  makeRoadFolk(e: Entity, title: string): number {
+    const h = strHash(`${this.game.seed}:road:${e.id}:${e.bornAt}`);
+    const role: Role = e.kind === 'patrol' ? 'guard' : 'local';
+    const name = e.name.split(',')[0];
+    const traits = JSON.stringify({ manner: MANNERS[h % MANNERS.length], wants: WANTS[(h >>> 8) % WANTS.length], title });
+    return Number(
+      this.game.ctx.db
+        .prepare("INSERT INTO npcs (place_id, slot, role, name, named_by, traits, x, y, created_at) VALUES (NULL, 0, ?, ?, 'template', ?, ?, ?, ?)")
+        .run(role, name, traits, e.x, e.y, this.now().toISOString()).lastInsertRowid,
+    );
   }
 
   /**
@@ -186,17 +259,22 @@ export class NpcManager {
    */
   ensure(placeId: string): Npc[] {
     const db = this.game.ctx.db;
-    const place = db.prepare("SELECT id, x, y FROM places WHERE id = ? AND kind = 'settlement'").get(placeId) as { id: string; x: number; y: number } | undefined;
-    if (!place) return [];
+    const place = db.prepare('SELECT id, kind, x, y FROM places WHERE id = ?').get(placeId) as { id: string; kind: string; x: number; y: number } | undefined;
+    if (!place || (place.kind !== 'settlement' && !INHABITED.has(place.kind as SiteKind))) return [];
     let rows = this.rows(placeId);
     const nowIso = this.now().toISOString();
     if (rows.length === 0) {
-      const slots = settlementFolk(this.game.seed, placeId, place.x, place.y, this.game.terrainAt);
+      let slots: Array<Slot & { name: string; title?: string }>;
+      if (place.kind === 'settlement') slots = settlementFolk(this.game.seed, placeId, place.x, place.y, this.game.terrainAt);
+      else {
+        const plan = regionSites(this.game.seed, regionOfTile(place.x), regionOfTile(place.y)).find((p) => p.id === placeId);
+        slots = plan ? siteFolk(this.game.seed, plan, this.game.terrainAt) : [];
+      }
       tx(db, () => {
         const ins = db.prepare("INSERT INTO npcs (place_id, slot, role, name, named_by, traits, x, y, created_at) VALUES (?, ?, ?, ?, 'template', ?, ?, ?, ?)");
         for (const s of slots) {
           const h = strHash(`${this.game.seed}:${placeId}:${s.slot}:traits`);
-          ins.run(placeId, s.slot, s.role, s.name, JSON.stringify({ manner: MANNERS[h % MANNERS.length], wants: WANTS[(h >>> 8) % WANTS.length] }), s.x, s.y, nowIso);
+          ins.run(placeId, s.slot, s.role, s.name, JSON.stringify({ manner: MANNERS[h % MANNERS.length], wants: WANTS[(h >>> 8) % WANTS.length], ...(s.title ? { title: s.title } : {}) }), s.x, s.y, nowIso);
         }
       });
       rows = this.rows(placeId);
@@ -239,23 +317,27 @@ export class NpcManager {
     return r ? fromRow(r) : null;
   }
 
-  /** The settlement an adventurer stands in, with its NPCs ensured. */
-  here(a: Adv): { placeId: string; name: string; npcs: Npc[] } | null {
-    const town = this.game.settlementAt(a);
-    if (!town) return null;
-    return { placeId: town.id, name: town.name, npcs: this.ensure(town.id) };
+  /** The settlement, hamlet or inhabited site an adventurer is at, with its NPCs ensured. */
+  here(a: Adv): { placeId: string; name: string; kind: string; npcs: Npc[] } | null {
+    const where = this.game.localPlace(a);
+    if (!where) return null;
+    return { placeId: where.id, name: where.name, kind: where.kind, npcs: this.ensure(where.id) };
   }
 
-  /** Living NPCs of a settlement for the map: what anyone can see. */
-  publicAt(placeId: string): Array<{ id: number; placeId: string | null; name: string; role: Role; x: number; y: number }> {
+  private publicRow(r: NpcRow): { id: number; placeId: string | null; name: string; role: Role; title: string | null; x: number; y: number } {
+    return { id: Number(r.id), placeId: r.place_id, name: r.name, role: r.role, title: fromRow(r).traits.title ?? null, x: r.x, y: r.y };
+  }
+
+  /** Living NPCs of a settlement or site for the map: what anyone can see. */
+  publicAt(placeId: string): Array<{ id: number; placeId: string | null; name: string; role: Role; title: string | null; x: number; y: number }> {
     return this.rows(placeId)
       .filter((r) => r.alive === 1)
-      .map((r) => ({ id: Number(r.id), placeId: r.place_id, name: r.name, role: r.role, x: r.x, y: r.y }));
+      .map((r) => this.publicRow(r));
   }
 
-  /** Every living NPC in every settlement that has been entered. */
-  publicAll(): Array<{ id: number; placeId: string | null; name: string; role: Role; x: number; y: number }> {
-    return (this.game.ctx.db.prepare('SELECT * FROM npcs WHERE alive = 1 ORDER BY place_id, slot').all() as unknown as NpcRow[]).map((r) => ({ id: Number(r.id), placeId: r.place_id, name: r.name, role: r.role, x: r.x, y: r.y }));
+  /** Every living NPC in every settlement and site that has been entered (road folk are drawn as roamers, not here). */
+  publicAll(): Array<{ id: number; placeId: string | null; name: string; role: Role; title: string | null; x: number; y: number }> {
+    return (this.game.ctx.db.prepare('SELECT * FROM npcs WHERE alive = 1 AND place_id IS NOT NULL ORDER BY place_id, slot').all() as unknown as NpcRow[]).map((r) => this.publicRow(r));
   }
 
   /** The living NPC who runs a service here, or why it is shut. */
@@ -403,6 +485,10 @@ export class NpcManager {
     const n = this.get(npcId);
     if (!n || !n.alive) return;
     this.game.ctx.db.prepare('UPDATE npcs SET alive = 0, died_at = ?, killed_by = ? WHERE id = ?').run(this.now().toISOString(), byAdvId, npcId);
+    // Phase 3b: a killing is news.
+    const killer = byAdvId === null ? null : this.game.adv(byAdvId);
+    const place = n.placeId ? this.game.placeInfo(n.placeId) : null;
+    if (killer && place) this.game.living.record('npc_death', place.x, place.y, place.id, `${n.name} the ${npcLabel(n)} of ${place.name} was killed by ${killer.name}.`);
     if (n.placeId) this.game.emit({ to: 'all', msg: { t: 'npcs', placeId: n.placeId, npcs: this.publicAt(n.placeId) } });
   }
 

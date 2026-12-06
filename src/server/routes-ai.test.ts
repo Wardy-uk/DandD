@@ -17,7 +17,7 @@ const env = makeEnv();
 const { ctx, clock } = env;
 clock.set(new Date(2026, 11, 6, 12, 0)); // 6 Dec 2026, local noon (pinned for every call below)
 const fake = fakeTransport();
-const game = new Game(ctx, { seed: 4242, rngSeed: 5, aiTransport: fake });
+const game = new Game(ctx, { seed: 4242, rngSeed: 5, aiTransport: fake, openingScenes: false });
 let pub: Running;
 let admin: Running;
 
@@ -168,7 +168,7 @@ describe('typing to the DM over HTTP', () => {
     game.npcs.ensure(start.id);
     const w = await call(pub.url, 'GET', '/api/world', { cookie: wren.cookie });
     assert.ok(w.body.npcs.length >= 8);
-    assert.ok(w.body.npcs.every((n: Record<string, unknown>) => Object.keys(n).sort().join() === 'id,name,placeId,role,x,y'), 'only what anyone can see');
+    assert.ok(w.body.npcs.every((n: Record<string, unknown>) => Object.keys(n).sort().join() === 'id,name,placeId,role,title,x,y'), 'only what anyone can see (title added in 3b)');
     const bounty = await call(pub.url, 'POST', `/api/adventurers/${ada.id}/bounty`, { cookie: wren.cookie, json: { wanted: 5 } });
     assert.equal(bounty.status, 400);
   });

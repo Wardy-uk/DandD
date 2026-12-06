@@ -119,7 +119,15 @@ export interface FightState {
   status: FightStatus;
   /** Rounds that have started with no foe left standing. */
   aftermath: number;
-  source: { kind: 'wild' } | { kind: 'dungeon'; group: string } | { kind: 'rest' } | { kind: 'npc'; placeId: string };
+  source:
+    | { kind: 'wild' }
+    | { kind: 'dungeon'; group: string }
+    | { kind: 'rest' }
+    | { kind: 'npc'; placeId: string }
+    // Phase 3b: a roamer you could see (a monster band when bandId is set, a site's guardian when siteId is).
+    | { kind: 'roam'; species: string; bandId: number | null; siteId: string | null }
+    // Phase 3b: a happening's fight (its reward is paid to the winners when it ends).
+    | { kind: 'happening'; happening: number };
 }
 
 export interface HeroSpec {

@@ -10,6 +10,7 @@ import { act, addLatecomer, autoMode, autoStep, createFight, parseAction, public
 import type { FightState, FoePlacement, HeroSpec, ItemChange } from '../rules/fight.ts';
 import { rollLoot } from '../rules/items.ts';
 import { MONSTERS, buildEncounter, npcHp, npcTemplate } from '../rules/monsters.ts';
+import type { FoeSpec } from '../rules/monsters.ts';
 import { AUTO_STEP_MS, FIGHT_RADIUS, JOIN_RANGE, LEFT_AFTER_MS } from '../rules/tuning.ts';
 import type { Character } from '../rules/types.ts';
 import { regionDanger } from '../world/regions.ts';
@@ -83,6 +84,26 @@ export class FightManager {
     const kinds = buildEncounter(this.game.rng, danger, heroes.length);
     const taken = new Set(this.game.allAdvs().filter((o) => o.plane === a.plane).map((o) => `${o.x},${o.y}`));
     const foes = placeFoes(this.game.rng, map, a.x, a.y, kinds, (x, y) => chebyshev(x, y, a.x, a.y) <= FIGHT_RADIUS - 2 && this.game.settlementAt({ x, y, plane: a.plane }) === null, taken);
+    if (!foes || foes.length === 0) return false;
+    this.begin(a, heroes, foes, danger, source);
+    return true;
+  }
+
+  /**
+   * Phase 3b: a fight with something you could see on the map: a roamer that
+   * reached you (or you went for it), a monster band, a site's guardian, or a
+   * happening's trouble. The foes stand around (cx, cy) when there is room,
+   * else they come into sight as before. Everyone free within JOIN_RANGE is in
+   * it (a band's fight is shared). The one place these fights start.
+   */
+  startRoamFight(a: Adv, cx: number, cy: number, kinds: readonly FoeSpec[], danger: number, source: FightState['source']): boolean {
+    if (!a.char || a.fightId !== null || kinds.length === 0) return false;
+    const map = this.game.mapOn(a.plane);
+    const heroes = this.nearbyHeroes(a);
+    const taken = new Set(this.game.allAdvs().filter((o) => o.plane === a.plane).map((o) => `${o.x},${o.y}`));
+    const ok = (x: number, y: number): boolean => chebyshev(x, y, a.x, a.y) <= FIGHT_RADIUS - 2 && this.game.settlementAt({ x, y, plane: a.plane }) === null;
+    let foes = placeAround(map, cx, cy, kinds, (x, y) => isWalkable(map.terrainAt(x, y)) && ok(x, y), new Set(taken));
+    if (!foes || foes.length < kinds.length) foes = placeFoes(this.game.rng, map, a.x, a.y, kinds, ok, taken);
     if (!foes || foes.length === 0) return false;
     this.begin(a, heroes, foes, danger, source);
     return true;

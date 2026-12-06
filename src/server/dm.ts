@@ -18,13 +18,17 @@ import { TALK_KINDS, TALK_RULES, checkText, isDifficulty, isSkill, isStat, rollC
 import type { CheckResult, TalkKind } from '../rules/talk.ts';
 import { TABLE_RANGE, TALK_DISCOUNT_MAX, TALK_DISCOUNT_MS, TALK_NEAR, TALK_REWARD_COOLDOWN_MS, TALK_SCARE_MS, TALK_SCARE_TILES } from '../rules/tuning.ts';
 import { CALLING_DEFS } from '../rules/talents.ts';
+import { happeningTemplate, matchOption } from '../rules/happenings.ts';
+import type { HappeningFacts } from '../rules/happenings.ts';
+import { SPECIES } from '../rules/life.ts';
 import { regionDanger } from '../world/regions.ts';
 import { directionTarget } from '../world/direction.ts';
 import { T, regionOfTile } from '../world/tiles.ts';
 import { placeOfPlane } from './dungeons.ts';
 import type { Adv, Game } from './game.ts';
 const WORLD = 'world';
-import { ROLE_LABEL, SERVICE_ROLE } from './npcs.ts';
+import { ROLE_LABEL, SERVICE_ROLE, npcLabel } from './npcs.ts';
+import { HAIL_RANGE } from './life.ts';
 import type { Npc } from './npcs.ts';
 
 export type LineKind = 'player' | 'dm' | 'npc' | 'roll' | 'system';
@@ -59,11 +63,11 @@ export const STORY_PRUNE_EVERY = 100;
 export const RUMOUR_RADIUS = 12;
 
 /**
- * What a scene is about. Only places exist in phase 3; an NPC met on the road
- * or a road happening (phase 3b) becomes another kind here, and scene() and
- * describeSource() are the only places that need to learn about it.
+ * What a scene is about: a place (phase 3); a happening on the road with the
+ * facts the engine owns, and a new adventurer's opening (phase 3b). scene(),
+ * describeSource() and runScene() are the places that know about each.
  */
-export type SceneSource = { kind: 'place'; placeId: string };
+export type SceneSource = { kind: 'place'; placeId: string } | { kind: 'happening'; happening: number; facts: HappeningFacts } | { kind: 'opening' };
 
 type Job =
   | { kind: 'turn'; advId: number; text: string; npcId: number | null; members: number[] }
@@ -101,8 +105,26 @@ export function rumourArea(seed: number, leadId: number, x: number, y: number): 
 }
 
 function sourceKey(s: SceneSource): string {
-  return s.placeId;
+  return s.kind === 'place' ? s.placeId : s.kind === 'happening' ? `h:${s.happening}` : 'opening';
 }
+
+/** First-arrival moods by kind of place and flavour band, so a dungeon never sounds like a town (3a gap). */
+const MOODS: Record<string, readonly string[]> = {
+  settlement: ['Mud, smoke and wary faces.', 'Old walls, older grudges, and someone watching from every door.', 'People here keep odd hours and odder gods.', 'Nothing here is quite what it seems, the people least of all.'],
+  hamlet: ['A handful of houses, a dog, and people who stop talking when you come.', 'A few roofs huddled together against the weather and everything else.', 'Smoke from three chimneys, and charms over every door.', 'The houses lean together as if sharing a secret.'],
+  dungeon: ['Cold air breathes out of the dark, and it smells of old meat.', 'Worked stone goes down into the black, older than anyone remembers.', 'The darkness inside seems to lean towards you.', 'The way down hums, very faintly, like something asleep.'],
+  ruin: ['Tumbled stone, nettles and crows.', 'Broken walls with the shapes of rooms still in them.', 'The stones are scorched in patterns no fire makes.', 'It looks ruined from one side and whole from the other.'],
+  landmark: ['People come here for a reason, and leave things behind.', 'Old enough that nobody remembers who put it here.', 'It hums in your teeth if you stand close.', 'It is bigger than it was from a distance.'],
+  farmstead: ['Thin fields, a stubborn house, a dog that does not like you.', 'A farm hanging on by its fingernails.', 'The crops grow in rings here, and the farmer will not say why.', 'The farm is neat, too neat, and very quiet.'],
+  mill: ['The wheel creaks; flour dust on everything.', 'An old mill, still working, just.', 'The wheel turns even when the water is still.', 'The miller grinds something that is not quite grain.'],
+  camp: ['A fire, a few lean-tos, and people who keep their knives close.', 'A camp of hard people doing hard work.', 'The camp is pitched in a perfect circle.', 'Their fire burns a colour you have not seen before.'],
+  shrine: ['A little roofed shrine, candle stubs and rain.', 'Offerings pile at the shrine: coins, ribbons, teeth.', 'The god here is listening. You can tell.', 'The shrine is warm, and the statue’s eyes follow you.'],
+  watchtower: ['A squat stone tower and a bored warden.', 'The tower watches the road, and the road watches back.', 'The tower’s beacon is lit, though nobody lit it.', 'The tower is taller inside than out.'],
+  cave: ['A dark mouth in the rock, and a smell of animal.', 'The cave goes back further than the light does.', 'Something has scratched marks around the cave mouth.', 'The cave breathes, in and out, slowly.'],
+  wreck: ['A broken hull, ribs to the sky, half sunk.', 'What is left of a boat, and what is left of its crew.', 'The wreck lies far from any water deep enough to sail.', 'The wreck is dry inside, and someone has been sleeping in it.'],
+  gallows: ['A gallows, a crow and a creaking rope.', 'Gallows on the hill, where everyone can see.', 'The gallows has more nooses than the town has thieves.', 'Nobody remembers building the gallows.'],
+  stones: ['A ring of grey stones, lichen and wind.', 'Standing stones, and the grass inside the ring is a different colour.', 'The stones are humming. You are fairly sure of it.', 'There is one more stone every time you count.'],
+};
 
 function ago(fromIso: string, now: number): string {
   const h = Math.max(0, Math.floor((now - Date.parse(fromIso)) / 3_600_000));
@@ -220,7 +242,7 @@ export class DungeonMaster {
     log.push(now);
     this.sayLog.set(a.playerId, log);
     const members = this.tableOf(a);
-    const place = this.game.settlementAt(a)?.id ?? null;
+    const place = this.game.localPlace(a)?.id ?? null;
     this.addLine(members, 'player', a.name, text, place);
     this.push({ kind: 'turn', advId: a.id, text, npcId, members: members.map((m) => m.id) });
     return { ok: true };
@@ -261,7 +283,7 @@ export class DungeonMaster {
     if (job.kind === 'scene') {
       const a = this.game.adv(job.advId);
       const row = this.describeSource(job.source);
-      if (a && row) this.addLine([a], 'dm', 'DM', this.arrivalTemplate(row.name, row.kind, job.first, a), row.placeId);
+      if (a && row) this.addLine([a], 'dm', 'DM', this.sceneTemplate(job.source, row, job.first, a), row.placeId);
     } else if (job.kind === 'region') {
       const a = this.game.adv(job.advId);
       const region = this.game.ctx.db.prepare('SELECT name FROM regions WHERE rx = ? AND ry = ?').get(job.rx, job.ry) as { name: string } | undefined;
@@ -322,7 +344,7 @@ export class DungeonMaster {
     const speaker = this.game.adv(job.advId);
     if (!speaker) return;
     const members = this.tableOf(speaker);
-    const placeId = this.game.settlementAt(speaker)?.id ?? null;
+    const placeId = this.game.localPlace(speaker)?.id ?? null;
     const st: TurnState = { speaker, members, placeId, checks: [], npcId: job.npcId };
     const ai = this.game.ai;
     const now = this.game.ctx.clock().getTime();
@@ -408,17 +430,30 @@ export class DungeonMaster {
         return this.toolRemember(st, i.npc_id, i.note, i.mood);
       case 'open_service':
         return this.toolService(st, i.service);
+      case 'happening':
+        return this.toolHappening(st, i.choice);
       default:
         return { ok: false, text: `Unknown tool ${name}.` };
     }
   }
 
-  /** An NPC present and alive in the speaker's settlement. */
+  /** An NPC present and alive: of the speaker's settlement, hamlet or site, or road folk standing beside them (3b). */
   private presentNpc(st: TurnState, raw: unknown): Npc | null {
-    if (typeof raw !== 'number' || !Number.isInteger(raw) || st.placeId === null) return null;
+    if (typeof raw !== 'number' || !Number.isInteger(raw)) return null;
     const n = this.game.npcs.get(raw);
-    if (!n || !n.alive || n.placeId !== st.placeId) return null;
-    return n;
+    if (!n || !n.alive) return null;
+    if (n.placeId !== null) return st.placeId !== null && n.placeId === st.placeId ? n : null;
+    const at = this.game.life.npcPosition(n.id);
+    return at && Math.max(Math.abs(at[0] - st.speaker.x), Math.abs(at[1] - st.speaker.y)) <= HAIL_RANGE + 1 ? n : null;
+  }
+
+  /** The happening the speaker is at chooses an option (the engine resolves it). */
+  private toolHappening(st: TurnState, choice: unknown): { ok: boolean; text: string } {
+    const h = this.game.happenings.of(st.speaker.id);
+    if (!h || !h.reached) return { ok: false, text: 'There is no happening here to act on.' };
+    const r = this.game.happenings.choose(st.speaker.id, h.id, choice);
+    if (!r.ok) return { ok: false, text: `Not done: ${r.message ?? r.error}.` };
+    return { ok: true, text: `${r.outcome.text}${r.outcome.check ? ` (check ${r.outcome.check.passed ? 'passed' : 'failed'})` : ''}${r.outcome.fight ? ' A fight has started.' : ''}` };
   }
 
   private toolSay(st: TurnState, npcId: unknown, text: unknown): { ok: boolean; text: string } {
@@ -612,7 +647,10 @@ export class DungeonMaster {
       return this.game.fights.startDungeonFight(a, d, stored) ? { ok: true, text: 'Fight started with the group nearby.' } : { ok: false, text: 'Could not engage them.' };
     }
     if (this.game.settlementAt(a)) return { ok: false, text: 'No monsters in the settlement.' };
-    return this.game.fights.startWildFight(a, { kind: 'wild' }) ? { ok: true, text: 'Something answers. Fight started.' } : { ok: false, text: 'Nothing comes.' };
+    // Phase 3b: only something the adventurer can see on the map can be gone for.
+    const e = this.game.life.nearestHostile(a, 12);
+    if (!e) return { ok: false, text: 'Nothing hostile is close enough to go for.' };
+    return this.game.life.engage(a, e) ? { ok: true, text: `Fight started with ${SPECIES[e.kind].label}.` } : { ok: false, text: 'Could not engage them.' };
   }
 
   private toolRemember(st: TurnState, npcRaw: unknown, note: unknown, mood: unknown): { ok: boolean; text: string } {
@@ -689,22 +727,60 @@ export class DungeonMaster {
       }
     }
     const town = g.settlementAt(a);
+    const local = g.localPlace(a);
+    const people = (list: Npc[]): void => {
+      out.push('People here (id | name | what they are | manner | wants | feeling towards this adventurer -3..3 | what they remember):');
+      for (const n of list) {
+        const rel = g.npcs.relation(n.id, a.id);
+        out.push(`- ${n.id} | ${n.name} | ${npcLabel(n)} | ${n.traits.manner ?? '-'} | ${n.traits.wants ?? '-'} | ${rel.disposition} | ${rel.notes.length ? rel.notes.join('; ') : 'never met'}`);
+      }
+    };
+    if (local && !town) {
+      const npcs = g.npcs.ensure(local.id);
+      out.push(`At ${local.name} (a ${local.kind}, id ${local.id}).`);
+      if (npcs.some((x) => x.alive)) people(npcs.filter((x) => x.alive));
+      const dead = npcs.filter((x) => !x.alive);
+      if (dead.length) out.push(`The dead, remembered here: ${dead.map((n) => `${n.name} the ${npcLabel(n)}`).join('; ')}.`);
+    }
+    // Road folk beside the adventurer can be talked to (they get an NPC id the first time).
+    if (a.plane === WORLD) {
+      const folk = g.life.folkNear(a);
+      const listed: Npc[] = [];
+      for (const e of folk) {
+        if (e.npcId === null) e.npcId = g.npcs.makeRoadFolk(e, e.name.split(', ')[1] ?? 'traveller');
+        const n = g.npcs.get(e.npcId);
+        if (n && n.alive) listed.push(n);
+      }
+      if (listed.length) {
+        out.push('On the road beside them:');
+        people(listed);
+      }
+      const seen = g.life.visibleTo(a).entities.filter((e) => e.temper !== 'peaceful').slice(0, 6);
+      if (seen.length) out.push(`In sight: ${seen.map((e) => `${e.band ? `${e.name} (a war band)` : e.label} about ${Math.max(Math.abs(e.x - a.x), Math.abs(e.y - a.y))} tiles ${dirName(e.x - a.x, e.y - a.y)}${e.hostile ? '' : ' (harmless)'}`).join('; ')}.`);
+      const h = g.happenings.of(a.id);
+      if (h && h.reached) {
+        out.push(`HAPPENING here (engine facts): ${h.facts.title}. Who: ${h.facts.who ? `${h.facts.who}, ${h.facts.whoIs}` : 'nobody living'}. ${h.facts.foes.length ? `Trouble that may come: ${h.facts.foeLabel} (${h.facts.foes.length}).` : ''}`);
+        out.push(`Options (for the happening tool): ${h.facts.options.map((o) => `${o.id} = ${o.label}`).join('; ')}.`);
+      }
+    }
     if (town) {
       const npcs = g.npcs.ensure(town.id);
       const wanted = g.npcs.wantedAt(a.id, town.id);
-      out.push(`In the settlement of ${town.name} (id ${town.id}).${wanted ? ` WANTED HERE: bounty ${wanted.bounty} gold. Nobody will trade; guards are hostile.` : ''}`);
-      out.push('People here (id | name | role | manner | wants | feeling towards this adventurer -3..3 | what they remember):');
-      for (const n of npcs.filter((x) => x.alive)) {
-        const rel = g.npcs.relation(n.id, a.id);
-        out.push(`- ${n.id} | ${n.name} | ${ROLE_LABEL[n.role]} | ${n.traits.manner ?? '-'} | ${n.traits.wants ?? '-'} | ${rel.disposition} | ${rel.notes.length ? rel.notes.join('; ') : 'never met'}`);
-      }
+      out.push(`In the ${town.kind} of ${town.name} (id ${town.id}).${wanted ? ` WANTED HERE: bounty ${wanted.bounty} gold. Nobody will trade; guards are hostile.` : ''}`);
+      people(npcs.filter((x) => x.alive));
       const dead = npcs.filter((x) => !x.alive);
-      if (dead.length) out.push(`The dead, remembered here: ${dead.map((n) => `${n.name} the ${ROLE_LABEL[n.role]}, killed ${n.diedAt ? ago(n.diedAt, now) : 'once'}`).join('; ')}.`);
+      if (dead.length) out.push(`The dead, remembered here: ${dead.map((n) => `${n.name} the ${npcLabel(n)}, killed ${n.diedAt ? ago(n.diedAt, now) : 'once'}`).join('; ')}.`);
+      const services = g.servicesAt(town);
+      const shut = g.living.shutReason(town.id);
       const counters = (['shop', 'healer', 'forge', 'board'] as const).map((svc) => {
+        if (!services.includes(svc)) return `${svc} none here`;
+        if (shut) return `${svc} shut (burnt)`;
         const r = g.npcs.service(town.id, svc);
         return `${svc} ${r.ok ? `open (${r.npc.name})` : 'shut'}`;
       });
-      out.push(`Services: ${counters.join(', ')}, courier open.`);
+      out.push(`Services: ${counters.join(', ')}, courier ${services.includes('courier') ? 'open' : 'none here'}.${shut ? ` ${shut}` : ''}`);
+      const news = g.living.newsAt(town.id, now);
+      if (news?.lines.length) out.push(`News and rumours here today: ${news.lines.join(' | ')}`);
       const board = g.jobs.boardAt(a);
       if (board) {
         const taken = new Set(g.jobs.takenToday(a.id));
@@ -728,7 +804,8 @@ export class DungeonMaster {
     out.push(others.length ? `Others at the table (they hear everything): ${others.map((o) => `${o.name}${o.char ? ` (${CALLING_DEFS[o.char.calling].name} ${o.char.level}, ${o.hp}/${maxHp(o.char)} HP)` : ''}`).join(', ')}.` : 'Nobody else is with them.');
     if (npcId !== null) {
       const n = g.npcs.get(npcId);
-      if (n && n.alive && town && n.placeId === town.id) out.push(`The player is addressing ${n.name} (id ${n.id}) directly.`);
+      const here = n && n.alive && (n.placeId === null ? g.life.npcPosition(n.id) !== null : local !== null && n.placeId === local.id);
+      if (n && here) out.push(`The player is addressing ${n.name} (id ${n.id}) directly.`);
     }
     const recent = g.dm.history(a.id, null, HISTORY_LINES).lines;
     if (recent.length) {
@@ -762,12 +839,13 @@ export class DungeonMaster {
     return `${p ? p.name : 'an unfound place'}, about ${d} tiles ${dirName(row.x - a.x, row.y - a.y)}`;
   }
 
-  /** Leads the people of this settlement could share and this adventurer has not heard. */
+  /** Leads the people here (a settlement, hamlet or inhabited site) could share and this adventurer has not heard. */
   availableLeads(a: Adv): Array<{ id: number; text: string; placeId: string }> {
-    const town = this.game.settlementAt(a);
-    if (!town) return [];
-    const rx = regionOfTile(town.x);
-    const ry = regionOfTile(town.y);
+    const local = this.game.localPlace(a);
+    const at = local ? this.game.placeInfo(local.id) : null;
+    if (!at) return [];
+    const rx = regionOfTile(at.x);
+    const ry = regionOfTile(at.y);
     this.game.naming.ensureLore(rx, ry);
     const heard = new Set((this.game.ctx.db.prepare('SELECT lead_id FROM leads_heard WHERE adventurer_id = ?').all(a.id) as Array<{ lead_id: number }>).map((r) => r.lead_id));
     return this.game.naming
@@ -808,10 +886,45 @@ export class DungeonMaster {
 
   templateTurn(st: TurnState, text: string): void {
     const a = st.speaker;
-    const here = this.game.npcs.here(a);
-    const intent: Intent = parseIntent(text, { places: this.game.discoveredPlaces(), npcs: (here?.npcs ?? []).filter((n) => n.alive), target: st.npcId });
     const reply = (t: string): void => this.addLine(this.tableOf(a), 'dm', 'DM', t, st.placeId);
+    // A happening here: its options work as words too.
+    const h = this.game.happenings.of(a.id);
+    if (h && h.reached) {
+      const opt = matchOption(text, h.facts);
+      if (opt) {
+        const r = this.game.happenings.choose(a.id, h.id, opt);
+        if (!r.ok) reply(r.message ?? 'Not now.');
+        return;
+      }
+    }
+    const here = this.game.npcs.here(a);
+    const roadFolk = this.roadFolkNpcs(a);
+    const npcs = [...(here?.npcs ?? []).filter((n) => n.alive), ...roadFolk];
+    const intent: Intent = parseIntent(text, { places: this.game.discoveredPlaces(), npcs, target: st.npcId });
     switch (intent.k) {
+      case 'people':
+        reply(this.peopleText(a, npcs));
+        return;
+      case 'news': {
+        const town = this.game.settlementAt(a);
+        const news = town ? this.game.living.newsAt(town.id) : null;
+        reply(news && news.lines.length ? `The talk in ${town?.name}: ${news.lines.slice(0, 4).join(' ')}` : 'Out here there is nobody to tell you the news. Try a settlement or a hamlet.');
+        return;
+      }
+      case 'services': {
+        const town = this.game.settlementAt(a);
+        if (!town) {
+          reply(`${this.lookText(a)} Tap the map to walk; the Town button appears in a settlement or hamlet with someone to deal with.`);
+          return;
+        }
+        const svcs = this.game.servicesAt(town);
+        const shut = this.game.living.shutReason(town.id);
+        reply(shut ? `${town.name}: ${shut}` : `In ${town.name} you can use the ${svcs.join(', ')} (the Town button), rest safely, and talk to the people here.`);
+        return;
+      }
+      case 'places':
+        reply(this.placesText(a));
+        return;
       case 'travel': {
         const r = a.plane === WORLD ? this.game.requestTravel(a.id, intent.placeId) : ({ ok: false, error: 'in_dungeon' } as const);
         reply(r.ok ? `You set off for ${intent.name}.` : `You cannot find a way to ${intent.name} from here just now.`);
@@ -836,20 +949,58 @@ export class DungeonMaster {
         reply(this.lookText(a));
         return;
       case 'talk': {
-        const n = here?.npcs.find((x) => x.id === intent.npcId);
+        const n = npcs.find((x) => x.id === intent.npcId);
         if (!n) {
           reply('Nobody here answers.');
           return;
         }
         this.game.npcs.met(n.id, a.id);
         const svc = (Object.entries(SERVICE_ROLE) as Array<[Service, string]>).find(([, role]) => role === n.role)?.[0];
-        if (svc && this.openService(a, svc).ok) reply(`${n.name} the ${ROLE_LABEL[n.role]} nods you over.`);
-        else reply(`${n.name} the ${ROLE_LABEL[n.role]} gives you a long look and goes back to what they were doing.`);
+        if (svc && n.placeId !== null && this.openService(a, svc).ok) reply(`${n.name} the ${npcLabel(n)} nods you over.`);
+        else reply(`${n.name} the ${npcLabel(n)} gives you a long look and goes back to what they were doing.`);
         return;
       }
       default:
-        reply('Nothing comes of that. Tap the map to walk, or use the buttons for the town, resting and fights.');
+        reply('Nothing comes of that. Tap the map to walk, or use the buttons for the town, resting and fights. You can also ask who is here, what there is to do, where to go, or for the news.');
     }
+  }
+
+  /** Road folk beside an adventurer, as NPCs (made on first need). */
+  private roadFolkNpcs(a: Adv): Npc[] {
+    if (a.plane !== WORLD) return [];
+    const out: Npc[] = [];
+    for (const e of this.game.life.folkNear(a)) {
+      if (e.npcId === null) e.npcId = this.game.npcs.makeRoadFolk(e, e.name.split(', ')[1] ?? 'traveller');
+      const n = this.game.npcs.get(e.npcId);
+      if (n && n.alive) out.push(n);
+    }
+    return out;
+  }
+
+  /** "Who is worth talking to here?": the people here, by what they do. */
+  peopleText(a: Adv, npcs: Npc[]): string {
+    const where = this.game.localPlace(a);
+    if (!npcs.length) {
+      const seen = a.plane === WORLD ? this.game.life.visibleTo(a).entities.filter((e) => e.temper === 'peaceful') : [];
+      if (seen.length) return `Nobody close enough to talk to. On the road you can see ${seen.slice(0, 3).map((e) => e.name).join(', ')}: walk over and tap them.`;
+      return where ? `Nobody is about at ${where.name} just now.` : 'Nobody out here but you.';
+    }
+    const order: Record<string, number> = { shopkeeper: 0, board_keeper: 1, healer: 2, smith: 3, innkeeper: 4, guard: 6, local: 5 };
+    const list = [...npcs].sort((x, y) => (order[x.role] ?? 9) - (order[y.role] ?? 9)).slice(0, 8);
+    return `${where ? `At ${where.name}: ` : 'Here: '}${list.map((n) => `${n.name} the ${npcLabel(n)}`).join(', ')}. Tap someone on the map (or the Talk button in the town panel) to speak to them.`;
+  }
+
+  /** "Where can I go?": known places nearby, nearest first. */
+  placesText(a: Adv): string {
+    if (a.plane !== WORLD) return 'Below ground. The way out is back the way you came.';
+    const near = this.game
+      .discoveredPlaces()
+      .map((p) => ({ p, d: Math.round(Math.hypot(p.x - a.x, p.y - a.y)) }))
+      .filter((x) => x.d > 2)
+      .sort((x, y) => x.d - y.d)
+      .slice(0, 5);
+    if (!near.length) return 'Nothing found yet nearby. Walk out and the land will show itself; places appear on the map when you see them.';
+    return `Known places: ${near.map(({ p, d }) => `${p.name} (${p.kind}, ${d} tiles ${dirName(p.x - a.x, p.y - a.y)})`).join('; ')}. Say "go to" a place, or use Travel to in Places.`;
   }
 
   lookText(a: Adv): string {
@@ -863,7 +1014,7 @@ export class DungeonMaster {
     const town = g.settlementAt(a);
     if (town) {
       const npcs = g.npcs.ensure(town.id).filter((n) => n.alive && n.role !== 'local' && n.role !== 'guard');
-      parts.push(`${town.name}${npcs.length ? `: ${npcs.map((n) => `${n.name} the ${ROLE_LABEL[n.role]}`).join(', ')}` : ''}.`);
+      parts.push(`${town.name}${npcs.length ? `: ${npcs.map((n) => `${n.name} the ${npcLabel(n)}`).join(', ')}` : ''}.`);
     }
     const near = g
       .discoveredPlaces()
@@ -902,13 +1053,24 @@ export class DungeonMaster {
    * nothing within REPEAT_ARRIVAL_MS of the last visit.
    */
   scene(a: Adv, source: SceneSource): void {
+    if (source.kind !== 'place') {
+      this.push({ kind: 'scene', advId: a.id, source, first: true, members: source.kind === 'opening' ? [a.id] : this.tableOf(a).map((m) => m.id) });
+      return;
+    }
     const v = this.visit(a.id, 'place', sourceKey(source));
     if (!v.first && v.lastAt && this.game.ctx.clock().getTime() - Date.parse(v.lastAt) < REPEAT_ARRIVAL_MS) return;
     this.push({ kind: 'scene', advId: a.id, source, first: v.first, members: this.tableOf(a).map((m) => m.id) });
   }
 
+  /** Phase 3b: a brand-new adventurer's first scene (the DM when the budget allows, else a template). */
+  opening(a: Adv): void {
+    this.scene(a, { kind: 'opening' });
+  }
+
   /** A scene source's name and kind (for prompts and templates), or null if it no longer exists. */
   describeSource(source: SceneSource): { name: string; kind: string; placeId: string | null } | null {
+    if (source.kind === 'happening') return { name: source.facts.title, kind: 'happening', placeId: null };
+    if (source.kind === 'opening') return { name: 'the beginning', kind: 'opening', placeId: null };
     const row = this.game.ctx.db.prepare('SELECT name, kind FROM places WHERE id = ?').get(source.placeId) as { name: string; kind: string } | undefined;
     return row ? { name: row.name, kind: row.kind, placeId: source.placeId } : null;
   }
@@ -1022,34 +1184,72 @@ export class DungeonMaster {
     const members = this.advsOf(job.members).filter((m) => m.plane === a.plane);
     const row = this.describeSource(job.source);
     if (!row) return;
-    const routine = !job.first;
-    const feature = job.first ? 'scene_first_arrival' : 'scene_repeat_arrival';
+    const src = job.source;
+    // Sites (3b) are many: their first arrival is a routine, fast-tier line. So are happenings.
+    const site = src.kind === 'place' && !['settlement', 'dungeon', 'ruin', 'landmark'].includes(row.kind);
+    const routine = !job.first || site || src.kind === 'happening';
+    const feature = src.kind === 'happening' ? 'scene_happening' : src.kind === 'opening' ? 'scene_opening' : site && job.first ? 'scene_site_arrival' : job.first ? 'scene_first_arrival' : 'scene_repeat_arrival';
+    const tier: 'dm' | 'fast' = src.kind === 'opening' || (job.first && !site && src.kind === 'place') ? 'dm' : 'fast';
     let text: string | null = null;
     if (this.mode(routine, a.playerId) === 'ai') {
       const lean = this.game.ai.band() === 'lean';
-      text = await this.narrateCall(
-        feature,
-        a,
-        job.first ? 'dm' : 'fast',
-        job.first
-          ? `${a.name} arrives at ${row.name} (${row.kind}) for the first time. Set the scene in ${lean ? '1 or 2' : '2 to 4'} sentences: what they see, hear and smell, and one thing that catches the eye. No NPC speech.`
-          : `${a.name} is back at ${row.name}. One short sentence noting what has or has not changed.`,
-        job.first ? (lean ? 700 : 1500) : 500,
-        members,
-      );
+      let event: string;
+      if (src.kind === 'happening') {
+        const f = src.facts;
+        event = `${a.name} comes upon a happening on the road: ${f.title}. Engine facts: ${happeningTemplate(f)} Who is there: ${f.who ? `${f.who} (${f.whoIs})` : 'nobody living'}. ${f.foes.length ? `What may come: ${f.foeLabel}.` : ''} Set the scene in ${lean ? '1 or 2' : '2 or 3'} sentences. Do not resolve it, do not list the options (buttons show them), no NPC speech in quotes.`;
+      } else if (src.kind === 'opening') {
+        const town = this.game.settlementAt(a);
+        event = `${a.name} (${a.char ? CALLING_DEFS[a.char.calling].name : 'an adventurer'}) begins their story in ${town?.name ?? 'a settlement'}, at the edge of the known world. In ${lean ? '2' : '3 or 4'} sentences: where they stand, who is about, and one thing that hints at trouble or work nearby. End on something concrete. No NPC speech in quotes.`;
+      } else {
+        event = job.first
+          ? `${a.name} arrives at ${row.name} (${row.kind}) for the first time. Set the scene in ${lean || site ? '1 or 2' : '2 to 4'} sentences: what they see, hear and smell, and one thing that catches the eye. No NPC speech.`
+          : `${a.name} is back at ${row.name}. One short sentence noting what has or has not changed.`;
+      }
+      text = await this.narrateCall(feature, a, tier, event, tier === 'dm' ? (lean ? 700 : 1500) : 600, members);
     } else if (this.game.ai.available() && this.game.ai.band() === 'capped') {
       this.game.ai.skipped(feature, a.playerId, a.id);
     }
-    text ??= this.arrivalTemplate(row.name, row.kind, job.first, a);
+    text ??= this.sceneTemplate(src, row, job.first, a);
     this.addLine(members.length ? members : [a], 'dm', 'DM', text, row.placeId);
+  }
+
+  /** The template for a scene of any source (when there is no AI, or it is over budget). */
+  sceneTemplate(src: SceneSource, row: { name: string; kind: string }, first: boolean, a: Adv): string {
+    if (src.kind === 'happening') return happeningTemplate(src.facts);
+    if (src.kind === 'opening') return this.openingTemplate(a);
+    return this.arrivalTemplate(row.name, row.kind, first, a);
+  }
+
+  /** A new adventurer's first lines without the AI: where they are, who is about, and how to play. */
+  openingTemplate(a: Adv): string {
+    const town = this.game.settlementAt(a);
+    const band = bandBrief(regionOfTile(a.x), regionOfTile(a.y)).band;
+    const npcs = town ? this.game.npcs.ensure(town.id).filter((n) => n.alive && n.role !== 'local' && n.role !== 'guard').slice(0, 3) : [];
+    const open = [
+      `You wake in ${town?.name ?? 'a muddy square'} with a sore head, a few coins and no reason to stay.`,
+      `You come into ${town?.name ?? 'the square'} at first light, with the road behind you and nothing much ahead.`,
+      `${town?.name ?? 'This place'} is the last town before the maps go blank, and you have come here on purpose.`,
+      `You arrive in ${town?.name ?? 'the square'} not quite sure how you got here, which happens out this far.`,
+    ][band];
+    const who = npcs.length ? ` ${npcs.map((n) => `${n.name} the ${npcLabel(n)}`).join(', ')} ${npcs.length === 1 ? 'is' : 'are'} about.` : '';
+    return `${open}${who} The quest board has work, and the land beyond is made as you walk into it. Tap the map to walk; type here to talk to the DM or to the people around you.`;
   }
 
   arrivalTemplate(name: string, kind: string, first: boolean, a: Adv): string {
     if (!first) return `Back at ${name}.`;
     const band = bandBrief(regionOfTile(a.x), regionOfTile(a.y)).band;
-    const mood = ['Mud, smoke and wary faces.', 'Old stones and older silences.', 'Something here is slightly wrong, and you feel it in your teeth.', 'Nothing here is quite what it seems.'][band];
-    const what = kind === 'settlement' ? `You come into ${name}.` : kind === 'dungeon' ? `You stand at the mouth of ${name}.` : kind === 'ruin' ? `You pick your way into ${name}.` : `You reach ${name}.`;
-    return `${what} ${mood}`;
+    const moods = MOODS[kind] ?? MOODS.landmark;
+    const mood = moods[Math.min(band, moods.length - 1)];
+    const what: Record<string, string> = {
+      settlement: `You come into ${name}.`,
+      hamlet: `You come into ${name}.`,
+      dungeon: `You stand at the mouth of ${name}.`,
+      ruin: `You pick your way into ${name}.`,
+      cave: `You stand at the mouth of ${name}.`,
+      wreck: `You climb down to ${name}.`,
+      watchtower: `You come up to ${name}.`,
+    };
+    return `${what[kind] ?? `You reach ${name}.`} ${mood}`;
   }
 
   private async region(job: Extract<Job, { kind: 'region' }>): Promise<void> {

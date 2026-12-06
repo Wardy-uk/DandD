@@ -57,16 +57,19 @@ export class JobManager {
     const places = this.game.discoveredPlaces();
     const allPlaces = this.game.ctx.db.prepare("SELECT id, name, x, y, kind FROM places WHERE kind = 'dungeon'").all() as Array<{ id: string; name: string; x: number; y: number }>;
     const band = bandFor(danger);
+    const day = this.day();
     const jobs = generateBoard({
       seed: this.game.seed,
       settlement: { id: s.id, name: s.name, x: s.x, y: s.y, rx, ry },
       danger,
-      day: this.day(),
+      day,
       monsters: Object.values(MONSTERS).filter((m) => m.band === band && !m.boss).map((m) => m.id),
       dungeons: allPlaces.filter((p) => Math.abs(regionOfTile(p.x) - rx) <= 1 && Math.abs(regionOfTile(p.y) - ry) <= 1).sort((a, b) => a.id.localeCompare(b.id)),
       destinations: places.filter((p) => p.kind === 'settlement' && p.id !== s.id).map((p) => ({ id: p.id, name: p.name, x: p.x, y: p.y })).sort((a, b) => a.id.localeCompare(b.id)),
+      small: s.kind === 'hamlet',
     });
-    return { settlement: { id: s.id, name: s.name }, day: this.day(), jobs };
+    // Phase 3b: a band marching on a hamlet near here, and revenge for a raid near here.
+    return { settlement: { id: s.id, name: s.name }, day, jobs: [...jobs, ...this.game.living.boardJobs(s, day)] };
   }
 
   private fromRow(r: Row): TakenJob {
@@ -148,7 +151,7 @@ export class JobManager {
     const at = job.type === 'delivery' ? job.target.destId : job.board;
     if (!here || here.id !== at) return { ok: false, error: 'wrong_board', message: job.type === 'delivery' ? `Deliver it at ${job.target.destName}.` : `Turn it in at ${job.boardName}.` };
     if (job.type === 'bounty' && t.progress < (job.target.count ?? 0)) return { ok: false, error: 'not_done', message: `${t.progress} of ${job.target.count} so far.` };
-    if (job.type === 'clear' && !t.resolved) return { ok: false, error: 'not_done', message: `The master of ${job.target.dungeonName} still lives.` };
+    if (job.type === 'clear' && !t.resolved) return { ok: false, error: 'not_done', message: job.target.bandId !== undefined ? `${job.target.bandName ?? 'The band'} still march.` : `The master of ${job.target.dungeonName} still lives.` };
     if (job.type === 'gather') {
       const have = this.game.forge.totals(a.char)[job.target.material as keyof ReturnType<Game['forge']['totals']>] ?? 0;
       if (have < (job.target.amount ?? 0)) return { ok: false, error: 'not_done', message: `You have ${have} of ${job.target.amount}.` };
@@ -214,6 +217,23 @@ export class JobManager {
         if (n === 0) continue;
         db.prepare('UPDATE jobs_taken SET progress = MIN(?, progress + ?) WHERE id = ?').run(t.job.target.count ?? 0, n, t.id);
       }
+    }
+    // Phase 3b: a band is broken: every Clear on it resolves, for every holder.
+    if (s.status === 'won' && s.source.kind === 'roam' && s.source.bandId !== null) {
+      const bandId = s.source.bandId;
+      const rows = db.prepare("SELECT * FROM jobs_taken WHERE type = 'clear' AND done_at IS NULL AND abandoned_at IS NULL AND resolved_at IS NULL").all() as unknown as Row[];
+      for (const r of rows) {
+        const t = this.fromRow(r);
+        if (t.job.target.bandId !== bandId) continue;
+        const share = fighters.includes(r.adventurer_id) ? 1 : JOB_FIRST_SHARE;
+        db.prepare('UPDATE jobs_taken SET resolved_at = ?, share = ? WHERE id = ?').run(this.game.ctx.clock().toISOString(), share, r.id);
+        const holder = this.game.adv(r.adventurer_id);
+        if (holder) {
+          this.game.notice(holder.playerId, share >= 1 ? `${t.job.target.bandName ?? 'The band'} are broken. Turn the job in at ${t.job.boardName}.` : `Someone else broke ${t.job.target.bandName ?? 'the band'}. ${t.job.boardName} will still pay a little.`);
+          this.game.sendSheet(holder);
+        }
+      }
+      return;
     }
     // A boss falls: every Clear on that dungeon resolves, for every holder.
     if (placeId && s.status === 'won' && s.source.kind === 'dungeon') {

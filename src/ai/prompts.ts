@@ -37,11 +37,12 @@ You never roll, never set HP, gold, items or XP, and never declare that somethin
 - start_fight: the adventurer attacks an NPC who is present, or deliberately goes looking for the monsters nearby. Fights are played with buttons afterwards; do not narrate the fight itself, only the moment it starts.
 - remember: a short note an NPC keeps about this adventurer (a debt, an insult, a kindness), and whether it warms or cools them.
 - open_service: open a settlement service on the player's screen: shop, healer, forge, board, courier.
+- happening: when the scene lists a HAPPENING with options and the player's words choose one (helping, searching, joining a fight, leaving), pass that option's id. The engine rolls any check, starts any fight and pays any reward; narrate what its result says.
 - say: an NPC speaks.
 If a tool result reports an error, the thing did not happen; narrate accordingly (the door stays shut, the price stands). Use at most a few tools per turn, and only when the player's words call for them. Plain questions ("what's that smoke?") need no tools at all: just answer from the scene.`;
 
 export const NARRATE_SYSTEM_NOTE = `NARRATION EVENTS
-Some requests are not player input but an EVENT from the engine (arriving somewhere, crossing into a region, the end of a fight). For those, write the narration only, as instructed in the event, with no tools.`;
+Some requests are not player input but an EVENT from the engine (arriving somewhere, crossing into a region, the end of a fight, a happening on the road, a new adventurer's first moments). For those, write the narration only, as instructed in the event, with no tools. The world moves on its own: war bands march, hamlets get raided and rebuilt, and the scene's news says so; use it, never invent more.`;
 
 /** The full DM system prompt (one block, cached). */
 export const DM_SYSTEM_FULL = `${DM_SYSTEM}\n\n${NARRATE_SYSTEM_NOTE}`;
@@ -141,6 +142,17 @@ export const DM_TOOLS: AiTool[] = [
       additionalProperties: false,
       required: ['npc_id', 'note', 'mood'],
       properties: { npc_id: { type: 'integer' }, note: { type: 'string', description: 'Under 160 characters.' }, mood: { type: 'string', enum: ['warmer', 'colder', 'same'] } },
+    },
+  },
+  {
+    name: 'happening',
+    description: 'The adventurer chooses one option of the happening listed in the scene (by its option id). The engine resolves it.',
+    strict: true,
+    input_schema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['choice'],
+      properties: { choice: { type: 'string', enum: ['help', 'search', 'bury', 'join', 'protect', 'hide', 'mend', 'leave'] } },
     },
   },
   {

@@ -93,3 +93,38 @@ test('tx commits on success and rolls back on throw', () => {
     db.close();
   }
 });
+
+test('migration 5 rebuilds places on a live schema 4 database: rows, children and foreign keys survive; new kinds allowed', () => {
+  const db = openDb(join(dir, 'm5.db'));
+  try {
+    const clock = pinnedClock();
+    migrate(db, clock, MIGRATIONS.filter((m) => m.version <= 4));
+    assert.equal(schemaVersion(db), 4);
+    const now = '2026-12-06T12:00:00.000Z';
+    db.prepare('INSERT INTO players (username, password_hash, created_at) VALUES (?, ?, ?)').run('Nick', 'x', now);
+    db.prepare('INSERT INTO adventurers (player_id, name, x, y, created_at, last_seen_at) VALUES (1, ?, 0, 0, ?, ?)').run('Wren', now, now);
+    db.prepare("INSERT INTO places (id, rx, ry, kind, name, named_by, x, y, is_start, created_at, discovered_at, discovered_by, shrine) VALUES ('0_0_0', 0, 0, 'settlement', 'Brackwell', 'dm', 0, 0, 1, ?, ?, 1, 0)").run(now, now);
+    db.prepare("INSERT INTO places (id, rx, ry, kind, name, named_by, x, y, created_at, shrine) VALUES ('0_0_3', 0, 0, 'landmark', 'The Old Shrine', 'template', 40, 9, ?, 1)").run(now);
+    db.prepare("INSERT INTO npcs (place_id, slot, role, name, named_by, x, y, created_at) VALUES ('0_0_0', 0, 'smith', 'Agna Hale', 'template', 1, 1, ?)").run(now);
+    db.prepare("INSERT INTO leads (rx, ry, place_id, text, source, created_at) VALUES (0, 0, '0_0_3', 'Lights at the shrine.', 'template', ?)").run(now);
+    db.prepare("INSERT INTO wanted (adventurer_id, place_id, bounty, since, clears_at) VALUES (1, '0_0_0', 50, ?, ?)").run(now, now);
+    db.prepare("INSERT INTO ai_queue (kind, target, next_at, created_at) VALUES ('region', '0,0', ?, ?)").run(now, now);
+    assert.equal(migrate(db, clock), MIGRATIONS.length);
+    const places = db.prepare('SELECT id, kind, name, named_by, is_start, discovered_by, shrine FROM places ORDER BY id').all();
+    assert.deepEqual(places.map((p) => ({ ...p })), [
+      { id: '0_0_0', kind: 'settlement', name: 'Brackwell', named_by: 'dm', is_start: 1, discovered_by: 1, shrine: 0 },
+      { id: '0_0_3', kind: 'landmark', name: 'The Old Shrine', named_by: 'template', is_start: 0, discovered_by: null, shrine: 1 },
+    ]);
+    assert.equal((db.prepare('SELECT COUNT(*) AS n FROM npcs').get() as { n: number }).n, 1);
+    assert.equal((db.prepare('SELECT COUNT(*) AS n FROM ai_queue').get() as { n: number }).n, 1);
+    // Foreign keys are back on and still point at the rebuilt table.
+    assert.equal((db.prepare('PRAGMA foreign_keys').get() as { foreign_keys: number }).foreign_keys, 1);
+    assert.throws(() => db.prepare("INSERT INTO npcs (place_id, slot, role, name, named_by, x, y, created_at) VALUES ('nowhere', 0, 'smith', 'X', 'template', 1, 1, ?)").run(now));
+    db.prepare("INSERT INTO places (id, rx, ry, kind, name, named_by, x, y, created_at) VALUES ('0_0_s0', 0, 0, 'hamlet', 'Ashcote', 'template', 60, 60, ?)").run(now);
+    assert.throws(() => db.prepare("INSERT INTO places (id, rx, ry, kind, name, named_by, x, y, created_at) VALUES ('0_0_s1', 0, 0, 'castle', 'No', 'template', 70, 70, ?)").run(now));
+    db.prepare("INSERT INTO ai_queue (kind, target, next_at, created_at) VALUES ('news', '0_0_0:20428', ?, ?)").run(now, now);
+    assert.equal((db.prepare('SELECT sites FROM chunks LIMIT 1').get() as unknown) ?? null, null, 'chunks gained a sites column (no rows here)');
+  } finally {
+    db.close();
+  }
+});

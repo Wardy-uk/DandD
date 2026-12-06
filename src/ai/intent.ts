@@ -11,6 +11,11 @@ export type Intent =
   | { k: 'rest' }
   | { k: 'look' }
   | { k: 'talk'; npcId: number }
+  // Phase 3b: questions people actually type when there is no AI.
+  | { k: 'people' }
+  | { k: 'news' }
+  | { k: 'services' }
+  | { k: 'places' }
   | { k: 'unknown' };
 
 export const DIRECTIONS = ['north', 'north-east', 'east', 'south-east', 'south', 'south-west', 'west', 'north-west'] as const;
@@ -67,6 +72,12 @@ const ROLE_WORDS: Record<string, RegExp> = {
   guard: /\bguards?\b/,
 };
 
+/** Asking who is here (after norm(): lower case, no apostrophes). */
+const WHO = /\b(who|whos|whom|anyone|anybody|someone|somebody|any people|people here|folk here|locals)\b/;
+const NEWS = /\b(news|rumou?rs?|gossip|heard anything|whats happening|what is happening|whats going on|what is going on|word on the)\b/;
+const SERVICES = /\b(what (can|could|should|do) (i|we) do|what is there (to do|here)|whats (there )?(to do|here)|what services|what is here)\b/;
+const PLACES = /\b(where (can|could|should|do|might) (i|we) go|where to go|whats nearby|what is nearby|anything (interesting )?(nearby|near here|around here)|places nearby|what is near)\b/;
+
 export function parseIntent(text: string, w: IntentWorld): Intent {
   const t = norm(text);
   if (!t) return { k: 'unknown' };
@@ -87,6 +98,11 @@ export function parseIntent(text: string, w: IntentWorld): Intent {
     }
     if (w.target !== null) return { k: 'talk', npcId: w.target };
   }
+  // Who / what / where questions (phase 3b): "Who is worth talking to here?" lists the people.
+  if (WHO.test(t)) return { k: 'people' };
+  if (NEWS.test(t)) return { k: 'news' };
+  if (SERVICES.test(t)) return { k: 'services' };
+  if (PLACES.test(t)) return { k: 'places' };
   for (const [re, service] of SERVICE_WORDS) if (re.test(t)) return { k: 'service', service };
   if (/\b(rest|sleep|camp|lie down|sit down)\b/.test(t)) return { k: 'rest' };
   if (/\b(look|where am i|what do i see|around|describe|smoke|what is (that|this))\b/.test(t)) return { k: 'look' };

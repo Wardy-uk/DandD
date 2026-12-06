@@ -168,6 +168,14 @@ export const JOB_SCHEMA = {
   properties: { title: { type: 'string' }, text: { type: 'string' } },
 } as const;
 
+/** Phase 3b: reworded news lines (same count and order as given). */
+export const NEWS_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['lines'],
+  properties: { lines: { type: 'array', items: { type: 'string' } } },
+} as const;
+
 export function parseJson(text: string): unknown {
   try {
     return JSON.parse(text);

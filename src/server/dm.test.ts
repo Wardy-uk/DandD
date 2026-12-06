@@ -30,7 +30,7 @@ const LOW = { next: () => 0, state: () => 1 }; // every d20 is a 1
 function setup(script: FakeTransport['script'] = [], withAi = true) {
   const env = makeEnv();
   const fake = fakeTransport(script);
-  const game = new Game(env.ctx, { seed: 424242, rngSeed: 81, aiTransport: withAi ? fake : null });
+  const game = new Game(env.ctx, { seed: 424242, rngSeed: 81, aiTransport: withAi ? fake : null, openingScenes: false });
   const pid = addPlayer(env, 'Wren');
   const a = hero(game, pid, 'Ada');
   game.playerConnection(pid, 1);
@@ -112,7 +112,7 @@ describe('a DM turn: the tool loop', () => {
       assert.match(content[1].text, /^SCENE/);
       assert.match(content[2].text, /^<player_input speaker="Ada">What is that smoke\?<\/player_input>$/);
       assert.deepEqual(p.tool_choice, { type: 'auto' });
-      assert.equal((p.tools ?? []).length, 7);
+      assert.equal((p.tools ?? []).length, 8, "seven tools from phase 3, and happening (3b)");
       assert.equal(lines(t.game, t.a).at(-1)?.text, 'Rain on the thatch.');
     } finally {
       t.env.cleanup();

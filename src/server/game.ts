@@ -10,7 +10,7 @@ import { applyLevelChoice, derive, effectiveStats, layPoolMax, levelForXp, maxHp
 import type { CreationInput } from '../rules/character.ts';
 import { makeRng, pick } from '../rules/dice.ts';
 import type { Rng } from '../rules/dice.ts';
-import { encounterChance, restInterruption } from '../rules/encounters.ts';
+import { restInterruption } from '../rules/encounters.ts';
 import { canRestMode, healedSoFar, potionHeal, restCheck, restPlan } from '../rules/healing.ts';
 import type { RestMode, RestPlan } from '../rules/healing.ts';
 import { BASES, SHOP_STOCK, commonItem, itemValue, lootItem, makeItem, rollRarity, slotFor } from '../rules/items.ts';
@@ -26,14 +26,17 @@ import {
   SCAR_REMOVAL_PRICE,
   SELL_FRACTION,
   SHRINE_RANGE,
+  SITE_DISCOVERY_XP,
   START_GOLD,
   XP_FOR_LEVEL,
 } from '../rules/tuning.ts';
 import { STATS } from '../rules/types.ts';
 import type { Character, DeathMode, Item, Stat } from '../rules/types.ts';
-import { ChunkProofError, generateChunk } from '../world/generate.ts';
+import { ChunkProofError, generateChunk, patchSites } from '../world/generate.ts';
 import { findPath } from '../world/pathfind.ts';
-import { SETTLEMENT_RADIUS, regionDanger, regionPlan } from '../world/regions.ts';
+import { SETTLEMENT_RADIUS, isSiteKind, regionDanger, regionPlan } from '../world/regions.ts';
+import type { SiteKind } from '../world/regions.ts';
+import { INHABITED, SITE_RADIUS, regionPlaces, regionSites } from '../world/sites.ts';
 import {
   BITMASK_BYTES,
   CHUNK,
@@ -66,6 +69,10 @@ import { NpcManager } from './npcs.ts';
 import type { ServiceName } from './npcs.ts';
 import { DungeonMaster } from './dm.ts';
 import { Naming } from './naming.ts';
+import { HappeningManager } from './happenings.ts';
+import { LifeManager } from './life.ts';
+import { Living } from './living.ts';
+import { SiteManager } from './sites.ts';
 
 export const MAX_ADVENTURERS = 3;
 /** Walking pace and "Travel to" pace, in tiles per second. */
@@ -178,6 +185,22 @@ export interface GameHooks {
 
 /** A place within this many tiles counts as arrived at (non-settlements; settlements use their grounds). */
 export const ARRIVE_RANGE = 2;
+/** A hamlet's grounds: within this many tiles (straight line) of its yard. Banking, no encounters, its trader and notices. */
+export const HAMLET_GROUNDS = SITE_RADIUS.hamlet + 2;
+/** Services by kind of place. Hamlets (phase 3b) have a trader and the headman's notices, nothing else. */
+export const SERVICES_BY_KIND: Record<string, readonly ServiceName[]> = {
+  settlement: ['shop', 'healer', 'forge', 'board', 'courier'],
+  hamlet: ['shop', 'board'],
+};
+const SERVICE_LABEL: Record<ServiceName, string> = { shop: 'trader', healer: 'healer', forge: 'forge', board: 'notice board', courier: 'courier' };
+
+export interface Town {
+  id: string;
+  name: string;
+  x: number;
+  y: number;
+  kind: 'settlement' | 'hamlet';
+}
 
 interface ChunkState {
   terrain: Uint8Array;
@@ -262,6 +285,14 @@ export class Game {
   npcs: NpcManager;
   dm: DungeonMaster;
   naming: Naming;
+  /** Phase 3b: bands, raids, world events and news. */
+  living: Living;
+  /** Phase 3b: roamers on the map. */
+  life: LifeManager;
+  /** Phase 3b: happenings on the road. */
+  happenings: HappeningManager;
+  /** Phase 3b: what sites hold. */
+  sites: SiteManager;
   hooks: GameHooks = { enterRegion: [], arrive: [], fightEnd: [] };
   private generated = new Set<string>();
   private chunks = new Map<string, ChunkState>();
@@ -277,8 +308,12 @@ export class Game {
   private playerSockets = new Map<number, { count: number; lostAt: number }>();
   private bootAt: number;
 
-  constructor(ctx: Ctx, options: { seed?: number; rngSeed?: number; aiTransport?: AiTransport | null } = {}) {
+  /** Phase 3b: a brand-new adventurer gets an opening scene (tests of other DM paths turn it off to keep their script). */
+  openingScenes: boolean;
+
+  constructor(ctx: Ctx, options: { seed?: number; rngSeed?: number; aiTransport?: AiTransport | null; openingScenes?: boolean } = {}) {
     this.ctx = ctx;
+    this.openingScenes = options.openingScenes ?? true;
     const db = ctx.db;
     this.bootAt = ctx.clock().getTime();
     this.rng = makeRng(options.rngSeed ?? randomInt(1, 2 ** 31 - 1));
@@ -294,6 +329,7 @@ export class Game {
     for (const r of db.prepare('SELECT cx, cy FROM chunks').all() as Array<{ cx: number; cy: number }>) {
       this.generated.add(chunkKey(r.cx, r.cy));
     }
+    this.backfillSites();
     for (const p of db.prepare('SELECT id, kind, name, x, y, is_start, shrine, discovered_at FROM places').all() as unknown as PlaceRow[]) {
       this.places.set(p.id, p);
       this.placeAt.set(tileKey(p.x, p.y), p.id);
@@ -317,12 +353,70 @@ export class Game {
     this.npcs = new NpcManager(this);
     this.naming = new Naming(this);
     this.dm = new DungeonMaster(this);
+    this.living = new Living(this);
+    this.life = new LifeManager(this);
+    this.happenings = new HappeningManager(this);
+    this.sites = new SiteManager(this);
     this.hooks.fightEnd.push((s) => this.npcs.onFightEnd(s));
     this.fights.resume();
     // Standing in a settlement (or a region, or at a place) at boot is not entering it.
     for (const a of this.advs.values()) this.settleWhere(a);
     // Settlements found before NPCs existed (or before this boot) get theirs now.
     this.npcs.ensureDiscovered();
+  }
+
+  /**
+   * Phase 3b: a world made before sites existed gets them now, once. Each
+   * stored chunk holding a site is patched in place and proved again
+   * (patchSites); a site whose chunk is not made yet is simply listed, and
+   * the chunk is born with it. A site whose patch failed its proof is left
+   * out (logged), so the places table never lists something the tiles lack.
+   */
+  private backfillSites(): void {
+    const db = this.ctx.db;
+    const regions = db.prepare('SELECT rx, ry FROM regions WHERE sites = 0').all() as Array<{ rx: number; ry: number }>;
+    if (regions.length === 0) {
+      db.prepare('UPDATE chunks SET sites = 1 WHERE sites = 0').run();
+      return;
+    }
+    const flags = new Map<string, number>();
+    for (const r of db.prepare('SELECT cx, cy, sites FROM chunks').all() as Array<{ cx: number; cy: number; sites: number }>) flags.set(chunkKey(r.cx, r.cy), r.sites);
+    const patched = new Map<string, Set<string> | null>();
+    const nowIso = this.ctx.clock().toISOString();
+    let chunks = 0;
+    let added = 0;
+    const started = Date.now();
+    tx(db, () => {
+      const ins = db.prepare(
+        "INSERT OR IGNORE INTO places (id, rx, ry, kind, name, named_by, x, y, is_start, shrine, created_at) VALUES (?, ?, ?, ?, ?, 'template', ?, ?, 0, ?, ?)",
+      );
+      for (const { rx, ry } of regions) {
+        for (const p of regionSites(this.seed, rx, ry)) {
+          const cx = chunkOf(p.x);
+          const cy = chunkOf(p.y);
+          const k = chunkKey(cx, cy);
+          if (flags.get(k) === 0) {
+            if (!patched.has(k)) {
+              const row = db.prepare('SELECT terrain, feature FROM chunks WHERE cx = ? AND cy = ?').get(cx, cy) as { terrain: unknown; feature: unknown };
+              const terrain = bytes(row.terrain);
+              const feature = bytes(row.feature);
+              const res = patchSites(this.seed, cx, cy, terrain, feature);
+              if (res) {
+                db.prepare('UPDATE chunks SET terrain = ?, feature = ?, sites = 1 WHERE cx = ? AND cy = ?').run(terrain, feature, cx, cy);
+                chunks++;
+              } else console.error(`[quest] sites for chunk ${k} failed the connectivity proof; left out`);
+              patched.set(k, res ? new Set(res.ids) : null);
+            }
+            if (!patched.get(k)?.has(p.id)) continue;
+          }
+          ins.run(p.id, rx, ry, p.kind, p.name, p.x, p.y, p.kind === 'shrine' ? 1 : 0, nowIso);
+          added++;
+        }
+        db.prepare('UPDATE regions SET sites = 1 WHERE rx = ? AND ry = ?').run(rx, ry);
+      }
+      db.prepare('UPDATE chunks SET sites = 1 WHERE sites = 0').run();
+    });
+    console.log(`[quest] phase 3b sites: ${added} added in ${regions.length} regions, ${chunks} stored chunks patched (${Date.now() - started} ms)`);
   }
 
   /** Records where an adventurer already is, so nothing counts as an arrival. */
@@ -429,7 +523,7 @@ export class Game {
     tx(this.ctx.db, () => {
       this.ensureRegion(regionOfChunk(cx), regionOfChunk(cy), nowIso);
       this.ctx.db
-        .prepare('INSERT INTO chunks (cx, cy, terrain, feature, height, explored, generated_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        .prepare('INSERT INTO chunks (cx, cy, terrain, feature, height, explored, generated_at, sites) VALUES (?, ?, ?, ?, ?, ?, ?, 1)')
         .run(cx, cy, c.terrain, c.feature, c.height, explored, nowIso);
     });
     this.generated.add(k);
@@ -441,14 +535,14 @@ export class Game {
     const db = this.ctx.db;
     if (db.prepare('SELECT 1 FROM regions WHERE rx = ? AND ry = ?').get(rx, ry)) return;
     const plan = regionPlan(this.seed, rx, ry);
-    db.prepare("INSERT INTO regions (rx, ry, name, theme, danger, named_by, created_at) VALUES (?, ?, ?, ?, ?, 'template', ?)").run(
+    db.prepare("INSERT INTO regions (rx, ry, name, theme, danger, named_by, created_at, sites) VALUES (?, ?, ?, ?, ?, 'template', ?, 1)").run(
       rx, ry, plan.name, plan.theme, plan.danger, nowIso,
     );
     const ins = db.prepare(
       "INSERT OR IGNORE INTO places (id, rx, ry, kind, name, named_by, x, y, is_start, shrine, created_at) VALUES (?, ?, ?, ?, ?, 'template', ?, ?, ?, ?, ?)",
     );
-    for (const p of plan.places) {
-      const shrine = p.kind === 'landmark' && SHRINE_NAME.test(p.name) ? 1 : 0;
+    for (const p of regionPlaces(this.seed, rx, ry)) {
+      const shrine = (p.kind === 'landmark' && SHRINE_NAME.test(p.name)) || p.kind === 'shrine' ? 1 : 0;
       ins.run(p.id, rx, ry, p.kind, p.name, p.x, p.y, p.start ? 1 : 0, shrine, nowIso);
       const row: PlaceRow = { id: p.id, kind: p.kind, name: p.name, x: p.x, y: p.y, is_start: p.start ? 1 : 0, shrine, discovered_at: null };
       this.places.set(p.id, row);
@@ -506,11 +600,10 @@ export class Game {
       const c = this.chunk(cx, cy);
       if (!c) continue;
       const i = localOf(y) * CHUNK + localOf(x);
-      if (setBit(c.explored, i)) {
-        this.dirtyExplored.add(chunkKey(cx, cy));
-        const placeId = this.placeAt.get(tileKey(x, y));
-        if (placeId) this.discover(placeId, a);
-      }
+      if (setBit(c.explored, i)) this.dirtyExplored.add(chunkKey(cx, cy));
+      // Every place in sight, even on ground explored before it existed (3b sites).
+      const placeId = this.placeAt.get(tileKey(x, y));
+      if (placeId) this.discover(placeId, a);
       if (setBit(this.seenBits(a.id, cx, cy), i)) this.dirtySeen.add(`${a.id}:${cx},${cy}`);
     }
   }
@@ -521,12 +614,13 @@ export class Game {
     p.discovered_at = this.ctx.clock().toISOString();
     this.ctx.db.prepare('UPDATE places SET discovered_at = ?, discovered_by = ? WHERE id = ? AND discovered_at IS NULL').run(p.discovered_at, a.id, p.id);
     this.emit({ to: 'all', msg: { t: 'place', place: this.publicPlace(p) } });
-    // A settlement is peopled as soon as anyone sees it, not when the DM first needs them.
-    if (p.kind === 'settlement') this.npcs.ensure(p.id);
+    // A settlement (or an inhabited site) is peopled as soon as anyone sees it, not when the DM first needs them.
+    if (p.kind === 'settlement' || (isSiteKind(p.kind) && INHABITED.has(p.kind))) this.npcs.ensure(p.id);
     // First to find it: XP (created adventurers only).
+    if (!isSiteKind(p.kind) || p.kind === 'hamlet') this.living.record('found', p.x, p.y, p.id, `${a.name} found ${p.name}.`);
     if (a.char) {
       const danger = regionDanger(regionOfTile(p.x), regionOfTile(p.y));
-      let xp = (DISCOVERY_XP[p.kind] ?? 0) + DISCOVERY_XP_PER_DANGER * danger;
+      let xp = (DISCOVERY_XP[p.kind] ?? SITE_DISCOVERY_XP[p.kind] ?? 0) + DISCOVERY_XP_PER_DANGER * danger;
       if (trainedSkills(a.char).includes('lore')) xp = Math.round(xp * LORE_DISCOVERY_MULT);
       a.deeds.discovered += 1;
       this.notice(a.playerId, `First to find ${p.name}: +${xp} XP.`);
@@ -669,6 +763,8 @@ export class Game {
     });
     this.announce(a);
     this.sendSheet(a);
+    // Phase 3b: a brand-new adventurer starts with a scene, not an empty story.
+    if (this.openingScenes) this.dm.opening(a);
     return { ok: true };
   }
 
@@ -746,7 +842,17 @@ export class Game {
             missing: a.rest.missing,
           }
         : null,
-      settlement: settlement ? { id: settlement.id, name: settlement.name } : null,
+      settlement: settlement
+        ? {
+            id: settlement.id,
+            name: settlement.name,
+            kind: settlement.kind,
+            x: settlement.x,
+            y: settlement.y,
+            r: settlement.kind === 'hamlet' ? HAMLET_GROUNDS : SETTLEMENT_RADIUS,
+            services: this.living.shutReason(settlement.id) ? [] : this.servicesAt(settlement),
+          }
+        : null,
       safePlace: a.safePlace ? (this.places.get(a.safePlace)?.name ?? null) : null,
       abilities: d.abilities.map((ab) => ({ ...ab, target: ABILITIES[ab.id].target, range: ABILITIES[ab.id].range })),
       jobs: this.jobs.list(a.id),
@@ -918,6 +1024,10 @@ export class Game {
     this.flush();
     this.fights.tick(now);
     this.trades.tick();
+    // Phase 3b: roamers (and the fights they start), happenings, bands and raids.
+    this.life.tick(now);
+    this.happenings.tick(now);
+    this.living.tick(now);
   }
 
   /**
@@ -943,45 +1053,78 @@ export class Game {
     }
     if (this.checkTown(a)) {
       a.encounterSteps = 0;
+      this.happenings.resetSteps(a);
       return a.fightId !== null;
     }
     this.visitShrines(a);
     this.checkPlace(a);
+    // Phase 3b: no invisible encounter roll in the open world any more. Trouble
+    // comes from roamers you can see (life.ts); encounterSteps and calmSteps
+    // still give the grace after a fight or a town, and talked-down peace.
     a.encounterSteps += 1;
-    if (a.calmSteps > 0) {
-      a.calmSteps -= 1;
-      return false;
-    }
-    const chance = encounterChance({
-      danger: regionDanger(regionOfTile(a.x), regionOfTile(a.y)),
-      terrain: this.terrainAt(a.x, a.y),
-      stepsSince: a.encounterSteps,
-      inSettlement: false,
-      survival: trainedSkills(a.char).includes('survival'),
-    });
-    if (chance > 0 && this.rng.next() < chance) return this.fights.startWildFight(a, { kind: 'wild' });
-    return false;
+    if (a.calmSteps > 0) a.calmSteps -= 1;
+    this.happenings.onStep(a);
+    return a.fightId !== null;
   }
 
-  /** The settlement whose grounds the adventurer stands in (overworld only). */
-  settlementAt(a: { x: number; y: number; plane: string }): { id: string; name: string; x: number; y: number } | null {
+  /**
+   * The settlement or hamlet whose grounds the adventurer stands in (overworld
+   * only). Hamlets (3b) count once they are in the places table.
+   */
+  settlementAt(a: { x: number; y: number; plane: string }): Town | null {
     if (a.plane !== WORLD) return null;
-    const plan = regionPlan(this.seed, regionOfTile(a.x), regionOfTile(a.y));
-    for (const p of plan.places) {
-      if (p.kind === 'settlement' && Math.hypot(p.x - a.x, p.y - a.y) <= SETTLEMENT_RADIUS) return { id: p.id, name: this.places.get(p.id)?.name ?? p.name, x: p.x, y: p.y };
+    const rx = regionOfTile(a.x);
+    const ry = regionOfTile(a.y);
+    for (const p of regionPlan(this.seed, rx, ry).places) {
+      if (p.kind === 'settlement' && Math.hypot(p.x - a.x, p.y - a.y) <= SETTLEMENT_RADIUS) return { id: p.id, name: this.places.get(p.id)?.name ?? p.name, x: p.x, y: p.y, kind: 'settlement' };
+    }
+    for (const p of regionSites(this.seed, rx, ry)) {
+      if (p.kind !== 'hamlet' || Math.hypot(p.x - a.x, p.y - a.y) > HAMLET_GROUNDS) continue;
+      const row = this.places.get(p.id);
+      if (row) return { id: p.id, name: row.name, x: p.x, y: p.y, kind: 'hamlet' };
     }
     return null;
   }
 
-  /** A non-settlement place within ARRIVE_RANGE (overworld only). */
-  placeNear(a: { x: number; y: number; plane: string }): { id: string; name: string } | null {
+  /** A non-settlement place within ARRIVE_RANGE (overworld only). Hamlets are settlements for this. */
+  placeNear(a: { x: number; y: number; plane: string }): { id: string; name: string; kind: string } | null {
     if (a.plane !== WORLD) return null;
-    const plan = regionPlan(this.seed, regionOfTile(a.x), regionOfTile(a.y));
-    for (const p of plan.places) {
-      if (p.kind === 'settlement') continue;
-      if (Math.max(Math.abs(p.x - a.x), Math.abs(p.y - a.y)) <= ARRIVE_RANGE) return { id: p.id, name: this.places.get(p.id)?.name ?? p.name };
+    for (const p of regionPlaces(this.seed, regionOfTile(a.x), regionOfTile(a.y))) {
+      if (p.kind === 'settlement' || p.kind === 'hamlet') continue;
+      if (Math.max(Math.abs(p.x - a.x), Math.abs(p.y - a.y)) > ARRIVE_RANGE) continue;
+      const row = this.places.get(p.id);
+      if (row) return { id: p.id, name: row.name, kind: p.kind };
     }
     return null;
+  }
+
+  /**
+   * Where the people an adventurer can talk to are: the settlement or hamlet
+   * grounds they stand in, or an inhabited site (a farmstead, a camp...) they
+   * are at. Null out in the open.
+   */
+  localPlace(a: { x: number; y: number; plane: string }): { id: string; name: string; kind: string } | null {
+    const town = this.settlementAt(a);
+    if (town) return town;
+    if (a.plane !== WORLD) return null;
+    for (const p of regionSites(this.seed, regionOfTile(a.x), regionOfTile(a.y))) {
+      const kind = p.kind as SiteKind;
+      if (!INHABITED.has(kind) || Math.max(Math.abs(p.x - a.x), Math.abs(p.y - a.y)) > SITE_RADIUS[kind] + 2) continue;
+      const row = this.places.get(p.id);
+      if (row) return { id: p.id, name: row.name, kind: p.kind };
+    }
+    return null;
+  }
+
+  /** A place's kind and name from the places table (null if it is not there). */
+  placeInfo(id: string): { id: string; name: string; kind: string; x: number; y: number; discovered: boolean } | null {
+    const p = this.places.get(id);
+    return p ? { id: p.id, name: p.name, kind: p.kind, x: p.x, y: p.y, discovered: p.discovered_at !== null } : null;
+  }
+
+  /** The services a settlement or hamlet offers by its kind (raids can shut them: see townCheck). */
+  servicesAt(town: { kind: string }): readonly ServiceName[] {
+    return SERVICES_BY_KIND[town.kind] ?? [];
   }
 
   /** Arriving at a landmark, ruin or dungeon mouth: noticed once per visit. */
@@ -1013,16 +1156,20 @@ export class Game {
     if (!first) for (const fn of this.hooks.enterRegion) this.runHooks('enterRegion', () => fn(a, rx, ry));
   }
 
-  /** Notices entering a settlement. Returns true while the adventurer is in one. */
+  /** Notices entering (and leaving) a settlement or hamlet. Returns true while the adventurer is in one. */
   private checkTown(a: Adv): boolean {
     const town = this.settlementAt(a);
     if (!town) {
-      a.inTown = null;
+      if (a.inTown !== null) {
+        a.inTown = null;
+        // The sheet says where you are (the Town button reads it): say you left.
+        this.sendSheet(a);
+      }
       return false;
     }
     if (a.inTown !== town.id) {
       a.inTown = town.id;
-      this.enterSettlement(a, town.id);
+      this.enterSettlement(a, town);
     }
     return true;
   }
@@ -1031,9 +1178,11 @@ export class Game {
    * Entering any settlement banks everything carried, makes it the place you
    * wake if you fall, and brings the courier's parcels.
    */
-  private enterSettlement(a: Adv, placeId: string): void {
+  private enterSettlement(a: Adv, town: Town): void {
+    const placeId = town.id;
     const npcs = this.npcs.ensure(placeId);
-    if (a.char) this.trades.deliver(a);
+    // The courier works between settlements; hamlets have none.
+    if (a.char && town.kind === 'settlement') this.trades.deliver(a);
     for (const fn of this.hooks.arrive) this.runHooks('arrive', () => fn(a, placeId));
     // Wanted here: the guards come for you, and nobody will deal with you.
     const wanted = a.char ? this.npcs.wantedAt(a.id, placeId) : null;
@@ -1044,9 +1193,15 @@ export class Game {
       if (guards.length) this.fights.startNpcFight(a, placeId, guards, danger, 'hero');
     }
     // No safe bed (and no bank) among people who want you hanged.
-    if (wanted) return;
+    if (wanted) {
+      this.sendSheet(a);
+      return;
+    }
     const unbanked = a.goldUnbanked > 0 || (a.char?.items.some((i) => !i.banked) ?? false);
-    if (a.safePlace === placeId && !unbanked) return;
+    if (a.safePlace === placeId && !unbanked) {
+      this.sendSheet(a);
+      return;
+    }
     a.safePlace = placeId;
     if (unbanked && a.char) {
       a.gold += a.goldUnbanked;
@@ -1241,7 +1396,7 @@ export class Game {
    * Can this adventurer use a settlement service here? Not in a fight, in a
    * settlement, not wanted here, and (phase 3) the NPC who runs it alive.
    */
-  townCheck(advId: number, service: ServiceName | null = null): { ok: true; a: Adv; char: Character; town: { id: string; name: string } } | { ok: false; error: string; message?: string } {
+  townCheck(advId: number, service: ServiceName | null = null): { ok: true; a: Adv; char: Character; town: Town } | { ok: false; error: string; message?: string } {
     const a = this.advs.get(advId);
     if (!a || !a.char) return { ok: false, error: 'create_first' };
     if (a.fightId !== null) return { ok: false, error: 'in_fight' };
@@ -1249,6 +1404,12 @@ export class Game {
     if (!town) return { ok: false, error: 'not_in_settlement', message: 'There is no shop or healer out here. Find a settlement.' };
     const wanted = this.npcs.wantedAt(a.id, town.id);
     if (wanted) return { ok: false, error: 'wanted', message: `Nobody here will deal with you: you are wanted (${wanted.bounty} gold). Pay the bounty at another settlement's board, or wait it out.` };
+    if (service && !this.servicesAt(town).includes(service)) {
+      const hint = town.kind === 'hamlet' ? ' A hamlet has a trader and the headman’s notices; find a settlement for the rest.' : '';
+      return { ok: false, error: 'no_service', message: `There is no ${SERVICE_LABEL[service]} in ${town.name}.${hint}` };
+    }
+    const shut = service ? this.living.shutReason(town.id) : null;
+    if (shut) return { ok: false, error: 'service_shut', message: shut };
     if (service && service !== 'courier') {
       const open = this.npcs.service(town.id, service);
       if (!open.ok) return { ok: false, error: open.error, message: open.message };
@@ -1286,16 +1447,24 @@ export class Game {
     const healPct = this.discountPct(t.a, t.town, 'healer');
     // Who runs each counter (phase 3), and whether it is open.
     const counters: Record<string, unknown> = {};
+    const services = this.servicesAt(t.town);
+    const shut = this.living.shutReason(t.town.id);
     for (const svc of ['shop', 'healer', 'forge', 'board'] as const) {
+      if (!services.includes(svc)) {
+        counters[svc] = { open: false, message: `No ${SERVICE_LABEL[svc]} in ${t.town.name}.`, npc: null, none: true };
+        continue;
+      }
       const r = this.npcs.service(t.town.id, svc);
       const npc = r.npc ? { id: r.npc.id, name: r.npc.name, role: r.npc.role } : null;
-      counters[svc] = r.ok ? { open: true, npc } : { open: false, message: r.message, npc };
+      counters[svc] = shut ? { open: false, message: shut, npc } : r.ok ? { open: true, npc } : { open: false, message: r.message, npc };
     }
     return {
       ok: true,
       shop: {
         settlement: t.town.name,
         placeId: t.town.id,
+        kind: t.town.kind,
+        services: shut ? [] : services,
         gold: t.a.gold + t.a.goldUnbanked,
         stock: SHOP_STOCK.map((base) => ({ base, name: BASES[base].name, kind: BASES[base].kind, price: this.buyPrice(base, t.char, shopPct) })),
         sell: t.char.items.filter((i) => i.slot === null).map((i) => ({ id: i.id, name: i.name, rarity: i.rarity, price: this.sellPrice(i, t.char) })),
@@ -1629,6 +1798,7 @@ export class Game {
       db.prepare('UPDATE adventurers SET died_at = ?, plane = ?, x = ?, y = ? WHERE id = ?').run(nowIso, fellAt.plane, fellAt.x, fellAt.y, a.id);
     });
     this.advs.delete(a.id);
+    if (fellAt.plane === WORLD) this.living.record('death', fellAt.x, fellAt.y, null, `${a.name} the ${CALLING_DEFS[c.calling].name} died out on the road${killedBy ? `, killed by ${killedBy}` : ''}. There is a grave.`);
     this.emit({ to: 'all', msg: { t: 'gone', id: a.id } });
     this.emit({ to: 'all', msg: { t: 'graves', graves: this.graves() } });
     const text = `${a.name} is dead. ${killedBy ? `${killedBy} did it. ` : ''}A grave marks the spot.`;

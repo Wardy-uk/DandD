@@ -16,6 +16,12 @@ export interface Ctx {
 export interface Migration {
   version: number;
   sql: string;
+  /**
+   * Rebuilds a table other tables point at (SQLite cannot change a CHECK in
+   * place). Runs with foreign keys off, the documented way, and then checks
+   * the tables named here still point at real rows before committing.
+   */
+  rebuild?: { checkTables: string[] };
 }
 
 export const MIGRATIONS: Migration[] = [
@@ -396,6 +402,118 @@ export const MIGRATIONS: Migration[] = [
       ALTER TABLE items ADD COLUMN lore TEXT;
     `,
   },
+  {
+    // Phase 3b: a living world. Places get the smaller kinds (sites); the AI
+    // queue gets news rewording; chunks and regions note whether their 3b sites
+    // are in; new tables for site finds, world events (news), monster bands,
+    // raids, per-region band bookkeeping and reworded news.
+    version: 5,
+    rebuild: { checkTables: ['npcs', 'wanted', 'discounts', 'leads', 'dungeons'] },
+    sql: `
+      CREATE TABLE places_new (
+        id TEXT PRIMARY KEY,
+        rx INTEGER NOT NULL,
+        ry INTEGER NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('settlement', 'dungeon', 'ruin', 'landmark',
+          'hamlet', 'farmstead', 'mill', 'camp', 'shrine', 'watchtower', 'cave', 'wreck', 'gallows', 'stones')),
+        name TEXT NOT NULL,
+        named_by TEXT NOT NULL CHECK (named_by IN ('template', 'dm')),
+        x INTEGER NOT NULL,
+        y INTEGER NOT NULL,
+        is_start INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        discovered_at TEXT,
+        discovered_by INTEGER REFERENCES adventurers(id),
+        shrine INTEGER NOT NULL DEFAULT 0
+      );
+      INSERT INTO places_new (id, rx, ry, kind, name, named_by, x, y, is_start, created_at, discovered_at, discovered_by, shrine)
+        SELECT id, rx, ry, kind, name, named_by, x, y, is_start, created_at, discovered_at, discovered_by, shrine FROM places;
+      DROP TABLE places;
+      ALTER TABLE places_new RENAME TO places;
+      CREATE INDEX places_region ON places(rx, ry);
+
+      CREATE TABLE ai_queue_new (
+        id INTEGER PRIMARY KEY,
+        kind TEXT NOT NULL CHECK (kind IN ('region', 'item', 'job', 'news')),
+        target TEXT NOT NULL,
+        payload TEXT,
+        status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'done', 'failed')),
+        attempts INTEGER NOT NULL DEFAULT 0,
+        next_at TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        UNIQUE (kind, target)
+      );
+      INSERT INTO ai_queue_new SELECT id, kind, target, payload, status, attempts, next_at, created_at FROM ai_queue;
+      DROP TABLE ai_queue;
+      ALTER TABLE ai_queue_new RENAME TO ai_queue;
+      CREATE INDEX ai_queue_status ON ai_queue(status, next_at);
+
+      -- 1 once a chunk holds its 3b sites (new chunks are born with them; old ones are patched at boot).
+      ALTER TABLE chunks ADD COLUMN sites INTEGER NOT NULL DEFAULT 0;
+      -- 1 once a region's 3b sites are in the places table.
+      ALTER TABLE regions ADD COLUMN sites INTEGER NOT NULL DEFAULT 0;
+
+      CREATE TABLE site_finds (
+        adventurer_id INTEGER NOT NULL REFERENCES adventurers(id),
+        place_id TEXT NOT NULL REFERENCES places(id),
+        found_at TEXT NOT NULL,
+        what TEXT NOT NULL,
+        PRIMARY KEY (adventurer_id, place_id)
+      );
+      CREATE TABLE world_events (
+        id INTEGER PRIMARY KEY,
+        ts TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        rx INTEGER NOT NULL,
+        ry INTEGER NOT NULL,
+        place_id TEXT,
+        text TEXT NOT NULL,
+        data TEXT NOT NULL DEFAULT '{}'
+      );
+      CREATE INDEX world_events_region ON world_events(rx, ry, ts);
+      CREATE TABLE bands (
+        id INTEGER PRIMARY KEY,
+        rx INTEGER NOT NULL,
+        ry INTEGER NOT NULL,
+        name TEXT NOT NULL,
+        species TEXT NOT NULL,
+        foes TEXT NOT NULL,
+        danger INTEGER NOT NULL,
+        ox INTEGER NOT NULL,
+        oy INTEGER NOT NULL,
+        origin_place TEXT REFERENCES places(id),
+        target_place TEXT NOT NULL REFERENCES places(id),
+        formed_at TEXT NOT NULL,
+        arrive_at TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'roaming' CHECK (status IN ('roaming', 'raided', 'killed')),
+        resolved_at TEXT,
+        killed_by INTEGER
+      );
+      CREATE INDEX bands_status ON bands(status);
+      CREATE TABLE raids (
+        id INTEGER PRIMARY KEY,
+        place_id TEXT NOT NULL REFERENCES places(id),
+        band_id INTEGER REFERENCES bands(id),
+        at TEXT NOT NULL,
+        recovers_at TEXT NOT NULL,
+        dead INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE INDEX raids_place ON raids(place_id);
+      CREATE TABLE region_life (
+        rx INTEGER NOT NULL,
+        ry INTEGER NOT NULL,
+        band_day INTEGER NOT NULL,
+        PRIMARY KEY (rx, ry)
+      );
+      CREATE TABLE news_text (
+        place_id TEXT NOT NULL,
+        day INTEGER NOT NULL,
+        lines TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (place_id, day)
+      );
+    `,
+  },
 ];
 
 export function openDb(path: string): DatabaseSync {
@@ -431,10 +549,20 @@ export function migrate(db: DatabaseSync, clock: Clock, migrations: Migration[] 
   const current = schemaVersion(db);
   const pending = [...migrations].filter((m) => m.version > current).sort((a, b) => a.version - b.version);
   for (const m of pending) {
-    tx(db, () => {
-      db.exec(m.sql);
-      db.prepare('INSERT INTO schema_version (version, applied_at) VALUES (?, ?)').run(m.version, clock().toISOString());
-    });
+    // PRAGMA foreign_keys is a no-op inside a transaction: switch it off first.
+    if (m.rebuild) db.exec('PRAGMA foreign_keys = OFF');
+    try {
+      tx(db, () => {
+        db.exec(m.sql);
+        for (const t of m.rebuild?.checkTables ?? []) {
+          const bad = db.prepare(`PRAGMA foreign_key_check(${t})`).all();
+          if (bad.length) throw new Error(`migration ${m.version}: ${bad.length} rows of ${t} lost their parent`);
+        }
+        db.prepare('INSERT INTO schema_version (version, applied_at) VALUES (?, ?)').run(m.version, clock().toISOString());
+      });
+    } finally {
+      if (m.rebuild) db.exec('PRAGMA foreign_keys = ON');
+    }
   }
   return schemaVersion(db);
 }

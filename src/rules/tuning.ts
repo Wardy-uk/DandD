@@ -215,3 +215,97 @@ export const BOUNTY_PER_LEVEL = 10;
 export const NPC_REPLACE_MS = 3 * 86_400_000;
 /** Tiles: adventurers this close (same plane) share a table with the DM. */
 export const TABLE_RANGE = 8;
+
+// ---------------------------------------------------------------------------
+// Phase 3b: life on the map (src/rules/life.ts). Roamers are simulated only
+// within ENTITY_DESPAWN of an adventurer. Measured with scripts/measure-world.ts
+// (the same LifeSim the server runs, along the walk bot's routes); the numbers
+// are next to each constant and in README "Life on the map".
+
+/** You see roamers this far away (tiles). Rangers see RANGER_VIEW_BONUS further, Notice NOTICE_VIEW_BONUS. */
+export const ENTITY_VIEW = 14;
+export const RANGER_VIEW_BONUS = 6;
+export const NOTICE_VIEW_BONUS = 4;
+/** Rangers also see the tracks of hostile roamers this much beyond their view. */
+export const RANGER_TRACKS = 10;
+/** Most tiles sneaking can take off a roamer's sight. */
+export const SNEAK_MAX = 4;
+/** Big beasts only come for you this close (before sneaking). */
+export const BIG_CLOSE = 3;
+/** Guards (undead, cultists, hags) leave their spot for someone at most this far from it. */
+export const GUARD_LEASH = 6;
+/** Roamers further than this from every adventurer are parked (removed; bands persist). */
+export const ENTITY_DESPAWN = 40;
+/** Most roamers in the whole world at once (bounded per tick cost). */
+export const ENTITY_MAX = 80;
+/** Each active adventurer gets at most one new roamer this often... */
+export const ENTITY_SPAWN_EVERY_MS = 2500;
+/** ...between these distances (out of plain sight, so they walk in)... */
+export const ENTITY_SPAWN_MIN = 15;
+export const ENTITY_SPAWN_MAX = 22;
+/** ...while fewer than ENTITY_TARGET roamers are within ENTITY_TARGET_RADIUS of them. */
+export const ENTITY_TARGET = 4;
+export const ENTITY_TARGET_RADIUS = 24;
+/** Share of spawns that look for a road to put road folk on. */
+export const ROAD_FOLK_SHARE = 0.5;
+/** Of wild spawns: this share hostile hunters (by band), WILD_BIG_SHARE big beasts, the rest deer. */
+export const WILD_HOSTILE_SHARE = 0.36;
+export const WILD_BIG_SHARE = 0.12;
+/** Chance a cave, stone circle, gallows or wreck has a guardian on a given day. */
+export const SITE_GUARD_CHANCE = 0.5;
+/** First to find a site: this XP plus DISCOVERY_XP_PER_DANGER x danger, like the major places (DISCOVERY_XP). */
+export const SITE_DISCOVERY_XP: Record<string, number> = { hamlet: 15, farmstead: 5, mill: 5, camp: 8, shrine: 10, watchtower: 8, cave: 12, wreck: 10, gallows: 8, stones: 12 };
+
+// ---------------------------------------------------------------------------
+// Phase 3b: happenings on the road (src/rules/happenings.ts). Each one opens a
+// scene (a fast-tier AI call when the budget allows, else a template), so the
+// rate is kept low: measured with scripts/measure-world.ts, see README.
+
+/** Chance per tile walked on a road (and off one), after HAPPENING_GRACE tiles since the last happening, fight or town. */
+export const HAPPENING_PER_TILE_ROAD = 0.0025;
+export const HAPPENING_PER_TILE_OFFROAD = 0.0008;
+export const HAPPENING_GRACE = 80;
+/** Rewards: gold = base + per danger x danger + d6-1, at most HAPPENING_GOLD_MAX; XP = base + per danger x danger. */
+export const HAPPENING_GOLD_BASE = 4;
+export const HAPPENING_GOLD_PER_DANGER = 3;
+export const HAPPENING_GOLD_MAX = 45;
+export const HAPPENING_XP_BASE = 15;
+export const HAPPENING_XP_PER_DANGER = 5;
+/** A happening is placed this many tiles ahead on the route (or around you when standing). */
+export const HAPPENING_AHEAD = 12;
+/** It goes away after this long, or when its adventurer is this far off. */
+export const HAPPENING_TTL_MS = 10 * 60_000;
+export const HAPPENING_FORGET = 60;
+
+// ---------------------------------------------------------------------------
+// Phase 3b: monster bands and raids (src/rules/living.ts), evaluated lazily
+// from the clock for regions near an online adventurer. Measured with
+// living.test.ts (the band timeline over an anchored clock); rates are
+// design choices (Nick: "rebuilds over 1-2 weeks"), noted where they matter.
+
+/** Chance per real day that a band forms in a region (with a hamlet, and none already active there): about one every 4 days. */
+export const BAND_FORM_CHANCE = 0.25;
+/** A band covers this many tiles a real day towards its target, taking at least MIN and at most MAX days. */
+export const BAND_TILES_PER_DAY = 80;
+export const BAND_TRAVEL_MIN_DAYS = 1;
+export const BAND_TRAVEL_MAX_DAYS = 3;
+/** At most this many active bands in one region, and in the whole world. */
+export const MAX_BANDS_PER_REGION = 1;
+export const MAX_BANDS = 8;
+/** On coming back after a while, bands that would have formed while nobody was near are worked out for at most this many past days. */
+export const BAND_CATCHUP_DAYS = 14;
+/** A raid kills this share of a hamlet's living folk (rounded up, at least one, never all). */
+export const RAID_KILL_SHARE = 0.4;
+/** A raided hamlet is burnt and its services shut for this long (Nick: 1 to 2 weeks), unless raided again. */
+export const RAID_RECOVER_MS = 10 * 86_400_000;
+/** Revenge work and the bounty on a band are posted on boards within this many tiles of its target. */
+export const BAND_BOARD_RANGE = 220;
+/** Revenge bounties stay up this long after a raid. */
+export const REVENGE_MS = 7 * 86_400_000;
+/** News covers events in the last this-many days. */
+export const NEWS_DAYS = 7;
+
+/** Phase 3b site finds (once per adventurer per site): a cave or wreck's cache is base + per danger x danger + up to 4 x danger more gold; gallows and stones give SITE_LORE_XP + 2 x danger XP and a lead. */
+export const SITE_CACHE_GOLD_BASE = 4;
+export const SITE_CACHE_GOLD_PER_DANGER = 3;
+export const SITE_LORE_XP = 10;

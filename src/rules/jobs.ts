@@ -24,6 +24,9 @@ export interface JobTarget {
   /** Bounties count kills in this region. */
   rx?: number;
   ry?: number;
+  /** Phase 3b: a Clear on a monster band (resolves for every holder when the band is broken). */
+  bandId?: number;
+  bandName?: string;
 }
 
 export interface Job {
@@ -52,6 +55,8 @@ export interface BoardInputs {
   dungeons: ReadonlyArray<{ id: string; name: string; x: number; y: number }>;
   /** Other settlements someone has discovered. */
   destinations: ReadonlyArray<{ id: string; name: string; x: number; y: number }>;
+  /** Phase 3b: a hamlet's headman pins up fewer notices (2), bounties and gathering only. */
+  small?: boolean;
 }
 
 const DAY_MS = 86_400_000;
@@ -109,10 +114,10 @@ export function generateBoard(inp: BoardInputs): Job[] {
   const rng = makeRng((inp.seed ^ strHash(inp.settlement.id) ^ Math.imul(inp.day, 2654435761)) >>> 0);
   let count = 3 + Math.floor(rng.next() * 3);
   const types: JobType[] = ['bounty', 'gather'];
-  if (inp.dungeons.length) types.push('clear');
-  if (inp.destinations.length) types.push('delivery');
-  // Every kind of job the place can offer is on the board, and up to 5 in all.
-  count = Math.max(count, types.length);
+  if (inp.dungeons.length && !inp.small) types.push('clear');
+  if (inp.destinations.length && !inp.small) types.push('delivery');
+  // Every kind of job the place can offer is on the board, and up to 5 in all (a hamlet: 2).
+  count = inp.small ? 2 : Math.max(count, types.length);
   const jobs: Job[] = [];
   const m = scale(inp.danger);
   for (let n = 0; n < count; n++) {

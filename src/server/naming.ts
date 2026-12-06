@@ -6,7 +6,7 @@
 import { textOf } from '../ai/ai.ts';
 import { bandBrief, flavourBand } from '../ai/bands.ts';
 import { NAMING_SYSTEM } from '../ai/prompts.ts';
-import { ITEM_SCHEMA, JOB_SCHEMA, NAMING_SCHEMA, cleanProse, parseJson, validName, validateNaming } from '../ai/validate.ts';
+import { ITEM_SCHEMA, JOB_SCHEMA, NAMING_SCHEMA, NEWS_SCHEMA, cleanProse, parseJson, validName, validateNaming } from '../ai/validate.ts';
 import type { Job } from '../rules/jobs.ts';
 import { regionPlan } from '../world/regions.ts';
 import { regionOfTile } from '../world/tiles.ts';
@@ -19,7 +19,26 @@ export const MAX_ATTEMPTS = 5;
 /** At most this many rows a backfill scan adds at once. */
 export const BACKFILL_BATCH = 20;
 
-export type QueueKind = 'region' | 'item' | 'job';
+export type QueueKind = 'region' | 'item' | 'job' | 'news';
+
+/** A stable hash of a list of lines (FNV-1a), so reworded news is only shown for the exact lines it was made from. */
+export function linesHash(lines: readonly string[]): string {
+  let h = 2166136261;
+  for (const ch of lines.join('\n')) h = Math.imul(h ^ ch.charCodeAt(0), 16777619);
+  return (h >>> 0).toString(36);
+}
+
+/** The words a reworded line must keep: numbers, and capitalised words that are not the first word. */
+export function keepWords(line: string): string[] {
+  const out = new Set<string>();
+  for (const m of line.matchAll(/\b[0-9]+\b/g)) out.add(m[0]);
+  const words = line.split(/\s+/);
+  for (let i = 1; i < words.length; i++) {
+    const w = words[i].replace(/[^\p{L}'-]/gu, '');
+    if (/^\p{Lu}\p{Ll}{2,}/u.test(w) && words[i - 1] && !/[.!?:]$/.test(words[i - 1])) out.add(w);
+  }
+  return [...out];
+}
 
 export interface Lead {
   id: number;
@@ -170,6 +189,7 @@ export class Naming {
     try {
       if (row.kind === 'region') ok = await this.nameRegion(row.target);
       else if (row.kind === 'item') ok = await this.nameItem(Number(row.target));
+      else if (row.kind === 'news') ok = await this.rewordNews(row.target, row.payload);
       else ok = await this.rewordJob(row.target, row.payload);
     } catch (err) {
       console.error(`[quest] naming ${row.kind} ${row.target} failed:`, err instanceof Error ? err.message : err);
@@ -300,6 +320,66 @@ export class Naming {
       if (db.prepare('SELECT 1 FROM job_text WHERE job_id = ?').get(j.id)) continue;
       this.enqueue('job', j.id, { title: j.title, text: j.text, type: j.type, board: j.boardName, target: j.target, danger: j.danger });
     }
+  }
+
+  /**
+   * Phase 3b: news a player has seen, reworded once per (place, day, lines) by
+   * the fast model when the band is full. Returns the reworded lines when they
+   * exist for exactly these lines, else null (the caller shows the templates).
+   */
+  newsOverlay(placeId: string, day: number, lines: readonly string[]): string[] | null {
+    const r = this.game.ctx.db.prepare('SELECT lines FROM news_text WHERE place_id = ? AND day = ?').get(placeId, day) as { lines: string } | undefined;
+    if (!r) return null;
+    try {
+      const v = JSON.parse(r.lines) as { src: string; lines: string[] };
+      return v.src === linesHash(lines) && Array.isArray(v.lines) && v.lines.length === lines.length ? v.lines : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Queue the rewording of news a player has just read (bounded like everything in the queue). */
+  queueNews(placeId: string, placeName: string, day: number, lines: readonly string[]): void {
+    if (!lines.length || this.newsOverlay(placeId, day, lines)) return;
+    this.enqueue('news', `${placeId}:${day}:${linesHash(lines)}`, { placeId, placeName, day, lines });
+  }
+
+  private async rewordNews(target: string, payload: string | null): Promise<boolean> {
+    if (!payload) return true;
+    let p: { placeId: string; placeName: string; day: number; lines: string[] };
+    try {
+      p = JSON.parse(payload);
+    } catch {
+      return true;
+    }
+    if (!Array.isArray(p.lines) || !p.lines.length || p.lines.length > 8) return true;
+    if (this.newsOverlay(p.placeId, p.day, p.lines)) return true;
+    const res = await this.game.ai.call({
+      feature: 'reword_news',
+      playerId: null,
+      adventurerId: null,
+      tier: 'fast',
+      system: [{ type: 'text', text: NAMING_SYSTEM, cache_control: { type: 'ephemeral' } }],
+      messages: [
+        {
+          role: 'user',
+          content: `Reword today's news and rumours as told by people in ${p.placeName}: the same ${p.lines.length} lines, in the same order, one plain sentence or two each, under 200 characters, in the voice of the locals. Keep every name and number exactly. Do not add facts.\n${p.lines.map((l, i) => `${i + 1}. ${l}`).join('\n')}`,
+        },
+      ],
+      maxTokens: 1200,
+      schema: NEWS_SCHEMA as unknown as Record<string, unknown>,
+    });
+    if (!res.ok) return false;
+    const out = parseJson(textOf(res.message)) as { lines?: unknown } | null;
+    const got = Array.isArray(out?.lines) ? (out?.lines as unknown[]).map((l) => cleanProse(l, 220)) : [];
+    if (got.length !== p.lines.length || got.some((l, i) => !l || !keepWords(p.lines[i]).every((k) => (l as string).includes(k)))) {
+      console.warn(`[quest] reword news ${target}: dropped (missing facts, wrong count or empty)`);
+      return false;
+    }
+    this.game.ctx.db
+      .prepare('INSERT INTO news_text (place_id, day, lines, created_at) VALUES (?, ?, ?, ?) ON CONFLICT(place_id, day) DO UPDATE SET lines = excluded.lines, created_at = excluded.created_at')
+      .run(p.placeId, p.day, JSON.stringify({ src: linesHash(p.lines), lines: got }), this.nowIso());
+    return true;
   }
 
   /** Board jobs with any reworded text applied. */
