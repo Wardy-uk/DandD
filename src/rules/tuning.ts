@@ -138,5 +138,17 @@ export const COURIER_FEE_MIN = 2;
 export const COURIER_FEE_RATE = 0.05;
 /** Most items in one trade offer or one parcel. */
 export const TRADE_MAX_ITEMS = 20;
+// ---------------------------------------------------------------------------
+// Crafting (salvage and the forge).
+
+/** Base materials from salvaging, by the item's rarity (per material the base breaks into). */
+export const SALVAGE_MATERIAL = { common: 1, uncommon: 2, rare: 3, legendary: 5 } as const;
+/** Essence of the item's own rarity from salvaging. */
+export const SALVAGE_ESSENCE = { common: 1, uncommon: 1, rare: 2, legendary: 2 } as const;
+/** The Craft check: Normal for uncommon, Hard for rare, Heroic for legendary. */
+export const CRAFT_DC = { common: 8, uncommon: 12, rare: 16, legendary: 20 } as const;
+/** Gold per operation, times the target rarity tier (common 1 .. legendary 4). */
+export const CRAFT_GOLD = { combine: 10, upgrade: 20, reforge: 8 } as const;
+
 /** A shrine counts as visited from this close (tiles). */
 export const SHRINE_RANGE = 2;

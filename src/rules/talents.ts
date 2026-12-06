@@ -34,7 +34,9 @@ export type Effect =
   /** Once a round, take a melee hit meant for an ally next to you. */
   | { k: 'intercept' }
   /** More HP in the Lay on Hands pool. */
-  | { k: 'pool'; n: number };
+  | { k: 'pool'; n: number }
+  /** +n to Craft checks at the forge. */
+  | { k: 'craft'; n: number };
 
 export type AbilityId =
   | 'challenge' | 'cleave' | 'second_wind'
@@ -231,7 +233,7 @@ const TABLE: Record<CallingId, Array<[Row, Row]>> = {
     [['saint', 'Saint', 'Two more Mends per fight.', [{ k: 'uses', ability: 'mend', n: 2 }]], ['avatar', 'Avatar', 'Spell criticals on 19 or 20.', [{ k: 'crit', n: 1, with: 'spell' }]]],
   ],
   arcanist: [
-    [['scholar', 'Scholar', 'Trained in Lore and Craft.', [{ k: 'skill', skill: 'lore' }, { k: 'skill', skill: 'craft' }]], ['focus', 'Focus', '+1 to hit with spells.', [{ k: 'hit', n: 1, with: 'spell' }]]],
+    [['scholar', 'Scholar', 'Trained in Lore and Craft, and +2 to Craft checks at the forge.', [{ k: 'skill', skill: 'lore' }, { k: 'skill', skill: 'craft' }, { k: 'craft', n: 2 }]], ['focus', 'Focus', '+1 to hit with spells.', [{ k: 'hit', n: 1, with: 'spell' }]]],
     [['frost_snare', 'Frost Snare', 'Learn Frost Snare: a cold spell that roots a foe.', [{ k: 'uses', ability: 'frost_snare', n: 1 }]], ['blink', 'Blink', 'Learn Blink: step to a tile within 5.', [{ k: 'uses', ability: 'blink', n: 1 }]]],
     [['reserves', 'Deep Reserves', 'One more Burst per fight.', [{ k: 'uses', ability: 'burst', n: 1 }]], ['arcane_armour', 'Arcane Armour', '+1 Guard.', [{ k: 'guard', n: 1 }]]],
     [['empower', 'Empower', 'Burst deals +2 damage.', [{ k: 'power', ability: 'burst', n: 2 }]], ['quickened', 'Quickened', '+3 initiative.', [{ k: 'initiative', n: 3 }]]],

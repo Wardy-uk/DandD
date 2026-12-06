@@ -150,6 +150,14 @@ export function gameRouter(ctx: Ctx, game: Game): express.Router {
   router.post('/adventurers/:id/sell', auth, mine(['item'], (id, b, res) => reply(res, game.sell(id, b.item))));
   router.post('/adventurers/:id/heal', auth, mine([], (id, _b, res) => reply(res, game.heal(id))));
   router.post('/adventurers/:id/scar', auth, mine(['stat'], (id, b, res) => reply(res, game.removeScar(id, b.stat))));
+  router.post('/adventurers/:id/salvage', auth, mine(['item'], (id, b, res) => reply(res, game.forge.salvage(id, b.item))));
+  router.post('/adventurers/:id/forge', auth, mine(['op', 'item', 'other', 'prop'], (id, b, res) => {
+    if (b.op !== 'combine' && b.op !== 'upgrade' && b.op !== 'reforge') {
+      res.status(400).json({ error: 'invalid_op', field: 'op' });
+      return;
+    }
+    reply(res, game.forge.craft(id, b.op, b.item, b.other, b.prop));
+  }));
   router.post('/adventurers/:id/courier', auth, mine(['to', 'items', 'gold'], (id, b, res) => reply(res, game.trades.send(id, b.to, b.items, b.gold))));
 
   /** Everyone a parcel can go to: living, created adventurers of active players. */

@@ -45,13 +45,19 @@ export interface TrinketBase {
   price: number;
 }
 
+export interface MaterialBase {
+  kind: 'material';
+  name: string;
+  price: number;
+}
+
 export interface ConsumableBase {
   kind: 'potion' | 'kit';
   name: string;
   price: number;
 }
 
-export type Base = WeaponBase | ArmourBase | ShieldBase | TrinketBase | ConsumableBase;
+export type Base = WeaponBase | ArmourBase | ShieldBase | TrinketBase | ConsumableBase | MaterialBase;
 
 export const BASES: Record<string, Base> = {
   dagger: { kind: 'weapon', name: 'Dagger', die: 4, stat: 'finesse', range: 1, thrown: 5, twoHanded: false, spell: false, price: 4 },
@@ -77,6 +83,17 @@ export const BASES: Record<string, Base> = {
   charm: { kind: 'trinket', name: 'Charm', price: 10 },
   potion: { kind: 'potion', name: 'Healing potion', price: POTION_PRICE },
   kit: { kind: 'kit', name: 'Healer’s kit', price: KIT_PRICE },
+  // Crafting materials (they stack).
+  metal: { kind: 'material', name: 'Scrap metal', price: 2 },
+  hide: { kind: 'material', name: 'Leather scraps', price: 2 },
+  cloth: { kind: 'material', name: 'Cloth', price: 1 },
+  wood: { kind: 'material', name: 'Seasoned wood', price: 1 },
+  gem: { kind: 'material', name: 'Rough gem', price: 5 },
+  ess_common: { kind: 'material', name: 'Dull essence', price: 2 },
+  ess_uncommon: { kind: 'material', name: 'Bright essence', price: 6 },
+  ess_rare: { kind: 'material', name: 'Radiant essence', price: 15 },
+  ess_legendary: { kind: 'material', name: 'Mythic essence', price: 40 },
+  bossheart: { kind: 'material', name: 'Boss heart', price: 60 },
 };
 
 export function slotFor(base: string): Slot | null {
@@ -129,6 +146,7 @@ export const PROPS: Record<PropId, PropDef> = {
   stealthy: { name: 'Stealthy', on: ['armour', 'trinket'], adjective: 'Stealthy', text: (r) => `+${r * 2} to Stealth checks` },
   sturdy: { name: 'Sturdy', on: ['armour', 'shield'], adjective: 'Sturdy', text: (r) => `Take ${r} less damage from each hit (never below 1)` },
   quick: { name: 'Quick', on: ['weapon', 'trinket', 'armour'], adjective: 'Quick', text: (r) => `+${r * 2} initiative` },
+  deft: { name: 'Deft', on: ['trinket'], adjective: 'Deft', text: (r) => `+${r} to Craft checks at the forge` },
 };
 
 export const PROP_IDS = Object.keys(PROPS) as PropId[];
@@ -230,7 +248,11 @@ export function rollLoot(
   const items: ItemSpec[] = [];
   for (const f of foes) {
     gold += between(rng, f.gold[0], f.gold[1]);
-    if (f.boss) items.push(lootItem(rng, danger, 'rare'));
+    if (f.boss) {
+      items.push(lootItem(rng, danger, 'rare'));
+      // A boss heart: the only way to raise rare gear to legendary.
+      items.push({ base: 'bossheart', rarity: 'common', props: [], name: BASES.bossheart.name, namedBy: 'base' });
+    }
     else if (rng.next() < f.dropChance) {
       // Potions turn up as often as gear.
       items.push(rng.next() < 0.35 ? makeItem(rng, 'potion', danger, rollRarity(rng, danger)) : lootItem(rng, danger));
@@ -240,9 +262,10 @@ export function rollLoot(
 }
 
 /** What an item is worth (the shop's buying price for commons). */
-export function itemValue(item: { base: string; rarity: Rarity; props: readonly Prop[] }): number {
+export function itemValue(item: { base: string; rarity: Rarity; props: readonly Prop[]; qty?: number }): number {
   const b = BASES[item.base];
   if (!b) return 0;
+  if (b.kind === 'material') return b.price * (item.qty ?? 1);
   const propValue = item.props.reduce((s, p) => s + 8 * p.r, 0);
   return Math.round(b.price * RARITY_VALUE[item.rarity] + propValue);
 }

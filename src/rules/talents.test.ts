@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { checkBonus, derive, spellAttack, weaponAttack } from './character.ts';
 import { restMultiplier } from './healing.ts';
+import { craftBonus } from './crafting.ts';
 import { ABILITIES, CALLING_DEFS, TALENTS, TALENT_CHOICES } from './talents.ts';
 import type { Character, Item } from './types.ts';
 import { SKILLS } from './types.ts';
@@ -36,6 +37,7 @@ function fingerprint(c: Character): string {
     checks: SKILLS.map((s) => checkBonus(c, s, 'wits')),
     meditate: restMultiplier(c, 'meditate', true),
     pray: restMultiplier(c, 'pray', true),
+    craft: craftBonus(c),
   });
 }
 

@@ -37,7 +37,7 @@ export const RARITIES: readonly Rarity[] = ['common', 'uncommon', 'rare', 'legen
 export type Slot = 'weapon' | 'shield' | 'armour' | 'trinket';
 export const SLOTS: readonly Slot[] = ['weapon', 'shield', 'armour', 'trinket'];
 
-export type PropId = 'keen' | 'brutal' | 'warding' | 'hardy' | 'swift' | 'vicious' | 'soothing' | 'stealthy' | 'sturdy' | 'quick';
+export type PropId = 'keen' | 'brutal' | 'warding' | 'hardy' | 'swift' | 'vicious' | 'soothing' | 'stealthy' | 'sturdy' | 'quick' | 'deft';
 
 export interface Prop {
   p: PropId;
@@ -56,6 +56,8 @@ export interface Item {
   slot: Slot | null;
   /** Unbanked items are dropped where a normal adventurer falls. */
   banked: boolean;
+  /** How many, for materials that stack (1 for everything else). */
+  qty?: number;
 }
 
 /** The character data the engine works from. */

@@ -149,7 +149,9 @@ export const MIGRATIONS: Migration[] = [
       ALTER TABLE places ADD COLUMN shrine INTEGER NOT NULL DEFAULT 0;
       UPDATE places SET shrine = 1 WHERE kind = 'landmark' AND name LIKE '%Shrine';
       CREATE TABLE items (
-        id INTEGER PRIMARY KEY,
+        -- AUTOINCREMENT: an item id is never reused, so a stale or repeated
+        -- request can never land on a different item.
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
         base TEXT NOT NULL,
         rarity TEXT NOT NULL CHECK (rarity IN ('common', 'uncommon', 'rare', 'legendary')),
         props TEXT NOT NULL DEFAULT '[]',
@@ -159,6 +161,7 @@ export const MIGRATIONS: Migration[] = [
         holder_id INTEGER NOT NULL,
         slot TEXT CHECK (slot IN ('weapon', 'shield', 'armour', 'trinket')),
         banked INTEGER NOT NULL DEFAULT 1,
+        qty INTEGER NOT NULL DEFAULT 1 CHECK (qty >= 1),
         created_at TEXT NOT NULL
       );
       CREATE INDEX items_holder ON items(holder, holder_id);

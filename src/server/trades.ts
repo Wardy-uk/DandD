@@ -73,6 +73,11 @@ export class TradeManager {
     return id === undefined ? null : (this.trades.get(id) ?? null);
   }
 
+  /** Is this item on offer in an open trade? (Then it cannot be couriered, dropped, salvaged or crafted.) */
+  isOffered(advId: number, itemId: number): boolean {
+    return this.offered(advId).has(itemId);
+  }
+
   /** Items currently offered in any open trade (they cannot also be couriered or dropped). */
   private offered(advId: number): Set<number> {
     const t = this.tradeOf(advId);

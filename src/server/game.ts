@@ -56,6 +56,7 @@ import type { Ctx } from './db.ts';
 import { Dungeons, PLACE_ID_RE, dungeonPlane, placeOfPlane } from './dungeons.ts';
 import { FightManager } from './fights.ts';
 import { TradeManager } from './trades.ts';
+import { Forge } from './forge.ts';
 
 export const MAX_ADVENTURERS = 3;
 /** Walking pace and "Travel to" pace, in tiles per second. */
@@ -228,6 +229,7 @@ export class Game {
   dungeons: Dungeons;
   fights: FightManager;
   trades: TradeManager;
+  forge: Forge;
   private generated = new Set<string>();
   private chunks = new Map<string, ChunkState>();
   private advs = new Map<number, Adv>();
@@ -276,6 +278,7 @@ export class Game {
     }
     this.fights = new FightManager(this);
     this.trades = new TradeManager(this);
+    this.forge = new Forge(this);
     this.fights.resume();
     // Standing in a settlement at boot is not entering it.
     for (const a of this.advs.values()) a.inTown = this.settlementAt(a)?.id ?? null;

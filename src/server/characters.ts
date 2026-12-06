@@ -58,6 +58,7 @@ export interface ItemRow {
   named_by: string;
   slot: string | null;
   banked: number;
+  qty: number;
 }
 
 export function itemFromRow(r: ItemRow): Item {
@@ -70,21 +71,23 @@ export function itemFromRow(r: ItemRow): Item {
     namedBy: r.named_by as Item['namedBy'],
     slot: r.slot !== null && (SLOTS as readonly string[]).includes(r.slot) ? (r.slot as Slot) : null,
     banked: r.banked === 1,
+    qty: Number(r.qty ?? 1),
   };
 }
 
 export type Holder = 'adventurer' | 'pile' | 'grave' | 'parcel' | 'ground';
 
 export function loadItems(db: DatabaseSync, holder: Holder, holderId: number): Item[] {
-  const rows = db.prepare('SELECT id, base, rarity, props, name, named_by, slot, banked FROM items WHERE holder = ? AND holder_id = ? ORDER BY id').all(holder, holderId) as unknown as ItemRow[];
+  const rows = db.prepare('SELECT id, base, rarity, props, name, named_by, slot, banked, qty FROM items WHERE holder = ? AND holder_id = ? ORDER BY id').all(holder, holderId) as unknown as ItemRow[];
   return rows.map(itemFromRow);
 }
 
-export function insertItem(db: DatabaseSync, spec: ItemSpec, holder: Holder, holderId: number, slot: Slot | null, banked: boolean, nowIso: string): Item {
+export function insertItem(db: DatabaseSync, spec: ItemSpec & { qty?: number }, holder: Holder, holderId: number, slot: Slot | null, banked: boolean, nowIso: string): Item {
+  const qty = spec.qty ?? 1;
   const r = db
-    .prepare('INSERT INTO items (base, rarity, props, name, named_by, holder, holder_id, slot, banked, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-    .run(spec.base, spec.rarity, JSON.stringify(spec.props), spec.name, spec.namedBy, holder, holderId, slot, banked ? 1 : 0, nowIso);
-  return { id: Number(r.lastInsertRowid), base: spec.base, rarity: spec.rarity, props: spec.props, name: spec.name, namedBy: spec.namedBy, slot, banked };
+    .prepare('INSERT INTO items (base, rarity, props, name, named_by, holder, holder_id, slot, banked, qty, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(spec.base, spec.rarity, JSON.stringify(spec.props), spec.name, spec.namedBy, holder, holderId, slot, banked ? 1 : 0, qty, nowIso);
+  return { id: Number(r.lastInsertRowid), base: spec.base, rarity: spec.rarity, props: spec.props, name: spec.name, namedBy: spec.namedBy, slot, banked, qty };
 }
 
 /** Moves items to another holder, unequipped. `banked` sets the flag (picking something up makes it unbanked). */
