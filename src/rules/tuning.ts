@@ -84,15 +84,17 @@ export const MONSTER_HP_PER_DANGER = 0.12;
 // Encounters while travelling (overworld).
 
 /**
+ * Phase 3b: this roll is no longer made while walking (roamers you can see replace it, life.ts);
+ * encounterChance stays for scripts/measure-world.ts, which measures it as the "before".
  * Chance of an encounter per tile walked: ENCOUNTER_BASE + ENCOUNTER_PER_DANGER x danger,
  * times the terrain multiplier. At danger 1 on grass that is one fight per
  * roughly 330 tiles after the grace (about 90 seconds of walking).
  */
 export const ENCOUNTER_BASE = 0.0022;
 export const ENCOUNTER_PER_DANGER = 0.0008;
-/** No encounter in the first this-many tiles after a fight, a rest or a settlement. */
+/** No encounter in the first this-many tiles after a fight, a rest or a settlement (3b: hostile roamers leave you alone that long). */
 export const ENCOUNTER_GRACE_STEPS = 30;
-/** Trained in Survival: fewer encounters. */
+/** Trained in Survival: fewer encounters (the old roll; 3b: Survival takes a tile off roamers' sight instead, life.ts sneakBonus). */
 export const SURVIVAL_ENCOUNTER_MULT = 0.75;
 /** Monsters appear between these distances (tiles) from the adventurer. */
 export const SPAWN_MIN = 5;
@@ -236,7 +238,11 @@ export const BIG_CLOSE = 3;
 export const GUARD_LEASH = 6;
 /** Roamers further than this from every adventurer are parked (removed; bands persist). */
 export const ENTITY_DESPAWN = 40;
-/** Most roamers in the whole world at once (bounded per tick cost). */
+/**
+ * Most roamers in the whole world at once (bounded per tick cost). scripts/bench-tick.ts on the laptop
+ * (6 Dec 2026, Node 24, ARM64): 10 adventurers walking with 60 roamers about, tick mean 1.05 ms, p95
+ * 2.2 ms (chunk generation makes the spikes); the roamers' own share 0.055 ms a tick.
+ */
 export const ENTITY_MAX = 80;
 /** Each active adventurer gets at most one new roamer this often... */
 export const ENTITY_SPAWN_EVERY_MS = 2500;
@@ -248,7 +254,14 @@ export const ENTITY_TARGET = 4;
 export const ENTITY_TARGET_RADIUS = 24;
 /** Share of spawns that look for a road to put road folk on. */
 export const ROAD_FOLK_SHARE = 0.5;
-/** Of wild spawns: this share hostile hunters (by band), WILD_BIG_SHARE big beasts, the rest deer. */
+/**
+ * Of wild spawns: this share hostile hunters (by band), WILD_BIG_SHARE big beasts, the rest deer.
+ * Measured 6 Dec 2026 (scripts/measure-world.ts, seeds 20261206, 7 and 42, 8 x 2,000 tiles each, the
+ * same LifeSim as the server): an ordinary walker who never dodges meets 2.5 to 3.2 hostile contacts
+ * per 1,000 tiles (the old invisible roll it replaces: 5.4 to 5.7 expected); a sneaky Rogue 1.5 to 2.2.
+ * A roamer is in view in 62 to 69% of samples (every 20 tiles), a hostile one in 31 to 34%, road folk
+ * in 9 to 15% (the bot's routes are only 11 to 16% road). At 0.45 hostile it was 4.3 contacts per 1,000.
+ */
 export const WILD_HOSTILE_SHARE = 0.36;
 export const WILD_BIG_SHARE = 0.12;
 /** Chance a cave, stone circle, gallows or wreck has a guardian on a given day. */
@@ -261,7 +274,12 @@ export const SITE_DISCOVERY_XP: Record<string, number> = { hamlet: 15, farmstead
 // scene (a fast-tier AI call when the budget allows, else a template), so the
 // rate is kept low: measured with scripts/measure-world.ts, see README.
 
-/** Chance per tile walked on a road (and off one), after HAPPENING_GRACE tiles since the last happening, fight or town. */
+/**
+ * Chance per tile walked on a road (and off one), after HAPPENING_GRACE tiles since the last happening
+ * or town. Measured 6 Dec 2026 (scripts/measure-world.ts, three seeds): 0.3 to 1.0 happenings per 1,000
+ * tiles on the walk bot's routes (11 to 16% of them on roads); about 2.5 per 1,000 tiles of road.
+ * Each opens a fast-tier scene (Haiku, about 0.1 US cents) or a template.
+ */
 export const HAPPENING_PER_TILE_ROAD = 0.0025;
 export const HAPPENING_PER_TILE_OFFROAD = 0.0008;
 export const HAPPENING_GRACE = 80;

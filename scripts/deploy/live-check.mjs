@@ -5,7 +5,10 @@
 // play that fight to the end with a simple policy. Losing is a valid finish.
 // Then (phase 3) travel to the nearest known settlement, type a question to
 // the DM, talk to an NPC there, and print the replies and any roll lines.
-// Every step is time-capped. No admin secret is used.
+// Phase 3b: while walking, count the roamers seen (visible entities over the
+// WebSocket, by kind) and walk at the first hostile one in view, so the fight
+// comes from contact with something visible (its source is "roam"); report
+// how many tiles that took. Every step is time-capped. No admin secret is used.
 import { createRequire } from 'node:module';
 import { randomBytes } from 'node:crypto';
 const require = createRequire(import.meta.url);
@@ -35,6 +38,10 @@ let fightEnd = null;
 let failed = false;
 const story = [];
 const waiters = [];
+// Phase 3b: roamers this adventurer has seen (id -> kind), and the latest view.
+const seenRoamers = new Map();
+let roamers = [];
+let lifeMsgs = 0;
 ws.on('message', (d) => {
   const m = JSON.parse(d.toString());
   msgs.push(m);
@@ -42,6 +49,11 @@ ws.on('message', (d) => {
   if (m.t === 'fight' && m.fight.combatants.some((c) => c.id === `h${advId}`)) fight = m.fight;
   if (m.t === 'fightEnd' && m.results.some((r) => r.advId === advId)) fightEnd = m;
   if (m.t === 'story' && m.line && m.line.advId === advId) story.push(m.line);
+  if (m.t === 'life' && m.advId === advId) {
+    lifeMsgs++;
+    roamers = m.entities || [];
+    for (const e of roamers) seenRoamers.set(e.id, e.kind);
+  }
   for (const w of [...waiters]) if (w.pred(m)) (waiters.splice(waiters.indexOf(w), 1), w.resolve(m));
 });
 const next = (pred, ms = 5000) =>
@@ -115,14 +127,31 @@ while (!fight && Date.now() - started < WALK_CAP_MS) {
     if (pos) {
       tiles += cheb(pos[0], pos[1], last[0], last[1]);
       last = [pos[0], pos[1]];
-      if (pos[2] === false && i > 1) break;
+      // Phase 3b: a hostile roamer in view? Walk at it (re-aimed every second) so it reaches us.
+      const hostile = roamers.filter((e) => e.hostile).sort((a, b) => cheb(a.x, a.y, pos[0], pos[1]) - cheb(b.x, b.y, pos[0], pos[1]))[0];
+      if (hostile && i % 2 === 0) ws.send(JSON.stringify({ t: 'move', x: hostile.x, y: hostile.y }));
+      else if (pos[2] === false && i > 1) break;
     }
   }
+}
+const kinds = {};
+for (const k of seenRoamers.values()) kinds[k] = (kinds[k] || 0) + 1;
+log(`roamers seen while walking: ${seenRoamers.size} (${Object.entries(kinds).map(([k, n]) => `${k} ${n}`).join(', ') || 'none'}) in ${lifeMsgs} life updates over ${tiles} tiles`);
+if (!seenRoamers.size) {
+  log('no roamers seen at all: life on the map is not working');
+  failed = true;
 }
 if (!fight) {
   log(`no encounter after ${tiles} tiles and ${Math.round((Date.now() - started) / 1000)} s: the walk cap was reached`);
   failed = true;
-} else await playFight();
+} else {
+  log(`a fight started from contact (source: ${fight.source ? fight.source.kind : 'unknown'}${fight.source && fight.source.species ? `, ${fight.source.species}` : ''})`);
+  if (!fight.source || (fight.source.kind !== 'roam' && fight.source.kind !== 'happening')) {
+    log('the fight did not come from something visible');
+    failed = true;
+  }
+  await playFight();
+}
 
 async function playFight() {
 log(`encounter after about ${tiles} tiles: ${fight.combatants.filter((c) => c.side === 'foe').map((c) => c.name).join(', ')}`);

@@ -2,7 +2,9 @@
 
 Quest is a small multiplayer fantasy game for Nick, family and friends: one shared world that is generated only as players walk towards its edge, an AI Dungeon Master for story scenes, and tactical fights decided by a pure rules engine. This is a fresh rewrite; v1 is kept at the git tag `v1-final`. The design and build plan are in [docs/quest-v2-spec.md](docs/quest-v2-spec.md).
 
-**Current state: phase 2 (fight and grow), live on pi-apps since 6 Dec 2026.** Invite-only accounts and the NEURO admin API (phase 0); a shared, endlessly generated world with live presence and an inked Chart (phase 1); and now characters, fights on the tile map, monsters, loot, levels, death and graves, dungeon interiors, rest, settlements (shop, healer, forge and quest board), trading between players and crafting. Phase 3 (the DM) is built on the `phase-3` branch and not yet deployed: see "How the DM works" below.
+**Phase 3b ("A living world") is built on the `phase-3b` branch (schema 5) and not yet deployed: see "How the living world works" below.** Before it:
+
+**Phase 2 (fight and grow), live on pi-apps since 6 Dec 2026.** Invite-only accounts and the NEURO admin API (phase 0); a shared, endlessly generated world with live presence and an inked Chart (phase 1); and now characters, fights on the tile map, monsters, loot, levels, death and graves, dungeon interiors, rest, settlements (shop, healer, forge and quest board), trading between players and crafting. Phase 3 (the DM) is built on the `phase-3` branch and not yet deployed: see "How the DM works" below.
 
 ## Running it
 
@@ -16,6 +18,8 @@ npm run typecheck  # tsc --noEmit
 npm run build      # builds the client to dist/client
 npm start          # node --env-file=.env src/server/index.ts
 npm run bench:world  # chunk generation timing (run it on the Pi too)
+node scripts/bench-tick.ts 1 4 10    # server tick cost with N adventurers and the 3b roamers (run it on the Pi too)
+node scripts/measure-world.ts [seed] # places, encounters, roamers and happenings per 1,000 tiles walked
 ```
 
 In production pm2 runs it from `ecosystem.config.cjs` (`pm2 start ecosystem.config.cjs`), which sets `NODE_ENV=production`. Build the client first: the server serves `dist/client`.
@@ -74,7 +78,7 @@ All mechanics live in the pure rules engine in `src/rules` (no database, no AI, 
 
 - **Characters.** Six callings: Warrior, Ranger, Rogue, Mystic, Arcanist, Paladin. Four stats (Might, Agility, Wits, Spirit) by point buy (total 6, each 0 to 3, never above 6), two skills, a level 1 talent, starting gear, and a death mode (normal or hardcore) chosen once. Adventurers made in phase 1 have a name only: they must finish creation before they can fight or be attacked (nothing is invented for them). HP = 10 + 2 x Might, then 5 + Might per level. **Guard = 10 + Agility (capped by armour) + armour + shield + talents + item properties**, plus +2 for cover, Brace or Ward in a fight. Levels 1 to 10 (XP curve in `tuning.ts`), a choice of two talents per level (120 talents, all with a real effect), a stat point at 3, 6 and 9. A level-up choice waits on the sheet and cannot be made mid-fight.
 - **Fights.** The overworld (or dungeon) tiles are the battle map, within 14 tiles of where it started. Initiative d20 + Agility once. A turn: move up to 6 (forest, marsh, stony ground cost 2; wading water 3; no corner cutting) and one action: attack, an ability, an item, dash, hide, brace, help, stabilise or flee. Attacks: d20 + stat (+2 proficient) against Guard; damage = weapon die + stat; a natural 20 doubles the dice. Ranged attacks need range and line of sight (walls and rock block); trees give cover; high ground gives advantage; shooting with a foe next to you is at disadvantage. Fleeing is free with no foe within 2 tiles, otherwise an Agility (Athletics) check against 12. Anyone created within 10 tiles when a fight starts is in it; someone arriving later can join from the next round. A player with no connection for 30 seconds has their adventurer defend (hold, hit what is adjacent, else brace) until they come back. A connected player is waited for. Monsters are run by the engine (charge, flank, keep range, flee when hurt) with a 0.7 s pause between steps, and one line of colour per round comes from templates. The whole fight is stored after every change, so a restart carries on.
-- **Encounters** come from walking: a chance per tile from region danger and terrain (more in forest and marsh, far fewer on roads), never in a settlement and never in the first 30 tiles after a fight. Monsters appear 5 to 7 tiles away, in sight. Dungeon rooms hold groups that notice you within 5 tiles in line of sight.
+- **Encounters** (phase 2) came from walking: a chance per tile from region danger and terrain. **Phase 3b replaced this with roamers you can see** (see "Life on the map"); the 30-tile grace after a fight or town remains. Dungeon rooms hold groups that notice you within 5 tiles in line of sight.
 - **Dungeons.** Generated on first entry from (world seed, place), stored, on their own plane (`d:<place id>`), so they never touch overworld tiles. Rooms and corridors pass the same kind of connectivity proof as the overworld (exit, every room, the boss, every group and chest), property-tested over many seeds; one that fails is never saved. Cleared groups come back after a day (bosses after three).
 - **Death.** 0 HP is down; an ally can bring you back (a Mystic's Mend, a Paladin's Lay on Hands, a potion, or a Normal (12) Wits check with a healer's kit). After the last foe falls, standing allies get 2 rounds to stabilise anyone still down. When the fight ends, a **normal** adventurer still down wakes at the last settlement or shrine they visited with half HP and one scar (-1 to a random stat until a healer removes it); everything **unbanked** is dropped where they fell, in a pile only they can pick up. A **hardcore** adventurer is dead: a grave appears for everyone with their deeds, and all their gear stays on the body for anyone to take. The dead stay readable and free their slot.
 - **Banking.** Everything picked up and all gold earned since you last entered a settlement is unbanked; entering any settlement banks it.
@@ -131,7 +135,7 @@ Every call writes a row to `ai_ledger`: time, local day, feature, player, advent
 
 **Fallback pricing.** When the API lists usage per iteration (a server-side fallback), each iteration is priced by its own model and the parts are summed. The price table also covers the fallback targets (Sonnet 5 $2 / $10; Opus 5 and Opus 4.8 $5 / $25; their cache-read prices are assumed at 0.1x input). An unknown model is charged at the dearest known rate and logged.
 
-Feature names in the ledger: `dm_turn`, `scene_first_arrival`, `scene_repeat_arrival`, `region_enter`, `fight_end`, `name_region`, `name_item`, `reword_job`.
+Feature names in the ledger: `dm_turn`, `scene_first_arrival`, `scene_repeat_arrival`, `region_enter`, `fight_end`, `name_region`, `name_item`, `reword_job`; phase 3b adds `scene_opening`, `scene_site_arrival`, `scene_happening`, `reword_news`.
 
 ### Phase 3 player API and messages
 
@@ -140,6 +144,59 @@ HTTP (signed in, your own adventurers only): `POST /api/adventurers/:id/say`, `G
 ### Running it locally without an API key
 
 `npm run dev` loads `.env` only if one exists; without `ANTHROPIC_API_KEY` the server logs `AI off (no ANTHROPIC_API_KEY): templates only` and every DM line is a template. To get a player: start with `QUEST_ADMIN_TOKEN` set (at least 32 characters in production), `POST /admin/invites` on the admin port and open the link (adjust the host to the Vite address), or run `scripts/deploy/live-check.mjs <token>` with `QUEST_URL=http://localhost:3002/quest`. To see the templates with a key set, lower the cap below what has been spent: `PUT /admin/ai/settings {"capGbp": 0.01}`.
+
+## How the living world works (phase 3b)
+
+Nick (6 Dec 2026, after exploring live): "it's dead, nothing there". A region held 5 to 9 places and nothing moved. Phase 3b adds many more places, visible life on the map, happenings on the road, and a slice of the living world (news, and monster bands that raid hamlets). All of it is rules, evaluated lazily from the injected clock; the AI only words things, through the existing budget bands.
+
+### Places: about three times as many
+
+- **Sites** (`src/world/sites.ts`): hamlets, farmsteads, mills, camps, shrines, watchtowers, caves, wrecks, gallows and standing stones, planned per region from `(seed, rx, ry)` with their own random stream and their own ids (`rx_ry_sN`), after the major places, so no existing place, id or road moves. Hamlets, farmsteads, mills, watchtowers, gallows and shrines stand near roads. Measured over 169 regions: 7.0 major places and 15.5 sites a region on average, **3.2 times as many places**.
+- **Density along walks** (`scripts/measure-world.ts`, the walk bot's 8 routes of 2,000 tiles, seeds 20261206, 7 and 42): places whose entrance came within sight went from **2.3 to 2.9 per 1,000 tiles walked before 3b to 7.3 to 7.5 after**.
+- **The connectivity proof still holds.** Each site's footprint lies inside one chunk, at least 2 tiles from its edges, so it never touches a seam: the gates both neighbours choose are identical with or without sites (property-tested), and every site entrance is in the chunk's one connected area. A world made before 3b gets its sites at boot: each stored chunk holding a site is patched in place and proved again (`patchSites`), the sites of every existing region are listed, and a site whose patch failed (never seen in tests) would be left out and logged. New chunks are born with theirs (`chunks.sites`, `regions.sites` mark what is done).
+- **Hamlets are small settlements**: their grounds (8 tiles) bank what you carry, set your waking place, keep roamers out and have people (a trader, a headman, villagers), but only two services: the trader's **shop** and the headman's **notices** (a board of 2 jobs, bounties and gathering only). No healer, forge or courier: the Town panel shows only the tabs a place offers, and the server refuses the rest (`no_service`). Parcels arrive only in settlements.
+- **Someone there, or something there.** Farmsteads, mills, camps, shrines and watchtowers have one or two people (farmer, miller, hunter, shrine keeper, wardens), made like settlement folk when first seen, who can be talked to and can share leads. Caves and wrecks hold a cache (gold and maybe an item or potion from the loot tables, once per adventurer); gallows and standing stones a piece of lore, a little XP and a lead to a real place. Caves, stones, gallows and wrecks may also have a **guardian** on the day (50%): a bear, cultists or the restless dead. A shrine site is a waking place. First to find a site earns a little XP (`SITE_DISCOVERY_XP`). Names are templates until the region naming pass (which now renames sites too).
+
+### Life on the map
+
+- **Roamers** (`src/rules/life.ts`, run by `src/server/life.ts`) are things you can see: road folk (travellers, merchants, patrols, pilgrims) on the roads, and in the wilds deer, boars, bears and the monster groups of the danger band (sorted into wolves, rats, goblins, bandits, orc raiders, the restless dead, fen hags and "something huge" from the same encounter tables). They **replace the invisible encounter roll** in the open world; dungeons keep their room groups; a rest can still be interrupted as before.
+- **Temperaments by kind (Nick):** wolves, rats, goblins, bandits and raiders stalk and chase if they spot you; deer flee; the dead, cultists and hags guard a spot (6 tiles); boars, bears and the huge ignore you unless you come within 3 tiles. Most hunters are a little slower than you (3.5 tiles a second against your 4), so if you see them coming you can choose; wolves are faster but see less far. Hostile roamers never enter a settlement or hamlet and leave alone anyone just out of a fight or a town (the old 30-tile grace) or talked down (scare_off).
+- **Spotting:** sneaking takes tiles off a roamer's sight (half your Agility, +1 Stealth, +1 Rogue, +1 Survival, at most 4), and the first time something could see you, an Agility (Stealth) check against its awareness halves its sight of you for good. Rangers see roamers 6 tiles further (and the tracks of hostile ones 10 beyond that), Notice 4 further (base view 14 tiles).
+- **Contact with a hostile roamer is a normal fight** started by `FightManager.startRoamFight` (source `roam`), shared with everyone free within 10 tiles. You can also tell the DM to go for something you can see (start_fight).
+- **Lazy and bounded:** roamers exist only near online adventurers (one new one every 2.5 s each while fewer than 4 are within 24 tiles, appearing 15 to 22 tiles off), are parked (removed) when nobody is within 40, and never number more than 80 in the world. Nothing is stored except a band (bands table) or road folk someone talked to.
+- **Measured** (`scripts/measure-world.ts`, three seeds, 8 x 2,000 tiles each): an ordinary walker who never dodges meets **2.5 to 3.2 hostile contacts per 1,000 tiles** (the old invisible roll was 5.4 to 5.7 expected, although a live walk of 2,000 tiles met none; the cause of that was never found), a sneaky Rogue 1.5 to 2.2. A roamer is in view in 62 to 69% of samples, a hostile one in 31 to 34%.
+- **Tick cost** (`scripts/bench-tick.ts`, laptop, Node 24 ARM64): 1 adventurer 0.20 ms a tick, 4 adventurers 0.74 ms, 10 adventurers with 60 roamers 1.05 ms (p95 2.2 ms; the spikes are chunk generation). The roamers' own share is 0.01 to 0.06 ms. A Pi 4 is perhaps 3 to 5 times slower (not measured there yet): still far inside the 100 ms tick.
+- **On the wire:** every 400 ms, each player gets `life` (`advId, entities, tracks`) for each adventurer they play, only when it changed. Tapping a roamer names it; tapping road folk within 3 tiles hails them (`hail {entity}`, answered by `hailed {advId, npc}`): they get an NPC row (no place) and the next line typed goes to them, through the same DM path as anyone (say, remember, reveal_lead, reward). Attacking road folk is not offered.
+
+### Happenings on the road
+
+- Now and then (`src/rules/happenings.ts`) a small event is placed 12 tiles ahead on your route (or nearby when standing): an overturned cart, a body in a ditch, travellers set upon, someone running from something, a stranded merchant. It is a marker on your map only. Reaching it opens a scene through `DungeonMaster.scene(adv, {kind: 'happening', happening, facts})`; the facts (who is there, what may come, the options) are the engine's.
+- **Options are engine paths only:** a check with the house difficulties, a fight through `startRoamFight` (source `happening`; its reward is paid to the winners when it is won), or a capped reward from the tables (gold `4 + 3 x danger + d6-1`, at most 45; XP `15 + 5 x danger`; sometimes an item). Each is a button; the fallback parser knows their words ("help", "search", "walk on"...); the DM has a `happening` tool.
+- **Budget-paced:** the scene is a fast-tier call (`scene_happening`) only when the band is full and the player is under their share; otherwise a template that names the options. Measured rate: 0.3 to 1.0 per 1,000 tiles on the walk bot's routes, about 2.5 per 1,000 tiles of road. Happenings live in memory (a restart drops open ones) and go after 10 minutes or 60 tiles.
+
+### Bands, raids and news
+
+- **Bands with a target** (`src/rules/living.ts`, `src/server/living.ts`): for regions near an online adventurer, a band forms on about one day in four (deterministic per region and day), gathering at a dungeon, ruin or cave and marching on the nearest hamlet over 1 to 3 real days, in a straight line from where it formed. It is on the map (a banner, once its target or the ground under it is known), in the news, and its bounty is on boards within 220 tiles (a Clear job that resolves for every holder when it is broken). Near an adventurer it is a roamer that hunts.
+- **Unstopped, it raids (Nick: scarred, then it recovers):** 40% of the hamlet's living people really die (at least one, never all; remembered; key roles are replaced after 3 days as usual), the hamlet shows burnt on the map, its services are shut for 10 days, the survivors post revenge bounties (7 days) and tell where the band came from (a lead). Raided again while rebuilding, the clock starts again.
+- **Broken in a fight** (shared, resolves for all), it stops, and that is news.
+- **Lazy from the clock, bounded:** no nightly tick (phase 4). A region looked at after days away works out the bands it would have had (at most 14 days back), each resolved in turn, so you come back to what happened. At most one active band a region and 8 in the world.
+- **News and rumours** (`GET /api/adventurers/:id/news`, the News tab in the town panel, and the DM's scene): built daily for each settlement and hamlet from real events nearby (bands on the way, raids, places found, bosses and bands killed, murders, hardcore deaths; `world_events`), then rules-made colour (weather by theme, gossip about the people there, a rumour pointing roughly at an unfound place). Reworded by the fast model through the naming queue (`reword_news`, only when the band is full, every name and number kept, cached per place, day and lines); templates otherwise.
+
+### The 3a gaps, fixed
+
+- A brand-new adventurer starts with an **opening scene** (`scene_opening`, DM tier; a template naming the town, its people and how to play when the AI is off, lean or capped).
+- The **Town button** shows only in the grounds of a settlement or hamlet that offers something (the sheet now carries the place's centre, radius and services, and a fresh sheet goes out when you leave).
+- **Arrival templates** are per kind of place and band: a dungeon never gets "Mud, smoke and wary faces".
+- The **fallback parser** answers natural who / what / where questions ("Who is worth talking to here?", "Any news?", "What can I do here?", "Where can I go?"), tested over a set of phrasings.
+
+### Phase 3b API, messages and schema
+
+- **Schema 5:** `places.kind` gains the ten site kinds (SQLite cannot change a CHECK, so the table is rebuilt with foreign keys off, then `PRAGMA foreign_key_check` on its children before commit); `ai_queue.kind` gains `news` (rebuilt likewise); `chunks.sites`, `regions.sites`; new tables `site_finds`, `world_events`, `bands`, `raids`, `region_life`, `news_text`.
+- **HTTP:** `GET /api/adventurers/:id/news`; `GET /api/world` gains `living {bands, raided}`; the sheet route gains `happening` and `life`; the sheet's `settlement` gains `kind, x, y, r, services`; the shop gains `kind` and `services`; NPCs gain `title`.
+- **WebSocket:** from the client `hail {entity}` and `happening {id, choice}`; from the server `life`, `happening {advId, happening}`, `living {bands, raided}`, `hailed {advId, npc}`.
+- **Ledger features:** `scene_opening`, `scene_site_arrival`, `scene_happening`, `reword_news`.
+- **Admin:** `GET /admin/world/life` (below).
+- **Live check:** `scripts/deploy/live-check.mjs` now counts the roamers seen while walking (by kind) and walks at the first hostile one in view, reporting that the fight came from contact (source `roam`). Run locally against a templates-only server on 6 Dec 2026: 5 roamers seen in 30 tiles (wolves, a traveller, deer, rats), a wolf reached the walker and the fight was `roam`, and "who here is worth talking to?" listed the town's people.
 
 ## Two ports, and why
 
@@ -159,6 +216,7 @@ HTTP (signed in, your own adventurers only): `POST /api/adventurers/:id/say`, `G
 | `DELETE /admin/invites/:id` | Revokes an open invite or reset (409 if not open) |
 | `POST /admin/players/:id/reset` | 201 `{invite, link}` for a password reset; earlier open resets are revoked |
 | `DELETE /admin/players/:id` | Removes a player: sessions end, their sockets close, username stays reserved |
+| `GET /admin/world/life` | Phase 3b: `{at, entities: {total, byKind, hostile, lastTickMs}, happenings: {open, byKind}, bands: [{id, name, species, fighters, danger, rx, ry, x, y, targetId, targetName, formedAt, etaAt}], raided: [{placeId, name, at, recoversAt, dead}], bandTotals: {roaming?, raided?, killed?}, places: {<kind>: count}}`. Roamers and happenings are what the server holds right now (in memory) |
 | `GET /admin/world` | `{seed, createdAt, ageDays, chunksGenerated, regions, adventurers}`. Each adventurer (alive or fallen) has `id, name, player, x, y, plane, online, lastSeenAt, created, calling, level, alive, deathMode`; for one that has a name only, `calling`, `level` and `deathMode` are null, never zero |
 
 Example: `curl -s -X POST -H "X-Quest-Admin-Token: $QUEST_ADMIN_TOKEN" -H "content-type: application/json" -d '{"note":"for Wren"}' http://100.83.97.46:3012/admin/invites`
