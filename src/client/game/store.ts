@@ -345,7 +345,8 @@ export class WorldStore {
     this.ground = r.data.ground;
     this.fallen = r.data.fallen;
     this.npcs = r.data.npcs ?? [];
-    if (this.myAdvId !== null && !this.advs.has(this.myAdvId)) this.myAdvId = null;
+    // Only ever one of this player's own adventurers.
+    if (this.myAdvId !== null && this.advs.get(this.myAdvId)?.playerId !== this.me?.id) this.myAdvId = null;
     const me = this.myAdventurer();
     if (me && me.plane !== this.plane) void this.setPlane(me.plane);
     this.changed();
