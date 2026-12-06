@@ -49,3 +49,18 @@ export function landmarkName(h: number): string {
     .replace('{a}', pick(LANDMARK_ADJ, Math.floor(h / 7)))
     .replace('{n}', pick(PEOPLE, Math.floor(h / 53)));
 }
+
+// Settlement folk (phase 3). Template names until the region naming pass.
+const NPC_FIRST = [
+  'Agna', 'Bertil', 'Corwen', 'Dalla', 'Edric', 'Freya', 'Gorm', 'Hild', 'Ivo', 'Jory', 'Maud', 'Osric',
+  'Alys', 'Brand', 'Cuth', 'Dunstan', 'Elga', 'Fulk', 'Gyth', 'Hamo', 'Isolde', 'Joan', 'Kenric', 'Leof',
+  'Mabel', 'Nan', 'Odo', 'Petra', 'Rowan', 'Sabin', 'Tibbe', 'Ulf', 'Wat', 'Wynn', 'Ysolt', 'Ziggy',
+];
+const NPC_LAST = [
+  'Hale', 'Cobb', 'Marsh', 'Thatcher', 'Reeve', 'Fenn', 'Tanner', 'Crowe', 'Ashby', 'Pike', 'Lowe', 'Brack',
+  'Sallow', 'Wick', 'Dunn', 'Sedge', 'Mattock', 'Grieve', 'Pell', 'Blight', 'Rook', 'Tarrant', 'Hook', 'Mudd',
+];
+
+export function npcName(h: number): string {
+  return `${pick(NPC_FIRST, h)} ${pick(NPC_LAST, Math.floor(h / 37))}`;
+}

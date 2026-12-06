@@ -181,3 +181,37 @@ export const JOB_FIRST_SHARE = 0.25;
 
 /** A shrine counts as visited from this close (tiles). */
 export const SHRINE_RANGE = 2;
+
+// ---------------------------------------------------------------------------
+// Talk with real effects (phase 3). The DM proposes, these numbers bound it.
+
+/** Most a talked-down price can drop at one NPC's service (percent). */
+export const TALK_DISCOUNT_MAX = 20;
+/** How long a talked-down price lasts (one in-game day = 24 h real). */
+export const TALK_DISCOUNT_MS = 24 * 3_600_000;
+/** A small reward from an NPC: gold = TALK_REWARD_BASE + TALK_REWARD_PER_LEVEL x level, at most TALK_REWARD_MAX. */
+export const TALK_REWARD_BASE = 5;
+export const TALK_REWARD_PER_LEVEL = 3;
+export const TALK_REWARD_MAX = 40;
+/** One reward per NPC per adventurer in this long. */
+export const TALK_REWARD_COOLDOWN_MS = 24 * 3_600_000;
+/** Scaring off trouble on the road: no encounters for this many tiles. */
+export const TALK_SCARE_TILES = 60;
+/** Scaring off a dungeon group: it ignores you this long. */
+export const TALK_SCARE_MS = 120_000;
+/** A dungeon group this close (tiles) can be scared off or engaged by talk. */
+export const TALK_NEAR = 8;
+
+// ---------------------------------------------------------------------------
+// NPCs, wanted and bounties (phase 3).
+
+/** Attacking or killing someone in a settlement: wanted there for this long. */
+export const WANTED_MS = 7 * 86_400_000;
+/** Bounty set by an attack, plus this per kill, plus BOUNTY_PER_LEVEL x level. */
+export const BOUNTY_ATTACK = 25;
+export const BOUNTY_KILL = 75;
+export const BOUNTY_PER_LEVEL = 10;
+/** A dead smith, healer, shopkeeper or board-keeper is replaced after this long. */
+export const NPC_REPLACE_MS = 3 * 86_400_000;
+/** Tiles: adventurers this close (same plane) share a table with the DM. */
+export const TABLE_RANGE = 8;

@@ -58,12 +58,16 @@ export interface Combatant {
   joinedRound: number;
   kills: number;
   downedBy?: string;
+  /** Foes: the id of whoever killed them (phase 3: who killed a settlement NPC). */
+  killedBy?: string;
   /** The round this combatant last used its reaction (Intercept). */
   reacted?: number;
   advId?: number;
   char?: Character;
   deathMode?: DeathMode;
   kind?: string;
+  /** A settlement NPC fighting with a townsfolk or guard stat block (phase 3). */
+  npcId?: number;
 }
 
 export interface DiceShow {
@@ -115,7 +119,7 @@ export interface FightState {
   status: FightStatus;
   /** Rounds that have started with no foe left standing. */
   aftermath: number;
-  source: { kind: 'wild' } | { kind: 'dungeon'; group: string } | { kind: 'rest' };
+  source: { kind: 'wild' } | { kind: 'dungeon'; group: string } | { kind: 'rest' } | { kind: 'npc'; placeId: string };
 }
 
 export interface HeroSpec {
@@ -133,6 +137,9 @@ export interface FoePlacement {
   maxHp: number;
   x: number;
   y: number;
+  /** A settlement NPC: its own name instead of the stat block's. */
+  name?: string;
+  npcId?: number;
 }
 
 export type Action =
@@ -408,6 +415,7 @@ function applyDamage(s: FightState, target: Combatant, amount: number, by: Comba
     log(s, 'info', `${target.name} is down.`);
   } else {
     target.status = 'dead';
+    target.killedBy = by.id;
     by.kills += 1;
     log(s, 'info', `${target.name} is dead.`);
   }
@@ -569,7 +577,7 @@ export function createFight(
     const c: Combatant = {
       id: `m${i + 1}`,
       side: 'foe',
-      name: (counts.get(f.kind) ?? 1) > 1 ? `${m.name} ${n}` : m.name,
+      name: f.name ?? ((counts.get(f.kind) ?? 1) > 1 ? `${m.name} ${n}` : m.name),
       x: f.x,
       y: f.y,
       hp: f.maxHp,
@@ -581,6 +589,7 @@ export function createFight(
       joinedRound: 1,
       kills: 0,
       kind: f.kind,
+      ...(f.npcId !== undefined ? { npcId: f.npcId } : {}),
     };
     c.init = rollInit(rng, c);
     s.combatants.push(c);

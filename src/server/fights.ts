@@ -9,7 +9,7 @@ import { placeAround, placeFoes } from '../rules/encounters.ts';
 import { act, addLatecomer, autoMode, autoStep, createFight, parseAction, publicFight } from '../rules/fight.ts';
 import type { FightState, FoePlacement, HeroSpec, ItemChange } from '../rules/fight.ts';
 import { rollLoot } from '../rules/items.ts';
-import { MONSTERS, buildEncounter } from '../rules/monsters.ts';
+import { MONSTERS, buildEncounter, npcHp, npcTemplate } from '../rules/monsters.ts';
 import { AUTO_STEP_MS, FIGHT_RADIUS, JOIN_RANGE, LEFT_AFTER_MS } from '../rules/tuning.ts';
 import type { Character } from '../rules/types.ts';
 import { regionDanger } from '../world/regions.ts';
@@ -19,6 +19,7 @@ import { tx } from './db.ts';
 import type { DungeonState, StoredGroup } from './dungeons.ts';
 import { placeOfPlane } from './dungeons.ts';
 import type { Adv, Game } from './game.ts';
+import type { Npc } from './npcs.ts';
 
 export class FightManager {
   private game: Game;
@@ -97,6 +98,39 @@ export class FightManager {
     if (!foes || foes.length === 0) return false;
     this.game.dungeons.engaged.add(`${d.placeId}:${g.id}`);
     this.begin(a, heroes, foes, d.danger, { kind: 'dungeon', group: g.id });
+    return true;
+  }
+
+  /**
+   * A fight with settlement folk (phase 3): someone attacked an NPC through
+   * the DM, or a wanted adventurer came back and the guards engaged. Only the
+   * attacker is pulled in; others nearby can choose to Join. `around` decides
+   * where the folk stand: around the NPC (an attack) or closing in on the
+   * adventurer (guards).
+   */
+  startNpcFight(a: Adv, placeId: string, npcs: Npc[], danger: number, around: 'npc' | 'hero'): boolean {
+    if (!a.char || a.fightId !== null || npcs.length === 0) return false;
+    const map = this.game.mapOn(a.plane);
+    const taken = new Set(this.game.allAdvs().filter((o) => o.plane === a.plane).map((o) => `${o.x},${o.y}`));
+    const kinds = npcs.map((n) => {
+      const kind = npcTemplate(n.role);
+      return { kind, maxHp: npcHp(kind, danger) };
+    });
+    const near = (x: number, y: number): boolean => chebyshev(x, y, a.x, a.y) <= FIGHT_RADIUS - 2;
+    let placed: FoePlacement[] | null = [];
+    if (around === 'hero') {
+      placed = placeFoes(this.game.rng, map, a.x, a.y, kinds, near, taken);
+    } else {
+      const used = new Set(taken);
+      for (let i = 0; i < npcs.length && placed; i++) {
+        const p = placeAround(map, npcs[i].x, npcs[i].y, [kinds[i]], (x, y) => isWalkable(map.terrainAt(x, y)) && near(x, y), used);
+        if (p && p.length) placed.push(p[0]);
+        else placed = null;
+      }
+    }
+    if (!placed || placed.length !== npcs.length) return false;
+    const foes = placed.map((f, i) => ({ ...f, name: npcs[i].name, npcId: npcs[i].id }));
+    this.begin(a, [a], foes, danger, { kind: 'npc', placeId });
     return true;
   }
 
@@ -319,6 +353,13 @@ export class FightManager {
       game.emit({ to: 'all', msg: { t: 'dungeon', placeId } });
     }
     game.jobs.onFightEnd(s);
+    for (const fn of game.hooks.fightEnd) {
+      try {
+        fn(s, results);
+      } catch (err) {
+        console.error('[quest] fight end hook failed:', err);
+      }
+    }
     db.prepare('UPDATE fights SET status = ?, state = ?, updated_at = ? WHERE id = ?').run(s.status, JSON.stringify(s), nowIso, s.id);
     game.flush();
     game.emit({ to: 'all', msg: { t: 'fightEnd', id: s.id, status: s.status, results } });

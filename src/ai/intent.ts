@@ -1,0 +1,98 @@
+// What typed text means when no AI is available (the cap is reached, the AI
+// failed or refused, or no API key is set). A small deterministic parser so
+// typed text still does something. Pure.
+
+export type Service = 'shop' | 'healer' | 'forge' | 'board' | 'courier';
+
+export type Intent =
+  | { k: 'travel'; placeId: string; name: string }
+  | { k: 'direction'; dir: Direction }
+  | { k: 'service'; service: Service }
+  | { k: 'rest' }
+  | { k: 'look' }
+  | { k: 'talk'; npcId: number }
+  | { k: 'unknown' };
+
+export const DIRECTIONS = ['north', 'north-east', 'east', 'south-east', 'south', 'south-west', 'west', 'north-west'] as const;
+export type Direction = (typeof DIRECTIONS)[number];
+
+/** Unit steps (y grows southwards on the map). */
+export const DIR_STEP: Record<Direction, [number, number]> = {
+  north: [0, -1],
+  'north-east': [1, -1],
+  east: [1, 0],
+  'south-east': [1, 1],
+  south: [0, 1],
+  'south-west': [-1, 1],
+  west: [-1, 0],
+  'north-west': [-1, -1],
+};
+
+function norm(s: string): string {
+  return s
+    .toLowerCase()
+    .replace(/[’']/g, '')
+    .replace(/[^\p{L}\p{N}\s-]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function parseDirection(text: string): Direction | null {
+  const t = norm(text).replace(/(north|south)\s*-?\s*(east|west)/g, '$1-$2');
+  const m = /\b(north-east|north-west|south-east|south-west|north|south|east|west)\b/.exec(t);
+  return m ? (m[1] as Direction) : null;
+}
+
+export interface IntentWorld {
+  places: ReadonlyArray<{ id: string; name: string }>;
+  npcs: ReadonlyArray<{ id: number; name: string; role: string }>;
+  /** The NPC the player addressed with a Talk button, if any. */
+  target: number | null;
+}
+
+const SERVICE_WORDS: Array<[RegExp, Service]> = [
+  [/\b(heal|healer|healing|wounds?|patch me|bandage|scar)\b/, 'healer'],
+  [/\b(forge|smith|smithy|craft|upgrade|reforge|combine)\b/, 'forge'],
+  [/\b(board|jobs?|work|bount(y|ies)|quests?|notices?)\b/, 'board'],
+  [/\b(courier|parcel|send)\b/, 'courier'],
+  [/\b(shop|buy|sell|market|trade goods|wares|supplies|potion)\b/, 'shop'],
+];
+
+const ROLE_WORDS: Record<string, RegExp> = {
+  smith: /\bsmith\b/,
+  healer: /\bhealer\b/,
+  shopkeeper: /\b(shopkeeper|merchant|trader)\b/,
+  board_keeper: /\b(board.?keeper|clerk|reeve)\b/,
+  innkeeper: /\b(innkeeper|landlord|barkeep|publican)\b/,
+  guard: /\bguards?\b/,
+};
+
+export function parseIntent(text: string, w: IntentWorld): Intent {
+  const t = norm(text);
+  if (!t) return { k: 'unknown' };
+  // Travel to a known place by name: the longest name that appears wins.
+  if (/\b(go|travel|head|walk|return|journey|make for|take me|back)\b/.test(t)) {
+    let best: { id: string; name: string } | null = null;
+    for (const p of w.places) {
+      const n = norm(p.name).replace(/^the /, '');
+      if (n.length >= 3 && t.includes(n) && (!best || n.length > norm(best.name).length)) best = p;
+    }
+    if (best) return { k: 'travel', placeId: best.id, name: best.name };
+  }
+  const talking = /\b(talk|speak|ask|greet|chat|say|tell|hello|hail)\b/.test(t);
+  if (talking || w.target !== null) {
+    for (const n of w.npcs) {
+      const first = norm(n.name).split(' ')[0];
+      if ((first.length >= 3 && new RegExp(`\\b${first}\\b`).test(t)) || ROLE_WORDS[n.role]?.test(t)) return { k: 'talk', npcId: n.id };
+    }
+    if (w.target !== null) return { k: 'talk', npcId: w.target };
+  }
+  for (const [re, service] of SERVICE_WORDS) if (re.test(t)) return { k: 'service', service };
+  if (/\b(rest|sleep|camp|lie down|sit down)\b/.test(t)) return { k: 'rest' };
+  if (/\b(look|where am i|what do i see|around|describe|smoke|what is (that|this))\b/.test(t)) return { k: 'look' };
+  if (/\b(go|head|walk|follow|travel|move|run|explore)\b/.test(t)) {
+    const dir = parseDirection(t);
+    if (dir) return { k: 'direction', dir };
+  }
+  return { k: 'unknown' };
+}

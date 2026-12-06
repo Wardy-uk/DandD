@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import type { Server } from 'node:http';
 import type express from 'express';
 import type { Config } from './config.ts';
+import { AI_DEFAULTS } from './config.ts';
 import { migrate, openDb } from './db.ts';
 import type { Ctx } from './db.ts';
 
@@ -53,6 +54,7 @@ export function makeEnv(overrides: Partial<Config> = {}): TestEnv {
     publicUrl: 'https://quest.example.test/quest',
     adminToken: ADMIN_TOKEN,
     version: '2.0.0-test',
+    ai: { ...AI_DEFAULTS },
     ...overrides,
   };
   return {

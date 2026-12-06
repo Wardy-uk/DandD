@@ -1,4 +1,31 @@
 import { readFileSync } from 'node:fs';
+import { ALLOWED_MODELS } from '../ai/pricing.ts';
+import type { ModelId } from '../ai/pricing.ts';
+
+export const ALLOWED_EFFORTS = ['low', 'medium', 'high'] as const;
+export type Effort = (typeof ALLOWED_EFFORTS)[number];
+
+/** AI settings from the environment: only defaults. Once a value is set from the admin API, the database wins. */
+export interface AiDefaults {
+  capGbp: number;
+  dmModel: ModelId;
+  fastModel: ModelId;
+  dmEffort: Effort;
+  fastEffort: Effort;
+  usdToGbp: number;
+  /** True when usdToGbp is the built-in assumption (no env value). */
+  usdToGbpIsAssumption: boolean;
+}
+
+export const AI_DEFAULTS: AiDefaults = {
+  capGbp: 30,
+  dmModel: 'claude-sonnet-5-5',
+  fastModel: 'claude-haiku-5-5',
+  dmEffort: 'low',
+  fastEffort: 'low',
+  usdToGbp: 0.79,
+  usdToGbpIsAssumption: true,
+};
 
 export interface Config {
   production: boolean;
@@ -11,6 +38,7 @@ export interface Config {
   /** Empty string means the admin API is disabled (development only). */
   adminToken: string;
   version: string;
+  ai: AiDefaults;
 }
 
 export type Env = Record<string, string | undefined>;
@@ -75,9 +103,61 @@ export function loadConfig(env: Env = process.env): Config {
     problems.push(`QUEST_ADMIN_TOKEN must be at least ${MIN_ADMIN_TOKEN_LENGTH} characters`);
   }
 
+  const ai = readAiDefaults(env, problems);
+
   if (problems.length > 0) {
     throw new ConfigError(`Quest cannot start:\n- ${problems.join('\n- ')}`);
   }
 
-  return { production, port, adminPort, adminHost, dbPath, publicUrl, adminToken, version: readVersion() };
+  return { production, port, adminPort, adminHost, dbPath, publicUrl, adminToken, version: readVersion(), ai };
+}
+
+/**
+ * Phase 3 AI defaults. New names on purpose: v1's QUEST_AI_MODEL (Opus) and
+ * QUEST_AI_EFFORT are still in the live .env and are NOT read, so the DM
+ * defaults to Sonnet 5.5 unless QUEST_AI_DM_MODEL or the admin API says
+ * otherwise. QUEST_AI_FAST_MODEL keeps its v1 name (and value). The API key
+ * (ANTHROPIC_API_KEY) is read by the SDK only and never stored or echoed here.
+ */
+function readAiDefaults(env: Env, problems: string[]): AiDefaults {
+  const ai: AiDefaults = { ...AI_DEFAULTS };
+  const model = (name: string): ModelId | null => {
+    const v = env[name];
+    if (v === undefined || v === '') return null;
+    if (!(ALLOWED_MODELS as readonly string[]).includes(v)) {
+      problems.push(`${name} must be one of ${ALLOWED_MODELS.join(', ')}`);
+      return null;
+    }
+    return v as ModelId;
+  };
+  const effort = (name: string): Effort | null => {
+    const v = env[name];
+    if (v === undefined || v === '') return null;
+    if (!(ALLOWED_EFFORTS as readonly string[]).includes(v)) {
+      problems.push(`${name} must be one of ${ALLOWED_EFFORTS.join(', ')}`);
+      return null;
+    }
+    return v as Effort;
+  };
+  const num = (name: string, max: number): number | null => {
+    const v = env[name];
+    if (v === undefined || v === '') return null;
+    const n = Number(v);
+    if (!/^[0-9]+(\.[0-9]+)?$/.test(v) || !(n > 0) || n > max) {
+      problems.push(`${name} must be a number above 0 and at most ${max}`);
+      return null;
+    }
+    return n;
+  };
+  ai.dmModel = model('QUEST_AI_DM_MODEL') ?? ai.dmModel;
+  ai.fastModel = model('QUEST_AI_FAST_MODEL') ?? ai.fastModel;
+  ai.dmEffort = effort('QUEST_AI_DM_EFFORT') ?? ai.dmEffort;
+  ai.fastEffort = effort('QUEST_AI_FAST_EFFORT') ?? ai.fastEffort;
+  ai.capGbp = num('QUEST_AI_CAP_GBP', 1000) ?? ai.capGbp;
+  const rate = num('QUEST_AI_USD_TO_GBP', 5);
+  if (rate !== null) {
+    ai.usdToGbp = rate;
+    ai.usdToGbpIsAssumption = false;
+  }
+  return ai;
 }

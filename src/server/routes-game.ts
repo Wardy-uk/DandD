@@ -11,6 +11,7 @@ import { checkBody, parseId, readCookie, sendBodyError } from './http.ts';
 import { validateCreation } from '../rules/character.ts';
 import { CALLING_DEFS, TALENTS, TALENT_CHOICES, ABILITIES } from '../rules/talents.ts';
 import { PLACE_ID_RE } from './dungeons.ts';
+import { MAX_INPUT_CHARS } from './dm.ts';
 
 const CHUNK_COORD = /^-?(0|[1-9][0-9]{0,6})$/;
 
@@ -45,6 +46,7 @@ export function gameRouter(ctx: Ctx, game: Game): express.Router {
       piles: game.piles(player.id),
       ground: game.trades.ground(),
       fallen: game.fallenOf(player.id),
+      npcs: game.npcs.publicAll(),
     });
   });
 
@@ -165,9 +167,20 @@ export function gameRouter(ctx: Ctx, game: Game): express.Router {
       res.status(400).json({ error: 'not_in_settlement', message: 'Quest boards are in the settlements.' });
       return;
     }
-    res.json({ ...board, taken: game.jobs.takenToday(id), active: game.jobs.list(id) });
+    const open = game.townCheck(id, 'board');
+    if (!open.ok) {
+      res.status(open.error === 'in_fight' ? 409 : 400).json({ error: open.error, ...(open.message ? { message: open.message } : {}) });
+      return;
+    }
+    // Seen by a player: worth rewording (in the background, when the budget allows).
+    game.naming.queueJobs(board.jobs);
+    res.json({ ...board, jobs: game.naming.overlay(board.jobs), taken: game.jobs.takenToday(id), active: game.jobs.list(id), wanted: a ? game.npcs.wanted(a.id) : [] });
   }));
-  router.post('/adventurers/:id/jobs', auth, mine(['job'], (id, b, res) => reply(res, game.jobs.take(id, b.job))));
+  router.post('/adventurers/:id/jobs', auth, mine(['job'], (id, b, res) => {
+    const open = game.townCheck(id, 'board');
+    if (!open.ok) return reply(res, open);
+    reply(res, game.jobs.take(id, b.job));
+  }));
   router.post('/adventurers/:id/jobs/:jid/:what', auth, (req: Authed, res, next) => {
     const jid = parseId(req.params.jid);
     const what = req.params.what;
@@ -175,10 +188,90 @@ export function gameRouter(ctx: Ctx, game: Game): express.Router {
       res.status(404).json({ error: 'not_found' });
       return;
     }
-    mine([], (id, _b, r2) => reply(r2, what === 'turnin' ? game.jobs.turnIn(id, jid) : game.jobs.abandon(id, jid)))(req, res);
+    mine([], (id, _b, r2) => {
+      if (what === 'turnin') {
+        const open = game.townCheck(id, 'board');
+        if (!open.ok) return reply(r2, open);
+      }
+      reply(r2, what === 'turnin' ? game.jobs.turnIn(id, jid) : game.jobs.abandon(id, jid));
+    })(req, res);
     void next;
   });
   router.post('/adventurers/:id/courier', auth, mine(['to', 'items', 'gold'], (id, b, res) => reply(res, game.trades.send(id, b.to, b.items, b.gold))));
+
+  // ---------------------------------------------------------------------------
+  // Phase 3: the DM's story, typing to the DM, leads and bounties.
+
+  /** A page of the story, oldest first. ?before=<line id> pages back; ?limit=1..100 (default 40). */
+  router.get('/adventurers/:id/story', auth, mine([], (id, _b, res) => {
+    const q = (res.req as Request).query;
+    for (const k of Object.keys(q)) {
+      if (k !== 'before' && k !== 'limit') {
+        res.status(400).json({ error: 'unknown_field', field: k });
+        return;
+      }
+    }
+    let before: number | null = null;
+    if (q.before !== undefined) {
+      before = parseId(q.before);
+      if (before === null) {
+        res.status(400).json({ error: 'invalid_before', field: 'before' });
+        return;
+      }
+    }
+    let limit = 40;
+    if (q.limit !== undefined) {
+      const n = parseId(q.limit);
+      if (n === null || n > 100) {
+        res.status(400).json({ error: 'invalid_limit', field: 'limit', message: 'limit is 1 to 100.' });
+        return;
+      }
+      limit = n;
+    }
+    res.json(game.dm.history(id, before, limit));
+  }));
+
+  /**
+   * Type to the DM. `text` is 1 to 500 characters with no control characters
+   * (junk is refused, never trimmed to fit); `npc` optionally addresses an NPC
+   * by id. 202: the reply arrives over the WebSocket as story lines.
+   */
+  router.post('/adventurers/:id/say', auth, mine(['text', 'npc'], (id, b, res) => {
+    const text = b.text;
+    if (typeof text !== 'string' || text.trim() === '' || [...text].length > MAX_INPUT_CHARS || /[\u0000-\u0008\u000b-\u001f\u007f]/.test(text)) {
+      res.status(400).json({ error: 'invalid_text', field: 'text', message: `Say something: 1 to ${MAX_INPUT_CHARS} characters.` });
+      return;
+    }
+    let npc: number | null = null;
+    if (b.npc !== undefined) {
+      if (typeof b.npc !== 'number' || !Number.isInteger(b.npc) || b.npc <= 0) {
+        res.status(400).json({ error: 'invalid_npc', field: 'npc' });
+        return;
+      }
+      npc = b.npc;
+    }
+    const r = game.dm.say(id, text.trim(), npc);
+    if (!r.ok) {
+      res.status(r.error === 'too_fast' || r.error === 'busy' ? 429 : r.error === 'create_first' ? 409 : 400).json({ error: r.error, message: r.message });
+      return;
+    }
+    res.status(202).json({ ok: true });
+  }));
+
+  /** Leads this adventurer has heard, with where each points (the rumour markers). */
+  router.get('/adventurers/:id/leads', auth, mine([], (id, _b, res) => {
+    res.json({ leads: game.dm.leadsOf(id) });
+  }));
+
+  /** Pay a bounty at another settlement's board: clears being wanted there. */
+  router.post('/adventurers/:id/bounty', auth, mine(['wanted'], (id, b, res) => {
+    const a = game.adv(id);
+    if (!a) {
+      res.status(404).json({ error: 'not_found' });
+      return;
+    }
+    reply(res, game.npcs.payBounty(a, b.wanted));
+  }));
 
   /** Everyone a parcel can go to: living, created adventurers of active players. */
   router.get('/recipients', auth, (_req, res) => {

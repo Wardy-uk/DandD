@@ -34,6 +34,11 @@ export class Forge {
     if (!a || !a.char) return { ok: false, error: 'create_first' };
     if (a.fightId !== null) return { ok: false, error: 'in_fight' };
     if (town && !this.game.settlementAt(a)) return { ok: false, error: 'not_at_forge', message: 'The forge is in the settlements.' };
+    if (town) {
+      // Phase 3: not if you are wanted here, and only while the smith lives.
+      const t = this.game.townCheck(advId, 'forge');
+      if (!t.ok) return t;
+    }
     return { ok: true, a, c: a.char };
   }
 
@@ -126,7 +131,9 @@ export class Forge {
     const bad = validateCraft(op, item, other, propIndex);
     if (bad) return bad;
     for (const x of [item, other]) if (x && this.game.trades.isOffered(a.id, x.id)) return { ok: false, error: 'in_trade' };
-    const cost = craftCost(item, op);
+    const base = craftCost(item, op);
+    const town0 = this.game.settlementAt(a);
+    const cost = { ...base, gold: town0 ? this.game.discounted(base.gold, this.game.discountPct(a, town0, 'forge')) : base.gold };
     if (!this.haveMaterials(c, cost.materials)) return { ok: false, error: 'not_enough_materials' };
     if (a.gold + a.goldUnbanked < cost.gold) return { ok: false, error: 'not_enough_gold' };
     const town = this.game.settlementAt(a) as { x: number; y: number };

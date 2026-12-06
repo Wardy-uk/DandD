@@ -4,6 +4,11 @@ import { safeEqual } from './auth.ts';
 import type { Ctx } from './db.ts';
 import type { Game } from './game.ts';
 import { checkBody, errorHandler, jsonOnly, parseId, sendBodyError } from './http.ts';
+import { monthKey, round4 } from '../ai/budget.ts';
+import { report } from '../ai/ledger.ts';
+import { ALLOWED_MODELS } from '../ai/pricing.ts';
+import { validatePatch, writeSettings } from '../ai/settings.ts';
+import { ALLOWED_EFFORTS } from './config.ts';
 import {
   countActivePlayers,
   createInvite,
@@ -52,7 +57,61 @@ export function createAdminApp(ctx: Ctx, game?: Game): express.Express {
   };
 
   app.get('/admin/health', (_req, res) => {
-    res.json({ ok: true, version: ctx.config.version, players: countActivePlayers(ctx) });
+    const out: Record<string, unknown> = { ok: true, version: ctx.config.version, players: countActivePlayers(ctx) };
+    if (game) {
+      const b = game.ai.budget();
+      out.aiCapPct = round4(b.capPct);
+      out.aiBand = b.band;
+    }
+    res.json(out);
+  });
+
+  /** The AI spend tab's contract (README "Admin AI"). Amounts in GBP at the current rate, 4 dp, numbers only. */
+  const aiReport = (g: Game): Record<string, unknown> => {
+    const now = ctx.clock();
+    const s = g.ai.settings();
+    const b = g.ai.budget(now);
+    const r = report(ctx.db, now, s.usdToGbp);
+    return {
+      month: monthKey(now),
+      capGbp: round4(s.capGbp),
+      spentGbp: round4(b.spentMonthGbp),
+      spentUsd: round4(b.spentMonthUsd),
+      capPct: round4(b.capPct),
+      todayAllowanceGbp: round4(b.allowanceGbp),
+      spentTodayGbp: round4(b.spentTodayGbp),
+      band: b.band,
+      byPlayer: r.byPlayer,
+      byFeature: r.byFeature,
+      daily: r.daily,
+      outcomes: r.outcomes,
+      settings: { dmModel: s.dmModel, fastModel: s.fastModel, dmEffort: s.dmEffort, fastEffort: s.fastEffort, usdToGbp: s.usdToGbp, usdToGbpIsAssumption: s.usdToGbpIsAssumption },
+      allowedModels: [...ALLOWED_MODELS],
+      allowedEfforts: [...ALLOWED_EFFORTS],
+      queue: { pending: g.naming.pending() },
+    };
+  };
+
+  app.get('/admin/ai', (_req, res) => {
+    if (!game) {
+      res.status(404).json({ error: 'not_found' });
+      return;
+    }
+    res.json(aiReport(game));
+  });
+
+  app.put('/admin/ai/settings', (req, res) => {
+    if (!game) {
+      res.status(404).json({ error: 'not_found' });
+      return;
+    }
+    const v = validatePatch(req.body);
+    if (!v.ok) {
+      res.status(400).json({ error: 'invalid_body', fields: v.fields });
+      return;
+    }
+    writeSettings(ctx.db, v.patch, ctx.clock().toISOString());
+    res.json(aiReport(game));
   });
 
   app.get('/admin/players', (_req, res) => {

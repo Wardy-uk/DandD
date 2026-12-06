@@ -34,7 +34,8 @@ export interface Job {
   day: number;
   title: string;
   text: string;
-  namedBy: 'template';
+  /** 'dm' once the DM has reworded the title and text (phase 3). */
+  namedBy: 'template' | 'dm';
   danger: number;
   target: JobTarget;
   reward: { gold: number; xp: number; item: boolean };

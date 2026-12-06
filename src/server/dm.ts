@@ -1,0 +1,962 @@
+// The DM (phase 3): story lines, shared tables, the turn queue, the DM's tool
+// loop and automatic narration. The AI proposes through tools; every effect
+// is validated and applied here by the engine, and anything invalid is
+// dropped and logged. When there is no AI (no key, the cap, a refusal or a
+// failure) a small intent parser and templates keep typed text working.
+import { textOf } from '../ai/ai.ts';
+import type { Band } from '../ai/budget.ts';
+import { bandBrief } from '../ai/bands.ts';
+import type { AiMessageParam, AiToolResult, AiToolUse } from '../ai/client.ts';
+import { DIRECTIONS, DIR_STEP, parseIntent } from '../ai/intent.ts';
+import type { Direction, Intent, Service } from '../ai/intent.ts';
+import { BREVITY, DM_SYSTEM_FULL, DM_TOOLS } from '../ai/prompts.ts';
+import { cleanProse } from '../ai/validate.ts';
+import { lineOfSight } from '../rules/battlemap.ts';
+import { maxHp, trainedSkills } from '../rules/character.ts';
+import { TALK_KINDS, TALK_RULES, checkText, isDifficulty, isSkill, isStat, rollCheck, talkDiscount, talkReward } from '../rules/talk.ts';
+import type { CheckResult, TalkKind } from '../rules/talk.ts';
+import { TABLE_RANGE, TALK_DISCOUNT_MAX, TALK_DISCOUNT_MS, TALK_NEAR, TALK_REWARD_COOLDOWN_MS, TALK_SCARE_MS, TALK_SCARE_TILES } from '../rules/tuning.ts';
+import { CALLING_DEFS } from '../rules/talents.ts';
+import { regionDanger } from '../world/regions.ts';
+import { T, isWalkable, regionOfTile } from '../world/tiles.ts';
+import { placeOfPlane } from './dungeons.ts';
+import type { Adv, Game } from './game.ts';
+const WORLD = 'world';
+import { ROLE_LABEL, SERVICE_ROLE } from './npcs.ts';
+import type { Npc } from './npcs.ts';
+
+export type LineKind = 'player' | 'dm' | 'npc' | 'roll' | 'system';
+
+export interface StoryLine {
+  id: number;
+  advId: number;
+  ts: string;
+  kind: LineKind;
+  speaker: string | null;
+  text: string;
+  placeId: string | null;
+}
+
+export const MAX_INPUT_CHARS = 500;
+export const MAX_TOOL_ROUNDS = 3;
+export const HISTORY_LINES = 20;
+/** Per player: at most this many messages a minute, and this gap between two. */
+export const SAY_PER_MINUTE = 8;
+export const SAY_MIN_GAP_MS = 1500;
+/** Most jobs waiting in the DM queue; narration is dropped beyond it, players are told to wait. */
+export const QUEUE_LIMIT = 40;
+/** No repeat-arrival line within this long of the last visit. */
+export const REPEAT_ARRIVAL_MS = 10 * 60_000;
+export const MAX_CHECKS_PER_TURN = 2;
+
+/**
+ * What a scene is about. Only places exist in phase 3; an NPC met on the road
+ * or a road happening (phase 3b) becomes another kind here, and scene() and
+ * describeSource() are the only places that need to learn about it.
+ */
+export type SceneSource = { kind: 'place'; placeId: string };
+
+type Job =
+  | { kind: 'turn'; advId: number; text: string; npcId: number | null; members: number[] }
+  | { kind: 'scene'; advId: number; source: SceneSource; first: boolean; members: number[] }
+  | { kind: 'region'; advId: number; rx: number; ry: number; first: boolean; members: number[] }
+  | { kind: 'fightEnd'; advIds: number[]; summary: string; fallback: string; members: number[] };
+
+interface TurnState {
+  speaker: Adv;
+  members: Adv[];
+  placeId: string | null;
+  checks: Array<{ r: CheckResult; used: boolean }>;
+  npcId: number | null;
+}
+
+/** Text that is never shown to the model as an instruction: angle brackets are neutralised. */
+function quoteInput(s: string): string {
+  return s.replace(/</g, '‹').replace(/>/g, '›');
+}
+
+function sourceKey(s: SceneSource): string {
+  return s.placeId;
+}
+
+function ago(fromIso: string, now: number): string {
+  const h = Math.max(0, Math.floor((now - Date.parse(fromIso)) / 3_600_000));
+  if (h < 1) return 'within the hour';
+  if (h < 48) return `${h} hours ago`;
+  return `${Math.floor(h / 24)} days ago`;
+}
+
+function dirName(dx: number, dy: number): string {
+  if (dx === 0 && dy === 0) return 'here';
+  const a = (Math.atan2(dy, dx) * 180) / Math.PI;
+  const names = ['east', 'south-east', 'south', 'south-west', 'west', 'north-west', 'north', 'north-east'];
+  return names[(Math.round(a / 45) + 8) % 8];
+}
+
+export class DungeonMaster {
+  private game: Game;
+  private queue: Job[] = [];
+  private busyAdvs = new Set<number>();
+  private running = 0;
+  private idleWaiters: Array<() => void> = [];
+  private sayLog = new Map<number, number[]>();
+
+  constructor(game: Game) {
+    this.game = game;
+    game.hooks.arrive.push((a, placeId) => this.onArrive(a, placeId));
+    game.hooks.enterRegion.push((a, rx, ry) => this.onRegion(a, rx, ry));
+    game.hooks.fightEnd.push((s, results) => this.onFightEnd(s, results));
+  }
+
+  // -------------------------------------------------------------------------
+  // Story lines.
+
+  /** Writes a line to each recipient's log and sends it to them live. */
+  addLine(recipients: Adv[], kind: LineKind, speaker: string | null, text: string, placeId: string | null): void {
+    const db = this.game.ctx.db;
+    const ts = this.game.ctx.clock().toISOString();
+    const ins = db.prepare('INSERT INTO story_lines (adventurer_id, ts, kind, speaker, text, place_id) VALUES (?, ?, ?, ?, ?, ?)');
+    const seen = new Set<number>();
+    for (const a of recipients) {
+      if (seen.has(a.id)) continue;
+      seen.add(a.id);
+      const id = Number(ins.run(a.id, ts, kind, speaker, text, placeId).lastInsertRowid);
+      const line: StoryLine = { id, advId: a.id, ts, kind, speaker, text, placeId };
+      this.game.emit({ to: 'player', playerId: a.playerId, msg: { t: 'story', line } });
+    }
+  }
+
+  /** A page of an adventurer's story, oldest first. `before` pages backwards by line id. */
+  history(advId: number, before: number | null, limit: number): { lines: StoryLine[]; more: boolean } {
+    const rows = (before === null
+      ? this.game.ctx.db.prepare('SELECT * FROM story_lines WHERE adventurer_id = ? ORDER BY id DESC LIMIT ?').all(advId, limit + 1)
+      : this.game.ctx.db.prepare('SELECT * FROM story_lines WHERE adventurer_id = ? AND id < ? ORDER BY id DESC LIMIT ?').all(advId, before, limit + 1)) as Array<{
+      id: number;
+      adventurer_id: number;
+      ts: string;
+      kind: LineKind;
+      speaker: string | null;
+      text: string;
+      place_id: string | null;
+    }>;
+    const more = rows.length > limit;
+    const lines = rows
+      .slice(0, limit)
+      .reverse()
+      .map((r) => ({ id: Number(r.id), advId: r.adventurer_id, ts: r.ts, kind: r.kind, speaker: r.speaker, text: r.text, placeId: r.place_id }));
+    return { lines, more };
+  }
+
+  /** Online adventurers within TABLE_RANGE on the same plane (always including `a`). */
+  tableOf(a: Adv): Adv[] {
+    const out = [a];
+    for (const o of this.game.allAdvs()) {
+      if (o.id === a.id || o.sockets === 0 || o.plane !== a.plane) continue;
+      if (Math.max(Math.abs(o.x - a.x), Math.abs(o.y - a.y)) <= TABLE_RANGE) out.push(o);
+    }
+    return out;
+  }
+
+  // -------------------------------------------------------------------------
+  // Player input.
+
+  /**
+   * A player typed something. The text is already validated (routes). Rate
+   * limited per player; queued behind any turn running at this table.
+   */
+  say(advId: number, text: string, npcId: number | null): { ok: true } | { ok: false; error: string; message: string } {
+    const a = this.game.adv(advId);
+    if (!a) return { ok: false, error: 'not_found', message: 'No such adventurer.' };
+    if (!a.char) return { ok: false, error: 'create_first', message: 'Finish creating your adventurer first.' };
+    const now = this.game.ctx.clock().getTime();
+    const log = (this.sayLog.get(a.playerId) ?? []).filter((t) => now - t < 60_000);
+    if (log.length >= SAY_PER_MINUTE || (log.length && now - log[log.length - 1] < SAY_MIN_GAP_MS)) {
+      return { ok: false, error: 'too_fast', message: 'Give the DM a moment.' };
+    }
+    if (this.queue.some((j) => j.kind === 'turn' && j.advId === a.id) || this.queue.length >= QUEUE_LIMIT) {
+      return { ok: false, error: 'busy', message: 'The DM is still answering. Wait for the reply.' };
+    }
+    log.push(now);
+    this.sayLog.set(a.playerId, log);
+    const members = this.tableOf(a);
+    const place = this.game.settlementAt(a)?.id ?? null;
+    this.addLine(members, 'player', a.name, text, place);
+    this.push({ kind: 'turn', advId: a.id, text, npcId, members: members.map((m) => m.id) });
+    return { ok: true };
+  }
+
+  /** Resolves when nothing is queued or running (tests). */
+  idle(): Promise<void> {
+    if (this.running === 0 && this.queue.length === 0) return Promise.resolve();
+    return new Promise((resolve) => this.idleWaiters.push(resolve));
+  }
+
+  queued(): number {
+    return this.queue.length + this.running;
+  }
+
+  private push(job: Job): boolean {
+    if (this.queue.length >= QUEUE_LIMIT) return false;
+    this.queue.push(job);
+    this.schedule();
+    return true;
+  }
+
+  /** Starts every queued job whose table is free. One turn at a time per table; separate tables run side by side. */
+  private schedule(): void {
+    for (let i = 0; i < this.queue.length; i++) {
+      const job = this.queue[i];
+      if (job.members.some((id) => this.busyAdvs.has(id))) continue;
+      this.queue.splice(i, 1);
+      i--;
+      for (const id of job.members) this.busyAdvs.add(id);
+      this.running++;
+      this.thinking(job, true);
+      void this.run(job).finally(() => {
+        for (const id of job.members) this.busyAdvs.delete(id);
+        this.running--;
+        this.thinking(job, false);
+        this.schedule();
+        if (this.running === 0 && this.queue.length === 0) for (const w of this.idleWaiters.splice(0)) w();
+      });
+    }
+  }
+
+  private thinking(job: Job, on: boolean): void {
+    if (job.kind !== 'turn') return;
+    for (const id of job.members) {
+      const a = this.game.adv(id);
+      if (a) this.game.emit({ to: 'player', playerId: a.playerId, msg: { t: 'dmThinking', advId: id, on } });
+    }
+  }
+
+  private async run(job: Job): Promise<void> {
+    try {
+      if (job.kind === 'turn') await this.turn(job);
+      else if (job.kind === 'scene') await this.runScene(job);
+      else if (job.kind === 'region') await this.region(job);
+      else await this.fightEnd(job);
+    } catch (err) {
+      console.error('[quest] dm job failed:', err instanceof Error ? err.stack : err);
+    }
+  }
+
+  private advsOf(ids: number[]): Adv[] {
+    return ids.map((id) => this.game.adv(id)).filter((a): a is Adv => a !== null);
+  }
+
+  // -------------------------------------------------------------------------
+  // A DM turn: the tool loop.
+
+  private async turn(job: Extract<Job, { kind: 'turn' }>): Promise<void> {
+    const speaker = this.game.adv(job.advId);
+    if (!speaker) return;
+    const members = this.tableOf(speaker);
+    const placeId = this.game.settlementAt(speaker)?.id ?? null;
+    const st: TurnState = { speaker, members, placeId, checks: [], npcId: job.npcId };
+    const ai = this.game.ai;
+    const band = ai.band();
+    if (!ai.available() || band === 'capped') {
+      if (ai.available()) ai.skipped('dm_turn', speaker.playerId, speaker.id);
+      this.templateTurn(st, job.text);
+      return;
+    }
+    const lean = band === 'lean';
+    const messages: AiMessageParam[] = [
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: this.sheetText(speaker), cache_control: { type: 'ephemeral' } },
+          { type: 'text', text: this.sceneText(speaker, members, job.npcId, lean) },
+          { type: 'text', text: `<player_input speaker="${quoteInput(speaker.name)}">${quoteInput(job.text)}</player_input>` },
+        ],
+      },
+    ];
+    let said = false;
+    for (let round = 0; round <= MAX_TOOL_ROUNDS; round++) {
+      const last = round === MAX_TOOL_ROUNDS;
+      const res = await ai.call({
+        feature: 'dm_turn',
+        playerId: speaker.playerId,
+        adventurerId: speaker.id,
+        tier: 'dm',
+        system: [{ type: 'text', text: DM_SYSTEM_FULL, cache_control: { type: 'ephemeral' } }],
+        messages,
+        tools: DM_TOOLS,
+        toolChoice: last ? { type: 'none' } : { type: 'auto' },
+        maxTokens: lean ? 1200 : 3000,
+      });
+      if (!res.ok) {
+        if (!said) this.templateTurn(st, job.text);
+        return;
+      }
+      const m = res.message;
+      const text = cleanProse(textOf(m), lean ? 400 : 1000);
+      if (text) {
+        this.addLine(this.tableOf(speaker), 'dm', 'DM', text, st.placeId);
+        said = true;
+      }
+      // A turn cut off by max_tokens can hold a half-written tool call: never run it.
+      if (m.stop_reason !== 'tool_use' || last) break;
+      const uses = m.content.filter((b): b is AiToolUse => b.type === 'tool_use');
+      const results: AiToolResult[] = uses.map((u) => {
+        const r = this.exec(u.name, u.input, st);
+        if (!r.ok) console.warn(`[quest] dm dropped ${u.name}: ${r.text}`);
+        else said = true;
+        return { type: 'tool_result', tool_use_id: u.id, content: r.text, ...(r.ok ? {} : { is_error: true }) };
+      });
+      messages.push({ role: 'assistant', content: m.content });
+      messages.push({ role: 'user', content: results });
+    }
+    if (!said) this.addLine(this.tableOf(speaker), 'dm', 'DM', 'Nothing much comes of it.', st.placeId);
+  }
+
+  // -------------------------------------------------------------------------
+  // Tools. Each returns what the engine actually did (or why it refused).
+
+  /** @internal Exposed for tests. */
+  exec(name: string, input: unknown, st: TurnState): { ok: boolean; text: string } {
+    const i = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
+    const a = st.speaker;
+    if (!this.game.adv(a.id)) return { ok: false, text: 'The adventurer is gone.' };
+    switch (name) {
+      case 'say':
+        return this.toolSay(st, i.npc_id, i.text);
+      case 'move_to':
+        return this.toolMove(st, i.place, i.direction, i.distance);
+      case 'request_check':
+        return this.toolCheck(st, i.stat, i.skill, i.difficulty, i.reason);
+      case 'talk_effect':
+        return this.toolTalk(st, i.kind, i.npc_id, i.lead_id, i.job_id, i.service);
+      case 'start_fight':
+        return this.toolFight(st, i.npc_id, i.monsters);
+      case 'remember':
+        return this.toolRemember(st, i.npc_id, i.note, i.mood);
+      case 'open_service':
+        return this.toolService(st, i.service);
+      default:
+        return { ok: false, text: `Unknown tool ${name}.` };
+    }
+  }
+
+  /** An NPC present and alive in the speaker's settlement. */
+  private presentNpc(st: TurnState, raw: unknown): Npc | null {
+    if (typeof raw !== 'number' || !Number.isInteger(raw) || st.placeId === null) return null;
+    const n = this.game.npcs.get(raw);
+    if (!n || !n.alive || n.placeId !== st.placeId) return null;
+    return n;
+  }
+
+  private toolSay(st: TurnState, npcId: unknown, text: unknown): { ok: boolean; text: string } {
+    const n = this.presentNpc(st, npcId);
+    if (!n) return { ok: false, text: 'That NPC is not here (or not alive).' };
+    const t = cleanProse(typeof text === 'string' ? text.replace(/^["“'‘]+|["”'’]+$/g, '') : text, 400);
+    if (!t) return { ok: false, text: 'Nothing to say.' };
+    this.addLine(this.tableOf(st.speaker), 'npc', n.name, t, st.placeId);
+    this.game.npcs.met(n.id, st.speaker.id);
+    return { ok: true, text: 'Said.' };
+  }
+
+  private toolMove(st: TurnState, place: unknown, direction: unknown, distance: unknown): { ok: boolean; text: string } {
+    const a = st.speaker;
+    if (a.fightId !== null) return { ok: false, text: 'In a fight: the adventurer cannot walk away like that.' };
+    if (typeof place === 'string' && place.trim()) {
+      if (direction !== null && direction !== undefined) return { ok: false, text: 'Give a place or a direction, not both.' };
+      const p = this.findPlace(place);
+      if (!p) return { ok: false, text: 'No discovered place by that name. Only places someone has found can be travelled to.' };
+      if (a.plane !== WORLD) return { ok: false, text: 'Below ground: climb out first.' };
+      const r = this.game.requestTravel(a.id, p.id);
+      return r.ok ? { ok: true, text: `Travelling to ${p.name}, ${r.path.length} tiles.` } : { ok: false, text: `Cannot travel to ${p.name}: ${r.error}.` };
+    }
+    if (typeof direction !== 'string' || !(DIRECTIONS as readonly string[]).includes(direction)) return { ok: false, text: 'Need a known place or one of the eight directions.' };
+    let dist = 20;
+    if (distance !== null && distance !== undefined) {
+      if (typeof distance !== 'number' || !Number.isInteger(distance) || distance < 1 || distance > 60) return { ok: false, text: 'Distance must be 1 to 60 tiles.' };
+      dist = distance;
+    }
+    return this.walkDirection(a, direction as Direction, dist);
+  }
+
+  private walkDirection(a: Adv, dir: Direction, dist: number): { ok: boolean; text: string } {
+    const [sx, sy] = DIR_STEP[dir];
+    const map = this.game.mapOn(a.plane);
+    for (let d = dist; d >= Math.max(1, dist - 12); d -= 2) {
+      const cx = a.x + sx * d;
+      const cy = a.y + sy * d;
+      for (let r = 0; r <= 3; r++) {
+        for (let oy = -r; oy <= r; oy++) {
+          for (let ox = -r; ox <= r; ox++) {
+            if (Math.max(Math.abs(ox), Math.abs(oy)) !== r) continue;
+            const t = map.terrainAt(cx + ox, cy + oy);
+            if (t === T.VOID || !isWalkable(t)) continue;
+            const res = this.game.requestMove(a.id, cx + ox, cy + oy);
+            if (res.ok) return { ok: true, text: `Walking ${dir}, about ${d} tiles.` };
+          }
+        }
+      }
+    }
+    return { ok: false, text: `No way ${dir} from here just now.` };
+  }
+
+  private findPlace(raw: string): { id: string; name: string } | null {
+    const want = raw.trim().toLowerCase().replace(/^the /, '');
+    const places = this.game.discoveredPlaces();
+    return (
+      places.find((p) => p.id === raw.trim()) ??
+      places.find((p) => p.name.toLowerCase().replace(/^the /, '') === want) ??
+      places.find((p) => want.length >= 4 && p.name.toLowerCase().includes(want)) ??
+      null
+    );
+  }
+
+  private toolCheck(st: TurnState, stat: unknown, skill: unknown, difficulty: unknown, reason: unknown): { ok: boolean; text: string } {
+    const a = st.speaker;
+    if (!a.char) return { ok: false, text: 'The adventurer is not created yet.' };
+    if (!isStat(stat) || (skill !== null && skill !== undefined && !isSkill(skill)) || !isDifficulty(difficulty)) return { ok: false, text: 'Invalid check: stat, skill or difficulty.' };
+    if (typeof reason !== 'string' || !reason.trim()) return { ok: false, text: 'A check needs a reason.' };
+    if (st.checks.length >= MAX_CHECKS_PER_TURN) return { ok: false, text: 'Enough checks for one moment.' };
+    const r = rollCheck(this.game.rng, a.char, stat, isSkill(skill) ? skill : null, difficulty);
+    st.checks.push({ r, used: false });
+    this.addLine(this.tableOf(a), 'roll', a.name, checkText(a.name, r), st.placeId);
+    return { ok: true, text: JSON.stringify({ passed: r.passed, total: r.total, dc: r.dc, roll: r.kept, bonus: r.bonus }) };
+  }
+
+  private toolTalk(st: TurnState, kindRaw: unknown, npcRaw: unknown, leadRaw: unknown, jobRaw: unknown, serviceRaw: unknown): { ok: boolean; text: string } {
+    const a = st.speaker;
+    if (typeof kindRaw !== 'string' || !(TALK_KINDS as readonly string[]).includes(kindRaw)) return { ok: false, text: 'Unknown kind of effect.' };
+    const kind = kindRaw as TalkKind;
+    const rule = TALK_RULES[kind];
+    if (!a.char) return { ok: false, text: 'The adventurer is not created yet.' };
+    const npc = this.presentNpc(st, npcRaw);
+    if (rule.needsNpc && !npc) return { ok: false, text: 'That needs an NPC who is here and alive.' };
+    if (this.game.npcs.wantedAt(a.id, st.placeId ?? '')) return { ok: false, text: 'Nobody here will deal with someone wanted.' };
+    // The engine enforces this, not the prompt: a passed check earlier in the same turn, one check per outcome.
+    let check: { r: CheckResult; used: boolean } | null = null;
+    if (rule.check) {
+      check = st.checks.find((c) => !c.used && c.r.passed && c.r.dc >= rule.minDc) ?? null;
+      if (!check) return { ok: false, text: `${kind} needs a successful check (Normal or harder) earlier in this turn.` };
+    }
+    let outcome: { ok: boolean; text: string };
+    switch (kind) {
+      case 'discount': {
+        if (serviceRaw !== 'shop' && serviceRaw !== 'healer' && serviceRaw !== 'forge') return { ok: false, text: 'A discount needs a service: shop, healer or forge.' };
+        if (!npc || SERVICE_ROLE[serviceRaw] !== npc.role) return { ok: false, text: `${npc?.name ?? 'They'} do not run the ${serviceRaw}.` };
+        const pct = talkDiscount((check as { r: CheckResult }).r.dc, TALK_DISCOUNT_MAX);
+        this.game.npcs.setDiscount(a.id, st.placeId as string, serviceRaw, npc.id, pct, TALK_DISCOUNT_MS);
+        this.addLine([a], 'system', null, `${npc.name} knocks ${pct}% off at the ${serviceRaw} for you, for a day.`, st.placeId);
+        outcome = { ok: true, text: `Discount applied: ${pct}% at the ${serviceRaw} for 24 hours.` };
+        break;
+      }
+      case 'scare_off': {
+        outcome = this.scareOff(a);
+        break;
+      }
+      case 'reveal_lead': {
+        if (typeof leadRaw !== 'number' || !Number.isInteger(leadRaw)) return { ok: false, text: 'Which lead? Use a lead id from the scene.' };
+        const lead = this.availableLeads(a).find((l) => l.id === leadRaw);
+        if (!lead) return { ok: false, text: 'That lead is not one the people here know.' };
+        this.game.ctx.db.prepare('INSERT OR IGNORE INTO leads_heard (adventurer_id, lead_id, heard_at, from_npc) VALUES (?, ?, ?, ?)').run(a.id, lead.id, this.game.ctx.clock().toISOString(), npc?.id ?? null);
+        this.game.emit({ to: 'player', playerId: a.playerId, msg: { t: 'leads', advId: a.id, leads: this.leadsOf(a.id) } });
+        this.addLine([a], 'system', null, 'New lead noted (see Leads; it is marked on your map).', st.placeId);
+        outcome = { ok: true, text: 'Lead given and noted.' };
+        break;
+      }
+      case 'give_job': {
+        if (typeof jobRaw !== 'string') return { ok: false, text: 'Which job? Use a job id from the scene.' };
+        const r = this.game.jobs.take(a.id, jobRaw);
+        if (!r.ok) return { ok: false, text: `Could not take the job: ${r.message ?? r.error}.` };
+        this.addLine([a], 'system', null, `Job taken: ${r.taken.job.title}.`, st.placeId);
+        outcome = { ok: true, text: `Job taken: ${r.taken.job.title}.` };
+        break;
+      }
+      case 'reward': {
+        if (!npc) return { ok: false, text: 'A reward needs an NPC.' };
+        if (!this.game.npcs.claimReward(npc.id, a.id, TALK_REWARD_COOLDOWN_MS)) return { ok: false, text: `${npc.name} has already given this adventurer something recently.` };
+        const gold = talkReward(a.char.level);
+        a.gold += gold;
+        this.game.saveChar(a);
+        this.game.sendSheet(a);
+        this.addLine([a], 'system', null, `${npc.name} gives you ${gold} gold.`, st.placeId);
+        outcome = { ok: true, text: `Gave ${gold} gold.` };
+        break;
+      }
+    }
+    if (outcome.ok && check) check.used = true;
+    return outcome;
+  }
+
+  private scareOff(a: Adv): { ok: boolean; text: string } {
+    if (a.fightId !== null) return { ok: false, text: 'Too late: the fight has started.' };
+    const placeId = placeOfPlane(a.plane);
+    if (placeId === null) {
+      if (this.game.settlementAt(a)) return { ok: false, text: 'Nothing here to scare off.' };
+      a.calmSteps = TALK_SCARE_TILES;
+      this.addLine([a], 'system', null, 'Whatever was out there keeps its distance for a while.', null);
+      return { ok: true, text: `No encounters for the next ${TALK_SCARE_TILES} tiles.` };
+    }
+    const g = this.nearestGroup(a);
+    if (!g) return { ok: false, text: 'Nothing nearby to scare off.' };
+    a.calmGroups.set(`${placeId}:${g.id}`, this.game.ctx.clock().getTime() + TALK_SCARE_MS);
+    this.addLine([a], 'system', null, 'The things nearby hang back and let you pass, for now.', null);
+    return { ok: true, text: 'The nearby group ignores the adventurer for two minutes.' };
+  }
+
+  private nearestGroup(a: Adv): { id: string; x: number; y: number } | null {
+    const placeId = placeOfPlane(a.plane);
+    const d = placeId ? this.game.dungeons.get(placeId) : null;
+    if (!d) return null;
+    const map = this.game.dungeons.map(d);
+    let best: { id: string; x: number; y: number } | null = null;
+    let bestD = Infinity;
+    for (const g of this.game.dungeons.liveGroups(d, this.game.ctx.clock().getTime())) {
+      if (this.game.dungeons.engaged.has(`${d.placeId}:${g.id}`)) continue;
+      const dist = Math.max(Math.abs(g.x - a.x), Math.abs(g.y - a.y));
+      if (dist <= TALK_NEAR && dist < bestD && lineOfSight(map, a.x, a.y, g.x, g.y)) {
+        best = g;
+        bestD = dist;
+      }
+    }
+    return best;
+  }
+
+  private toolFight(st: TurnState, npcRaw: unknown, monsters: unknown): { ok: boolean; text: string } {
+    const a = st.speaker;
+    if (!a.char) return { ok: false, text: 'The adventurer is not created yet.' };
+    if (a.fightId !== null) return { ok: false, text: 'Already in a fight.' };
+    if (npcRaw !== null && npcRaw !== undefined) {
+      const n = this.presentNpc(st, npcRaw);
+      if (!n || st.placeId === null) return { ok: false, text: 'That NPC is not here (or not alive).' };
+      const placeId = st.placeId; // presentNpc guarantees the NPC belongs to this settlement
+      // The guards come running (unless the target is the last of them).
+      const guards = this.game.npcs
+        .ensure(placeId)
+        .filter((g) => g.role === 'guard' && g.alive && g.id !== n.id)
+        .slice(0, 2);
+      const danger = regionDanger(regionOfTile(a.x), regionOfTile(a.y));
+      if (!this.game.fights.startNpcFight(a, placeId, [n, ...guards], danger, 'npc')) return { ok: false, text: 'There is no room to start a fight here.' };
+      this.addLine(this.tableOf(a), 'system', null, `${a.name} attacks ${n.name}.${guards.length ? ' The guards come running.' : ''}`, st.placeId);
+      return { ok: true, text: `Fight started with ${[n, ...guards].map((x) => x.name).join(', ')}. The adventurer will be wanted here.` };
+    }
+    if (monsters !== true) return { ok: false, text: 'Name an NPC, or set monsters to go for the monsters nearby.' };
+    if (a.plane !== WORLD) {
+      const placeId = placeOfPlane(a.plane) as string;
+      const d = this.game.dungeons.get(placeId);
+      const g = this.nearestGroup(a);
+      const stored = g && d ? this.game.dungeons.liveGroups(d, this.game.ctx.clock().getTime()).find((x) => x.id === g.id) : null;
+      if (!d || !stored) return { ok: false, text: 'No monsters close enough to engage.' };
+      return this.game.fights.startDungeonFight(a, d, stored) ? { ok: true, text: 'Fight started with the group nearby.' } : { ok: false, text: 'Could not engage them.' };
+    }
+    if (this.game.settlementAt(a)) return { ok: false, text: 'No monsters in the settlement.' };
+    return this.game.fights.startWildFight(a, { kind: 'wild' }) ? { ok: true, text: 'Something answers. Fight started.' } : { ok: false, text: 'Nothing comes.' };
+  }
+
+  private toolRemember(st: TurnState, npcRaw: unknown, note: unknown, mood: unknown): { ok: boolean; text: string } {
+    const n = this.presentNpc(st, npcRaw);
+    if (!n) return { ok: false, text: 'That NPC is not here (or not alive).' };
+    const t = cleanProse(note, 160);
+    if (!t) return { ok: false, text: 'An empty note.' };
+    if (mood !== 'warmer' && mood !== 'colder' && mood !== 'same') return { ok: false, text: 'Mood must be warmer, colder or same.' };
+    const rel = this.game.npcs.remember(n.id, st.speaker.id, t, mood);
+    return { ok: true, text: `${n.name} remembers. Disposition now ${rel.disposition}.` };
+  }
+
+  private toolService(st: TurnState, service: unknown): { ok: boolean; text: string } {
+    if (service !== 'shop' && service !== 'healer' && service !== 'forge' && service !== 'board' && service !== 'courier') return { ok: false, text: 'Unknown service.' };
+    return this.openService(st.speaker, service);
+  }
+
+  private openService(a: Adv, service: Service): { ok: boolean; text: string } {
+    const t = this.game.townCheck(a.id, service);
+    if (!t.ok) return { ok: false, text: t.message ?? t.error };
+    this.game.emit({ to: 'player', playerId: a.playerId, msg: { t: 'openService', advId: a.id, service } });
+    return { ok: true, text: `The ${service} is open on the player's screen.` };
+  }
+
+  // -------------------------------------------------------------------------
+  // Context: only what this adventurer can know.
+
+  sheetText(a: Adv): string {
+    if (!a.char) return `ADVENTURER SHEET\n${a.name}: not created yet.`;
+    const c = a.char;
+    const equipped = c.items.filter((i) => i.slot !== null).map((i) => i.name);
+    const pack = c.items.filter((i) => i.slot === null).map((i) => (i.qty && i.qty > 1 ? `${i.name} x${i.qty}` : i.name));
+    return [
+      'ADVENTURER SHEET (the adventurer who is speaking)',
+      `Name: ${a.name}. Player: ${a.player}.`,
+      `${CALLING_DEFS[c.calling].name}, level ${c.level}, ${a.deathMode === 'hardcore' ? 'hardcore (death is final)' : 'normal death'}.`,
+      `Stats: Might ${c.stats.might}, Agility ${c.stats.agility}, Wits ${c.stats.wits}, Spirit ${c.stats.spirit}${c.scars.length ? `; scars: ${c.scars.join(', ')}` : ''}.`,
+      `Trained skills: ${trainedSkills(c).join(', ') || 'none'}.`,
+      `Equipped: ${equipped.join(', ') || 'nothing'}.`,
+      `Pack: ${pack.slice(0, 14).join(', ') || 'empty'}${pack.length > 14 ? `, and ${pack.length - 14} more` : ''}.`,
+    ].join('\n');
+  }
+
+  sceneText(a: Adv, members: Adv[], npcId: number | null, lean: boolean): string {
+    const g = this.game;
+    const now = g.ctx.clock().getTime();
+    const out: string[] = ['SCENE (engine facts: everything this adventurer knows right now)'];
+    const max = a.char ? maxHp(a.char) : null;
+    out.push(`Condition: ${a.hp ?? '?'} of ${max ?? '?'} HP. Gold: ${a.gold + a.goldUnbanked}.${a.fightId !== null ? ' IN A FIGHT right now (fights are played with buttons).' : ''}${a.rest ? ' Resting.' : ''}`);
+    const dPlace = placeOfPlane(a.plane);
+    if (dPlace !== null) {
+      const d = g.dungeons.get(dPlace);
+      out.push(`Where: below ground in ${g.discoveredPlaces().find((p) => p.id === dPlace)?.name ?? 'a dungeon'} (danger ${d?.danger ?? '?'}).`);
+      const grp = this.nearestGroup(a);
+      out.push(grp ? `Something is close: a group about ${Math.max(Math.abs(grp.x - a.x), Math.abs(grp.y - a.y))} tiles away, ${dirName(grp.x - a.x, grp.y - a.y)}.` : 'Nothing hostile in sight.');
+    } else {
+      const rx = regionOfTile(a.x);
+      const ry = regionOfTile(a.y);
+      const region = g.regions().find((r) => r.rx === rx && r.ry === ry);
+      const band = bandBrief(rx, ry);
+      out.push(`Where: tile ${a.x}, ${a.y}. Region: ${region?.name ?? 'unnamed'} (${region?.theme ?? '?'}, danger ${region?.danger ?? '?'} of 10). Flavour band ${band.band}: ${band.name}.`);
+      const hist = g.naming.history(rx, ry);
+      if (hist.length) out.push(`What people say about this region: ${hist.join(' ')}`);
+      out.push(`Around: ${this.terrainSummary(a)}.`);
+      const near = g
+        .discoveredPlaces()
+        .map((p) => ({ p, d: Math.round(Math.hypot(p.x - a.x, p.y - a.y)) }))
+        .filter((x) => x.d <= 300)
+        .sort((x, y) => x.d - y.d)
+        .slice(0, 12);
+      if (near.length) {
+        out.push('Known places nearby (id | name | kind | distance | direction):');
+        for (const { p, d } of near) out.push(`- ${p.id} | ${p.name} | ${p.kind} | ${d <= 1 ? 'here' : `${d} tiles`} | ${dirName(p.x - a.x, p.y - a.y)}`);
+      }
+    }
+    const town = g.settlementAt(a);
+    if (town) {
+      const npcs = g.npcs.ensure(town.id);
+      const wanted = g.npcs.wantedAt(a.id, town.id);
+      out.push(`In the settlement of ${town.name} (id ${town.id}).${wanted ? ` WANTED HERE: bounty ${wanted.bounty} gold. Nobody will trade; guards are hostile.` : ''}`);
+      out.push('People here (id | name | role | manner | wants | feeling towards this adventurer -3..3 | what they remember):');
+      for (const n of npcs.filter((x) => x.alive)) {
+        const rel = g.npcs.relation(n.id, a.id);
+        out.push(`- ${n.id} | ${n.name} | ${ROLE_LABEL[n.role]} | ${n.traits.manner ?? '-'} | ${n.traits.wants ?? '-'} | ${rel.disposition} | ${rel.notes.length ? rel.notes.join('; ') : 'never met'}`);
+      }
+      const dead = npcs.filter((x) => !x.alive);
+      if (dead.length) out.push(`The dead, remembered here: ${dead.map((n) => `${n.name} the ${ROLE_LABEL[n.role]}, killed ${n.diedAt ? ago(n.diedAt, now) : 'once'}`).join('; ')}.`);
+      const counters = (['shop', 'healer', 'forge', 'board'] as const).map((svc) => {
+        const r = g.npcs.service(town.id, svc);
+        return `${svc} ${r.ok ? `open (${r.npc.name})` : 'shut'}`;
+      });
+      out.push(`Services: ${counters.join(', ')}, courier open.`);
+      const board = g.jobs.boardAt(a);
+      if (board) {
+        const taken = new Set(g.jobs.takenToday(a.id));
+        const jobs = g.naming.overlay(board.jobs).filter((j) => !taken.has(j.id));
+        if (jobs.length) {
+          out.push('Quest board today (job id | title | reward), for give_job:');
+          for (const j of jobs) out.push(`- ${j.id} | ${j.title} | ${j.reward.gold} gold, ${j.reward.xp} XP`);
+        }
+      }
+      const avail = this.availableLeads(a);
+      if (avail.length) {
+        out.push('Leads the people here know and could share (lead id | rumour | where it points), for reveal_lead:');
+        for (const l of avail) out.push(`- ${l.id} | ${l.text} | ${this.leadWhere(a, l.placeId)}`);
+      }
+    }
+    const heard = this.leadsOf(a.id);
+    if (heard.length) out.push(`Leads this adventurer has already heard: ${heard.map((l) => l.text).join(' | ')}`);
+    const w = g.npcs.wanted(a.id);
+    if (w.length && !town) out.push(`Wanted in: ${w.map((x) => `${x.placeName ?? x.placeId} (${x.bounty} gold)`).join(', ')}.`);
+    const others = members.filter((m) => m.id !== a.id);
+    out.push(others.length ? `Others at the table (they hear everything): ${others.map((o) => `${o.name}${o.char ? ` (${CALLING_DEFS[o.char.calling].name} ${o.char.level}, ${o.hp}/${maxHp(o.char)} HP)` : ''}`).join(', ')}.` : 'Nobody else is with them.');
+    if (npcId !== null) {
+      const n = g.npcs.get(npcId);
+      if (n && n.alive && town && n.placeId === town.id) out.push(`The player is addressing ${n.name} (id ${n.id}) directly.`);
+    }
+    const recent = g.dm.history(a.id, null, HISTORY_LINES).lines;
+    if (recent.length) {
+      out.push('Recent story (oldest first):');
+      for (const l of recent) out.push(`- ${l.kind === 'player' ? `${l.speaker} (player)` : (l.speaker ?? l.kind)}: ${l.text}`);
+    }
+    out.push(lean ? BREVITY : 'Pace: normal.');
+    return out.join('\n');
+  }
+
+  private terrainSummary(a: Adv): string {
+    const counts = new Map<number, number>();
+    for (let dy = -6; dy <= 6; dy++) for (let dx = -6; dx <= 6; dx++) {
+      const t = this.game.terrainAt(a.x + dx, a.y + dy);
+      counts.set(t, (counts.get(t) ?? 0) + 1);
+    }
+    const names: Record<number, string> = { [T.GRASS]: 'open grass', [T.FOREST]: 'woodland', [T.WATER]: 'deep water', [T.SHALLOWS]: 'shallows', [T.SAND]: 'sand', [T.ROCK]: 'bare rock', [T.STONY]: 'stony ground', [T.MARSH]: 'marsh', [T.RIVER]: 'a river', [T.ROAD]: 'a road' };
+    const parts = [...counts]
+      .filter(([t, n]) => names[t] && n >= 6)
+      .sort((x, y) => y[1] - x[1])
+      .slice(0, 4)
+      .map(([t]) => names[t]);
+    return parts.join(', ') || 'nothing remarkable';
+  }
+
+  private leadWhere(a: Adv, placeId: string): string {
+    const p = this.game.discoveredPlaces().find((x) => x.id === placeId);
+    const row = this.game.ctx.db.prepare('SELECT x, y FROM places WHERE id = ?').get(placeId) as { x: number; y: number } | undefined;
+    if (!row) return 'somewhere';
+    const d = Math.round(Math.hypot(row.x - a.x, row.y - a.y));
+    return `${p ? p.name : 'an unfound place'}, about ${d} tiles ${dirName(row.x - a.x, row.y - a.y)}`;
+  }
+
+  /** Leads the people of this settlement could share and this adventurer has not heard. */
+  availableLeads(a: Adv): Array<{ id: number; text: string; placeId: string }> {
+    const town = this.game.settlementAt(a);
+    if (!town) return [];
+    const rx = regionOfTile(town.x);
+    const ry = regionOfTile(town.y);
+    this.game.naming.ensureLore(rx, ry);
+    const heard = new Set((this.game.ctx.db.prepare('SELECT lead_id FROM leads_heard WHERE adventurer_id = ?').all(a.id) as Array<{ lead_id: number }>).map((r) => r.lead_id));
+    return this.game.naming
+      .leadsNear(rx, ry)
+      .filter((l) => !heard.has(l.id))
+      .slice(0, 6)
+      .map((l) => ({ id: l.id, text: l.text, placeId: l.placeId }));
+  }
+
+  /** The leads an adventurer has heard, with where they point (rumour markers). */
+  leadsOf(advId: number): Array<{ id: number; text: string; placeId: string; placeName: string | null; x: number; y: number; heardAt: string }> {
+    const rows = this.game.ctx.db
+      .prepare(
+        `SELECT l.id, l.text, l.place_id, p.name, p.x, p.y, p.discovered_at, h.heard_at FROM leads_heard h JOIN leads l ON l.id = h.lead_id JOIN places p ON p.id = l.place_id
+         WHERE h.adventurer_id = ? ORDER BY h.heard_at`,
+      )
+      .all(advId) as Array<{ id: number; text: string; place_id: string; name: string; x: number; y: number; discovered_at: string | null; heard_at: string }>;
+    return rows.map((r) => ({ id: Number(r.id), text: r.text, placeId: r.place_id, placeName: r.discovered_at ? r.name : null, x: r.x, y: r.y, heardAt: r.heard_at }));
+  }
+
+  // -------------------------------------------------------------------------
+  // Templates: when there is no AI, typed text still does something.
+
+  templateTurn(st: TurnState, text: string): void {
+    const a = st.speaker;
+    const here = this.game.npcs.here(a);
+    const intent: Intent = parseIntent(text, { places: this.game.discoveredPlaces(), npcs: (here?.npcs ?? []).filter((n) => n.alive), target: st.npcId });
+    const reply = (t: string): void => this.addLine(this.tableOf(a), 'dm', 'DM', t, st.placeId);
+    switch (intent.k) {
+      case 'travel': {
+        const r = a.plane === WORLD ? this.game.requestTravel(a.id, intent.placeId) : ({ ok: false, error: 'in_dungeon' } as const);
+        reply(r.ok ? `You set off for ${intent.name}.` : `You cannot find a way to ${intent.name} from here just now.`);
+        return;
+      }
+      case 'direction': {
+        const r = a.fightId === null ? this.walkDirection(a, intent.dir, 20) : { ok: false, text: '' };
+        reply(r.ok ? `You head ${intent.dir}.` : `There is no way ${intent.dir} from here just now.`);
+        return;
+      }
+      case 'service': {
+        const r = this.openService(a, intent.service);
+        reply(r.ok ? 'You go over to the counter.' : r.text);
+        return;
+      }
+      case 'rest': {
+        const r = this.game.startRest(a.id, 'plain');
+        reply(r.ok ? 'You find somewhere to sit and rest.' : 'You cannot rest just now.');
+        return;
+      }
+      case 'look':
+        reply(this.lookText(a));
+        return;
+      case 'talk': {
+        const n = here?.npcs.find((x) => x.id === intent.npcId);
+        if (!n) {
+          reply('Nobody here answers.');
+          return;
+        }
+        this.game.npcs.met(n.id, a.id);
+        const svc = (Object.entries(SERVICE_ROLE) as Array<[Service, string]>).find(([, role]) => role === n.role)?.[0];
+        if (svc && this.openService(a, svc).ok) reply(`${n.name} the ${ROLE_LABEL[n.role]} nods you over.`);
+        else reply(`${n.name} the ${ROLE_LABEL[n.role]} gives you a long look and goes back to what they were doing.`);
+        return;
+      }
+      default:
+        reply('Nothing comes of that. Tap the map to walk, or use the buttons for the town, resting and fights.');
+    }
+  }
+
+  lookText(a: Adv): string {
+    const g = this.game;
+    const dPlace = placeOfPlane(a.plane);
+    if (dPlace !== null) return `Stone, dark and close. ${this.nearestGroup(a) ? 'Something moves not far off.' : 'Nothing moves that you can see.'}`;
+    const rx = regionOfTile(a.x);
+    const ry = regionOfTile(a.y);
+    const region = g.regions().find((r) => r.rx === rx && r.ry === ry);
+    const parts = [`${region?.name ?? 'Open country'}: ${this.terrainSummary(a)}.`];
+    const town = g.settlementAt(a);
+    if (town) {
+      const npcs = g.npcs.ensure(town.id).filter((n) => n.alive && n.role !== 'local' && n.role !== 'guard');
+      parts.push(`${town.name}${npcs.length ? `: ${npcs.map((n) => `${n.name} the ${ROLE_LABEL[n.role]}`).join(', ')}` : ''}.`);
+    }
+    const near = g
+      .discoveredPlaces()
+      .filter((p) => (!town || p.id !== town.id) && Math.hypot(p.x - a.x, p.y - a.y) <= 40)
+      .slice(0, 3);
+    if (near.length) parts.push(`Not far: ${near.map((p) => `${p.name} to the ${dirName(p.x - a.x, p.y - a.y)}`).join(', ')}.`);
+    return parts.join(' ');
+  }
+
+  // -------------------------------------------------------------------------
+  // Automatic narration.
+
+  private visit(advId: number, kind: 'place' | 'region', target: string): { first: boolean; lastAt: string | null } {
+    const db = this.game.ctx.db;
+    const nowIso = this.game.ctx.clock().toISOString();
+    const r = db.prepare('SELECT last_at FROM adventurer_visits WHERE adventurer_id = ? AND kind = ? AND target = ?').get(advId, kind, target) as { last_at: string } | undefined;
+    if (r) db.prepare('UPDATE adventurer_visits SET last_at = ? WHERE adventurer_id = ? AND kind = ? AND target = ?').run(nowIso, advId, kind, target);
+    else db.prepare('INSERT INTO adventurer_visits (adventurer_id, kind, target, first_at, last_at) VALUES (?, ?, ?, ?, ?)').run(advId, kind, target, nowIso, nowIso);
+    return { first: !r, lastAt: r?.last_at ?? null };
+  }
+
+  private onArrive(a: Adv, placeId: string): void {
+    if (!a.char) return;
+    const place = this.game.ctx.db.prepare('SELECT rx, ry FROM places WHERE id = ?').get(placeId) as { rx: number; ry: number } | undefined;
+    if (place) {
+      this.game.naming.ensureLore(place.rx, place.ry);
+      const region = this.game.ctx.db.prepare('SELECT named_by FROM regions WHERE rx = ? AND ry = ?').get(place.rx, place.ry) as { named_by: string } | undefined;
+      if (region?.named_by === 'template') this.game.naming.enqueue('region', `${place.rx},${place.ry}`);
+    }
+    this.scene(a, { kind: 'place', placeId });
+  }
+
+  /**
+   * The one entry point for automatic scenes: first visit gets a scene (DM
+   * tier), a repeat visit a short line (fast tier, or a template when lean),
+   * nothing within REPEAT_ARRIVAL_MS of the last visit.
+   */
+  scene(a: Adv, source: SceneSource): void {
+    const v = this.visit(a.id, 'place', sourceKey(source));
+    if (!v.first && v.lastAt && this.game.ctx.clock().getTime() - Date.parse(v.lastAt) < REPEAT_ARRIVAL_MS) return;
+    this.push({ kind: 'scene', advId: a.id, source, first: v.first, members: this.tableOf(a).map((m) => m.id) });
+  }
+
+  /** A scene source's name and kind (for prompts and templates), or null if it no longer exists. */
+  describeSource(source: SceneSource): { name: string; kind: string; placeId: string | null } | null {
+    const row = this.game.ctx.db.prepare('SELECT name, kind FROM places WHERE id = ?').get(source.placeId) as { name: string; kind: string } | undefined;
+    return row ? { name: row.name, kind: row.kind, placeId: source.placeId } : null;
+  }
+
+  private onRegion(a: Adv, rx: number, ry: number): void {
+    this.game.naming.ensureLore(rx, ry);
+    const region = this.game.ctx.db.prepare('SELECT name, named_by FROM regions WHERE rx = ? AND ry = ?').get(rx, ry) as { name: string; named_by: string } | undefined;
+    if (!region) return;
+    if (region.named_by === 'template') this.game.naming.enqueue('region', `${rx},${ry}`);
+    this.game.emit({ to: 'player', playerId: a.playerId, msg: { t: 'region', advId: a.id, name: region.name } });
+    if (!a.char) return;
+    const v = this.visit(a.id, 'region', `${rx},${ry}`);
+    this.push({ kind: 'region', advId: a.id, rx, ry, first: v.first, members: [a.id] });
+  }
+
+  private onFightEnd(s: { status: string; combatants: Array<{ side: string; name: string; status: string; advId?: number }> }, results: Array<{ advId: number; text: string }>): void {
+    const heroes = s.combatants.filter((c) => c.side === 'hero' && c.advId !== undefined);
+    const ids = heroes.map((h) => h.advId as number).filter((id) => this.game.adv(id) !== null);
+    if (!ids.length) return;
+    const foes = s.combatants.filter((c) => c.side === 'foe');
+    const summary = [
+      `Outcome: ${s.status === 'won' ? 'the adventurers won' : s.status === 'lost' ? 'the adventurers lost' : 'it ended with someone getting away'}.`,
+      `Foes: ${foes.map((f) => `${f.name} (${f.status})`).join(', ')}.`,
+      `Adventurers: ${heroes.map((h) => `${h.name} (${h.status})`).join(', ')}.`,
+      `What the engine reported: ${results.map((r) => r.text).join(' ')}`,
+    ].join('\n');
+    const fallback = s.status === 'won' ? 'It is over. The dead lie where they fell.' : s.status === 'lost' ? 'It went badly.' : 'The fighting breaks off.';
+    this.push({ kind: 'fightEnd', advIds: ids, summary, fallback, members: ids });
+  }
+
+  /** One narration call without tools. The same system prompt and tool list as turns, so the cached prefix is shared. */
+  private async narrateCall(feature: string, a: Adv, tier: 'dm' | 'fast', event: string, maxTokens: number, members: Adv[]): Promise<string | null> {
+    const res = await this.game.ai.call({
+      feature,
+      playerId: a.playerId,
+      adventurerId: a.id,
+      tier,
+      system: [{ type: 'text', text: DM_SYSTEM_FULL, cache_control: { type: 'ephemeral' } }],
+      messages: [
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: this.sheetText(a), cache_control: { type: 'ephemeral' } },
+            { type: 'text', text: this.sceneText(a, members, null, this.game.ai.band() === 'lean') },
+            { type: 'text', text: `EVENT: ${event}` },
+          ],
+        },
+      ],
+      tools: DM_TOOLS,
+      toolChoice: { type: 'none' },
+      maxTokens,
+    });
+    if (!res.ok) return null;
+    return cleanProse(textOf(res.message), 700);
+  }
+
+  /** Whether to call the AI for a routine line, a scene, or use a template. */
+  private mode(routine: boolean): 'ai' | 'template' {
+    const ai = this.game.ai;
+    if (!ai.available()) return 'template';
+    const band: Band = ai.band();
+    if (band === 'capped') return 'template';
+    if (band === 'lean' && routine) return 'template';
+    return 'ai';
+  }
+
+  private async runScene(job: Extract<Job, { kind: 'scene' }>): Promise<void> {
+    const a = this.game.adv(job.advId);
+    if (!a) return;
+    const members = this.advsOf(job.members).filter((m) => m.plane === a.plane);
+    const row = this.describeSource(job.source);
+    if (!row) return;
+    const routine = !job.first;
+    const feature = job.first ? 'scene_first_arrival' : 'scene_repeat_arrival';
+    let text: string | null = null;
+    if (this.mode(routine) === 'ai') {
+      const lean = this.game.ai.band() === 'lean';
+      text = await this.narrateCall(
+        feature,
+        a,
+        job.first ? 'dm' : 'fast',
+        job.first
+          ? `${a.name} arrives at ${row.name} (${row.kind}) for the first time. Set the scene in ${lean ? '1 or 2' : '2 to 4'} sentences: what they see, hear and smell, and one thing that catches the eye. No NPC speech.`
+          : `${a.name} is back at ${row.name}. One short sentence noting what has or has not changed.`,
+        job.first ? (lean ? 700 : 1500) : 500,
+        members,
+      );
+    } else if (this.game.ai.available() && this.game.ai.band() === 'capped') {
+      this.game.ai.skipped(feature, a.playerId, a.id);
+    }
+    text ??= this.arrivalTemplate(row.name, row.kind, job.first, a);
+    this.addLine(members.length ? members : [a], 'dm', 'DM', text, row.placeId);
+  }
+
+  arrivalTemplate(name: string, kind: string, first: boolean, a: Adv): string {
+    if (!first) return `Back at ${name}.`;
+    const band = bandBrief(regionOfTile(a.x), regionOfTile(a.y)).band;
+    const mood = ['Mud, smoke and wary faces.', 'Old stones and older silences.', 'Something here is slightly wrong, and you feel it in your teeth.', 'Nothing here is quite what it seems.'][band];
+    const what = kind === 'settlement' ? `You come into ${name}.` : kind === 'dungeon' ? `You stand at the mouth of ${name}.` : kind === 'ruin' ? `You pick your way into ${name}.` : `You reach ${name}.`;
+    return `${what} ${mood}`;
+  }
+
+  private async region(job: Extract<Job, { kind: 'region' }>): Promise<void> {
+    const a = this.game.adv(job.advId);
+    if (!a) return;
+    const region = this.game.ctx.db.prepare('SELECT name, theme FROM regions WHERE rx = ? AND ry = ?').get(job.rx, job.ry) as { name: string; theme: string } | undefined;
+    if (!region) return;
+    let text: string | null = null;
+    if (job.first && this.mode(true) === 'ai') {
+      text = await this.narrateCall('region_enter', a, 'fast', `${a.name} crosses into ${region.name} (${region.theme}) for the first time. One sentence on how the land changes.`, 400, [a]);
+    } else if (job.first && this.game.ai.available() && this.game.ai.band() === 'capped') {
+      this.game.ai.skipped('region_enter', a.playerId, a.id);
+    }
+    text ??= `You cross into ${region.name}.`;
+    this.addLine([a], 'dm', 'DM', text, null);
+  }
+
+  private async fightEnd(job: Extract<Job, { kind: 'fightEnd' }>): Promise<void> {
+    const advs = this.advsOf(job.advIds);
+    if (!advs.length) return;
+    const lead = advs[0];
+    let text: string | null = null;
+    if (this.mode(false) === 'ai') {
+      const lean = this.game.ai.band() === 'lean';
+      text = await this.narrateCall('fight_end', lead, 'dm', `A fight has just ended. Narrate its last moment and the aftermath in ${lean ? 'one sentence' : '2 or 3 sentences'}. Use only these facts:\n${job.summary}`, lean ? 500 : 900, advs);
+    } else if (this.game.ai.available() && this.game.ai.band() === 'capped') {
+      this.game.ai.skipped('fight_end', lead.playerId, lead.id);
+    }
+    this.addLine(advs, 'dm', 'DM', text ?? job.fallback, null);
+  }
+}

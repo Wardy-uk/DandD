@@ -59,6 +59,13 @@ import { TradeManager } from './trades.ts';
 import { Forge } from './forge.ts';
 import { JobManager } from './jobs.ts';
 import { isQuestItem } from '../rules/items.ts';
+import type { FightState } from '../rules/fight.ts';
+import { Ai } from '../ai/ai.ts';
+import type { AiTransport } from '../ai/client.ts';
+import { NpcManager } from './npcs.ts';
+import type { ServiceName } from './npcs.ts';
+import { DungeonMaster } from './dm.ts';
+import { Naming } from './naming.ts';
 
 export const MAX_ADVENTURERS = 3;
 /** Walking pace and "Travel to" pace, in tiles per second. */
@@ -152,7 +159,25 @@ export interface Adv {
   encounterSteps: number;
   /** The settlement the adventurer is standing in, so entering one can be told apart from staying. */
   inTown: string | null;
+  /** The region the adventurer is in ("rx,ry"), so entering a new one is noticed. */
+  regionKey: string | null;
+  /** The non-settlement place the adventurer is standing at, so arriving is noticed once. */
+  atPlace: string | null;
+  /** Phase 3: tiles left of road encounters talked away (scare_off). */
+  calmSteps: number;
+  /** Phase 3: dungeon groups ("placeId:groupId") that ignore this adventurer until a time (ms). */
+  calmGroups: Map<string, number>;
 }
+
+/** Hooks the DM and NPCs listen on. Called synchronously; listeners must not throw. */
+export interface GameHooks {
+  enterRegion: Array<(a: Adv, rx: number, ry: number) => void>;
+  arrive: Array<(a: Adv, placeId: string) => void>;
+  fightEnd: Array<(s: FightState, results: Array<{ advId: number; name: string; text: string }>) => void>;
+}
+
+/** A place within this many tiles counts as arrived at (non-settlements; settlements use their grounds). */
+export const ARRIVE_RANGE = 2;
 
 interface ChunkState {
   terrain: Uint8Array;
@@ -233,6 +258,11 @@ export class Game {
   trades: TradeManager;
   forge: Forge;
   jobs: JobManager;
+  ai: Ai;
+  npcs: NpcManager;
+  dm: DungeonMaster;
+  naming: Naming;
+  hooks: GameHooks = { enterRegion: [], arrive: [], fightEnd: [] };
   private generated = new Set<string>();
   private chunks = new Map<string, ChunkState>();
   private advs = new Map<number, Adv>();
@@ -247,7 +277,7 @@ export class Game {
   private playerSockets = new Map<number, { count: number; lostAt: number }>();
   private bootAt: number;
 
-  constructor(ctx: Ctx, options: { seed?: number; rngSeed?: number } = {}) {
+  constructor(ctx: Ctx, options: { seed?: number; rngSeed?: number; aiTransport?: AiTransport | null } = {}) {
     this.ctx = ctx;
     const db = ctx.db;
     this.bootAt = ctx.clock().getTime();
@@ -283,9 +313,21 @@ export class Game {
     this.trades = new TradeManager(this);
     this.forge = new Forge(this);
     this.jobs = new JobManager(this);
+    this.ai = new Ai(ctx, options.aiTransport ?? null);
+    this.npcs = new NpcManager(this);
+    this.naming = new Naming(this);
+    this.dm = new DungeonMaster(this);
+    this.hooks.fightEnd.push((s) => this.npcs.onFightEnd(s));
     this.fights.resume();
-    // Standing in a settlement at boot is not entering it.
-    for (const a of this.advs.values()) a.inTown = this.settlementAt(a)?.id ?? null;
+    // Standing in a settlement (or a region, or at a place) at boot is not entering it.
+    for (const a of this.advs.values()) this.settleWhere(a);
+  }
+
+  /** Records where an adventurer already is, so nothing counts as an arrival. */
+  private settleWhere(a: Adv): void {
+    a.inTown = this.settlementAt(a)?.id ?? null;
+    a.regionKey = a.plane === WORLD ? `${regionOfTile(a.x)},${regionOfTile(a.y)}` : null;
+    a.atPlace = this.placeNear(a)?.id ?? null;
   }
 
   private makeAdv(id: number, playerId: number, player: string, name: string, x: number, y: number, lastSeenAt: string): Adv {
@@ -293,6 +335,7 @@ export class Game {
       id, playerId, player, name, x, y, plane: WORLD, path: [], pathIndex: 0, speed: WALK_SPEED, lastStepAt: 0, sockets: 0, lastSeenAt,
       trailX: x, trailY: y, travelTo: null, moved: false,
       char: null, deathMode: null, xp: 0, hp: null, gold: 0, goldUnbanked: 0, safePlace: null, deeds: { ...NO_DEEDS }, fightId: null, rest: null, encounterSteps: 0, inTown: null,
+      regionKey: null, atPlace: null, calmSteps: 0, calmGroups: new Map(),
     };
   }
 
@@ -591,6 +634,7 @@ export class Game {
     const a = this.makeAdv(Number(r.lastInsertRowid), playerId, username, name, x, y, nowIso);
     this.advs.set(a.id, a);
     this.ensureRing(x, y);
+    this.settleWhere(a);
     this.reveal(a);
     this.trailQueue.push([a.id, x, y, nowIso]);
     this.flush();
@@ -702,6 +746,7 @@ export class Game {
       safePlace: a.safePlace ? (this.places.get(a.safePlace)?.name ?? null) : null,
       abilities: d.abilities.map((ab) => ({ ...ab, target: ABILITIES[ab.id].target, range: ABILITIES[ab.id].range })),
       jobs: this.jobs.list(a.id),
+      wanted: this.npcs.wanted(a.id),
     };
   }
 
@@ -863,6 +908,7 @@ export class Game {
         }
       }
       this.emit({ to: 'all', msg: { t: 'pos', id: a.id, x: a.x, y: a.y, plane: a.plane, moving, speed: a.speed } });
+      this.checkRegion(a);
     }
     this.tickRests(now);
     this.flush();
@@ -884,6 +930,7 @@ export class Game {
       const now = this.ctx.clock().getTime();
       for (const g of this.dungeons.liveGroups(d, now)) {
         if (this.dungeons.engaged.has(`${placeId}:${g.id}`)) continue;
+        if ((a.calmGroups.get(`${placeId}:${g.id}`) ?? 0) > now) continue;
         if (Math.max(Math.abs(g.x - a.x), Math.abs(g.y - a.y)) <= GROUP_SIGHT && lineOfSight(map, a.x, a.y, g.x, g.y)) {
           return this.fights.startDungeonFight(a, d, g);
         }
@@ -892,10 +939,15 @@ export class Game {
     }
     if (this.checkTown(a)) {
       a.encounterSteps = 0;
-      return false;
+      return a.fightId !== null;
     }
     this.visitShrines(a);
+    this.checkPlace(a);
     a.encounterSteps += 1;
+    if (a.calmSteps > 0) {
+      a.calmSteps -= 1;
+      return false;
+    }
     const chance = encounterChance({
       danger: regionDanger(regionOfTile(a.x), regionOfTile(a.y)),
       terrain: this.terrainAt(a.x, a.y),
@@ -912,9 +964,40 @@ export class Game {
     if (a.plane !== WORLD) return null;
     const plan = regionPlan(this.seed, regionOfTile(a.x), regionOfTile(a.y));
     for (const p of plan.places) {
-      if (p.kind === 'settlement' && Math.hypot(p.x - a.x, p.y - a.y) <= SETTLEMENT_RADIUS) return { id: p.id, name: p.name, x: p.x, y: p.y };
+      if (p.kind === 'settlement' && Math.hypot(p.x - a.x, p.y - a.y) <= SETTLEMENT_RADIUS) return { id: p.id, name: this.places.get(p.id)?.name ?? p.name, x: p.x, y: p.y };
     }
     return null;
+  }
+
+  /** A non-settlement place within ARRIVE_RANGE (overworld only). */
+  placeNear(a: { x: number; y: number; plane: string }): { id: string; name: string } | null {
+    if (a.plane !== WORLD) return null;
+    const plan = regionPlan(this.seed, regionOfTile(a.x), regionOfTile(a.y));
+    for (const p of plan.places) {
+      if (p.kind === 'settlement') continue;
+      if (Math.max(Math.abs(p.x - a.x), Math.abs(p.y - a.y)) <= ARRIVE_RANGE) return { id: p.id, name: this.places.get(p.id)?.name ?? p.name };
+    }
+    return null;
+  }
+
+  /** Arriving at a landmark, ruin or dungeon mouth: noticed once per visit. */
+  private checkPlace(a: Adv): void {
+    const p = this.placeNear(a);
+    if ((p?.id ?? null) === a.atPlace) return;
+    a.atPlace = p?.id ?? null;
+    if (p) for (const fn of this.hooks.arrive) fn(a, p.id);
+  }
+
+  /** Crossing into another region: noticed for the DM (a line, and the naming pass). */
+  private checkRegion(a: Adv): void {
+    if (a.plane !== WORLD) return;
+    const rx = regionOfTile(a.x);
+    const ry = regionOfTile(a.y);
+    const key = `${rx},${ry}`;
+    if (a.regionKey === key) return;
+    const first = a.regionKey === null;
+    a.regionKey = key;
+    if (!first) for (const fn of this.hooks.enterRegion) fn(a, rx, ry);
   }
 
   /** Notices entering a settlement. Returns true while the adventurer is in one. */
@@ -936,7 +1019,19 @@ export class Game {
    * wake if you fall, and brings the courier's parcels.
    */
   private enterSettlement(a: Adv, placeId: string): void {
+    const npcs = this.npcs.ensure(placeId);
     if (a.char) this.trades.deliver(a);
+    for (const fn of this.hooks.arrive) fn(a, placeId);
+    // Wanted here: the guards come for you, and nobody will deal with you.
+    const wanted = a.char ? this.npcs.wantedAt(a.id, placeId) : null;
+    if (wanted && a.fightId === null) {
+      const guards = npcs.filter((n) => n.role === 'guard' && n.alive);
+      this.notice(a.playerId, `You are wanted in ${wanted.placeName ?? 'this place'} (${wanted.bounty} gold).${guards.length ? ' The guards have seen you.' : ''}`);
+      const danger = regionDanger(regionOfTile(a.x), regionOfTile(a.y));
+      if (guards.length) this.fights.startNpcFight(a, placeId, guards, danger, 'hero');
+    }
+    // No safe bed (and no bank) among people who want you hanged.
+    if (wanted) return;
     const unbanked = a.goldUnbanked > 0 || (a.char?.items.some((i) => !i.banked) ?? false);
     if (a.safePlace === placeId && !unbanked) return;
     a.safePlace = placeId;
@@ -1129,22 +1224,42 @@ export class Game {
   // -------------------------------------------------------------------------
   // Settlements: shop and healer.
 
-  private townCheck(advId: number): { ok: true; a: Adv; char: Character; town: { id: string; name: string } } | { ok: false; error: string; message?: string } {
+  /**
+   * Can this adventurer use a settlement service here? Not in a fight, in a
+   * settlement, not wanted here, and (phase 3) the NPC who runs it alive.
+   */
+  townCheck(advId: number, service: ServiceName | null = null): { ok: true; a: Adv; char: Character; town: { id: string; name: string } } | { ok: false; error: string; message?: string } {
     const a = this.advs.get(advId);
     if (!a || !a.char) return { ok: false, error: 'create_first' };
     if (a.fightId !== null) return { ok: false, error: 'in_fight' };
     const town = this.settlementAt(a);
     if (!town) return { ok: false, error: 'not_in_settlement', message: 'There is no shop or healer out here. Find a settlement.' };
+    const wanted = this.npcs.wantedAt(a.id, town.id);
+    if (wanted) return { ok: false, error: 'wanted', message: `Nobody here will deal with you: you are wanted (${wanted.bounty} gold). Pay the bounty at another settlement's board, or wait it out.` };
+    if (service && service !== 'courier') {
+      const open = this.npcs.service(town.id, service);
+      if (!open.ok) return { ok: false, error: open.error, message: open.message };
+    }
     return { ok: true, a, char: a.char, town };
+  }
+
+  /** A talked-down price (percent off) at this settlement's service. */
+  discountPct(a: Adv, town: { id: string }, service: 'shop' | 'healer' | 'forge'): number {
+    return this.npcs.discount(a.id, town.id, service);
+  }
+
+  /** A price after a talked-down discount, never below 1. */
+  discounted(price: number, pct: number): number {
+    return pct > 0 ? Math.max(1, Math.round(price * (1 - pct / 100))) : price;
   }
 
   private persuades(c: Character): boolean {
     return trainedSkills(c).includes('persuade');
   }
 
-  buyPrice(base: string, c: Character): number {
+  buyPrice(base: string, c: Character, pct = 0): number {
     const p = BASES[base].price;
-    return Math.max(1, Math.round(p * (this.persuades(c) ? 1 - PERSUADE_DISCOUNT : 1)));
+    return this.discounted(Math.max(1, Math.round(p * (this.persuades(c) ? 1 - PERSUADE_DISCOUNT : 1))), pct);
   }
 
   sellPrice(item: Item, c: Character): number {
@@ -1154,14 +1269,26 @@ export class Game {
   shop(advId: number): Result<{ shop: Record<string, unknown> }> {
     const t = this.townCheck(advId);
     if (!t.ok) return t;
+    const shopPct = this.discountPct(t.a, t.town, 'shop');
+    const healPct = this.discountPct(t.a, t.town, 'healer');
+    // Who runs each counter (phase 3), and whether it is open.
+    const counters: Record<string, unknown> = {};
+    for (const svc of ['shop', 'healer', 'forge', 'board'] as const) {
+      const r = this.npcs.service(t.town.id, svc);
+      const npc = r.npc ? { id: r.npc.id, name: r.npc.name, role: r.npc.role } : null;
+      counters[svc] = r.ok ? { open: true, npc } : { open: false, message: r.message, npc };
+    }
     return {
       ok: true,
       shop: {
         settlement: t.town.name,
+        placeId: t.town.id,
         gold: t.a.gold + t.a.goldUnbanked,
-        stock: SHOP_STOCK.map((base) => ({ base, name: BASES[base].name, kind: BASES[base].kind, price: this.buyPrice(base, t.char) })),
+        stock: SHOP_STOCK.map((base) => ({ base, name: BASES[base].name, kind: BASES[base].kind, price: this.buyPrice(base, t.char, shopPct) })),
         sell: t.char.items.filter((i) => i.slot === null).map((i) => ({ id: i.id, name: i.name, rarity: i.rarity, price: this.sellPrice(i, t.char) })),
-        healer: { healPrice: HEALER_HEAL_PRICE, scarPrice: SCAR_REMOVAL_PRICE, scars: t.char.scars, hp: t.a.hp, maxHp: maxHp(t.char) },
+        healer: { healPrice: this.discounted(HEALER_HEAL_PRICE, healPct), scarPrice: this.discounted(SCAR_REMOVAL_PRICE, healPct), scars: t.char.scars, hp: t.a.hp, maxHp: maxHp(t.char) },
+        counters,
+        discounts: { shop: shopPct, healer: healPct, forge: this.discountPct(t.a, t.town, 'forge') },
       },
     };
   }
@@ -1175,10 +1302,10 @@ export class Game {
   }
 
   buy(advId: number, base: unknown): Result {
-    const t = this.townCheck(advId);
+    const t = this.townCheck(advId, 'shop');
     if (!t.ok) return t;
     if (typeof base !== 'string' || !SHOP_STOCK.includes(base)) return { ok: false, error: 'not_for_sale' };
-    const price = this.buyPrice(base, t.char);
+    const price = this.buyPrice(base, t.char, this.discountPct(t.a, t.town, 'shop'));
     if (!this.spend(t.a, price)) return { ok: false, error: 'not_enough_gold', message: `That costs ${price} gold.` };
     tx(this.ctx.db, () => {
       t.char.items.push(insertItem(this.ctx.db, base === 'potion' ? makeItem(this.rng, 'potion', 1, 'common') : commonItem(base), 'adventurer', t.a.id, null, true, this.ctx.clock().toISOString()));
@@ -1189,7 +1316,7 @@ export class Game {
   }
 
   sell(advId: number, itemId: unknown): Result {
-    const t = this.townCheck(advId);
+    const t = this.townCheck(advId, 'shop');
     if (!t.ok) return t;
     if (typeof itemId !== 'number' || !Number.isInteger(itemId)) return { ok: false, error: 'invalid_item' };
     const item = t.char.items.find((i) => i.id === itemId);
@@ -1209,11 +1336,12 @@ export class Game {
 
   /** The healer: full HP (and a full Lay on Hands pool) at once, safely, for a small fee. */
   heal(advId: number): Result {
-    const t = this.townCheck(advId);
+    const t = this.townCheck(advId, 'healer');
     if (!t.ok) return t;
     const max = maxHp(t.char);
     if ((t.a.hp ?? 0) >= max && (t.char.pool ?? 0) === 0) return { ok: false, error: 'already_full' };
-    if (!this.spend(t.a, HEALER_HEAL_PRICE)) return { ok: false, error: 'not_enough_gold', message: `The healer asks ${HEALER_HEAL_PRICE} gold.` };
+    const price = this.discounted(HEALER_HEAL_PRICE, this.discountPct(t.a, t.town, 'healer'));
+    if (!this.spend(t.a, price)) return { ok: false, error: 'not_enough_gold', message: `The healer asks ${price} gold.` };
     this.endRest(t.a);
     t.a.hp = max;
     t.char.pool = 0;
@@ -1224,12 +1352,13 @@ export class Game {
   }
 
   removeScar(advId: number, stat: unknown): Result {
-    const t = this.townCheck(advId);
+    const t = this.townCheck(advId, 'healer');
     if (!t.ok) return t;
     if (typeof stat !== 'string' || !(STATS as readonly string[]).includes(stat)) return { ok: false, error: 'invalid_stat' };
     const i = t.char.scars.indexOf(stat as Stat);
     if (i < 0) return { ok: false, error: 'no_such_scar' };
-    if (!this.spend(t.a, SCAR_REMOVAL_PRICE)) return { ok: false, error: 'not_enough_gold', message: `Removing a scar costs ${SCAR_REMOVAL_PRICE} gold.` };
+    const price = this.discounted(SCAR_REMOVAL_PRICE, this.discountPct(t.a, t.town, 'healer'));
+    if (!this.spend(t.a, price)) return { ok: false, error: 'not_enough_gold', message: `Removing a scar costs ${price} gold.` };
     const before = maxHp(t.char);
     t.char.scars.splice(i, 1);
     t.a.hp = (t.a.hp ?? 0) + Math.max(0, maxHp(t.char) - before);
@@ -1293,6 +1422,8 @@ export class Game {
     if (plane === WORLD) this.ensureRing(x, y);
     this.saveChar(a);
     this.reveal(a);
+    a.regionKey = plane === WORLD ? `${regionOfTile(x)},${regionOfTile(y)}` : null;
+    a.atPlace = this.placeNear(a)?.id ?? null;
     if (a.char && a.fightId === null) this.checkTown(a);
     this.flush();
     this.announce(a);
@@ -1531,6 +1662,19 @@ export class Game {
       const c = this.chunk(cx, cy);
       if (c) this.emit({ to: 'all', msg: { t: 'explored', cx, cy, bits: b64(c.explored) } });
     }
+  }
+
+  /**
+   * The naming pass renamed places (and maybe the region and its NPCs): the
+   * in-memory place names follow, and clients reload what they show.
+   */
+  renamed(placeIds: string[]): void {
+    for (const id of placeIds) {
+      const row = this.ctx.db.prepare('SELECT name FROM places WHERE id = ?').get(id) as { name: string } | undefined;
+      const p = this.places.get(id);
+      if (row && p) p.name = row.name;
+    }
+    this.emit({ to: 'all', msg: { t: 'renamed' } });
   }
 
   // -------------------------------------------------------------------------

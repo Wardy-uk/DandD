@@ -248,6 +248,154 @@ export const MIGRATIONS: Migration[] = [
       );
     `,
   },
+  {
+    // Phase 3: the DM. AI settings and the spend ledger, the background naming
+    // queue, story lines, NPCs, wanted, talked-down prices, region lore and
+    // leads, visits (for first and repeat arrivals) and reworded job text.
+    // Names written by the AI use the existing named_by value 'dm'.
+    version: 4,
+    sql: `
+      CREATE TABLE ai_settings (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE TABLE ai_settings_log (
+        id INTEGER PRIMARY KEY,
+        ts TEXT NOT NULL,
+        changes TEXT NOT NULL
+      );
+      CREATE TABLE ai_ledger (
+        id INTEGER PRIMARY KEY,
+        ts TEXT NOT NULL,
+        -- Local calendar day (YYYY-MM-DD) of ts, for monthly and daily pacing.
+        day TEXT NOT NULL,
+        feature TEXT NOT NULL,
+        player_id INTEGER,
+        adventurer_id INTEGER,
+        model TEXT,
+        input_tokens INTEGER NOT NULL DEFAULT 0,
+        cache_creation_tokens INTEGER NOT NULL DEFAULT 0,
+        cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+        output_tokens INTEGER NOT NULL DEFAULT 0,
+        cost_usd REAL NOT NULL DEFAULT 0,
+        outcome TEXT NOT NULL CHECK (outcome IN ('ok', 'refusal', 'error', 'skipped_budget')),
+        fallback INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE INDEX ai_ledger_day ON ai_ledger(day);
+      CREATE TABLE ai_queue (
+        id INTEGER PRIMARY KEY,
+        kind TEXT NOT NULL CHECK (kind IN ('region', 'item', 'job')),
+        target TEXT NOT NULL,
+        payload TEXT,
+        status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'done', 'failed')),
+        attempts INTEGER NOT NULL DEFAULT 0,
+        next_at TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        UNIQUE (kind, target)
+      );
+      CREATE INDEX ai_queue_status ON ai_queue(status, next_at);
+      CREATE TABLE story_lines (
+        id INTEGER PRIMARY KEY,
+        adventurer_id INTEGER NOT NULL REFERENCES adventurers(id),
+        ts TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('player', 'dm', 'npc', 'roll', 'system')),
+        speaker TEXT,
+        text TEXT NOT NULL,
+        place_id TEXT
+      );
+      CREATE INDEX story_lines_adv ON story_lines(adventurer_id, id);
+      CREATE TABLE npcs (
+        id INTEGER PRIMARY KEY,
+        -- The settlement an NPC belongs to. Nullable on purpose: NPCs away from
+        -- any settlement (travellers, patrols) can exist later, placed by x, y.
+        place_id TEXT REFERENCES places(id),
+        slot INTEGER NOT NULL,
+        role TEXT NOT NULL CHECK (role IN ('smith', 'healer', 'shopkeeper', 'board_keeper', 'innkeeper', 'local', 'guard')),
+        name TEXT NOT NULL,
+        named_by TEXT NOT NULL CHECK (named_by IN ('template', 'dm')),
+        traits TEXT NOT NULL DEFAULT '{}',
+        x INTEGER NOT NULL,
+        y INTEGER NOT NULL,
+        alive INTEGER NOT NULL DEFAULT 1,
+        died_at TEXT,
+        killed_by INTEGER,
+        replaced_by INTEGER,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX npcs_place ON npcs(place_id);
+      CREATE TABLE npc_relations (
+        npc_id INTEGER NOT NULL REFERENCES npcs(id),
+        adventurer_id INTEGER NOT NULL REFERENCES adventurers(id),
+        disposition INTEGER NOT NULL DEFAULT 0 CHECK (disposition BETWEEN -3 AND 3),
+        notes TEXT NOT NULL DEFAULT '[]',
+        last_met TEXT,
+        reward_at TEXT,
+        PRIMARY KEY (npc_id, adventurer_id)
+      );
+      CREATE TABLE wanted (
+        id INTEGER PRIMARY KEY,
+        adventurer_id INTEGER NOT NULL REFERENCES adventurers(id),
+        place_id TEXT NOT NULL REFERENCES places(id),
+        bounty INTEGER NOT NULL,
+        since TEXT NOT NULL,
+        clears_at TEXT NOT NULL,
+        cleared_at TEXT,
+        cleared_how TEXT
+      );
+      CREATE INDEX wanted_adv ON wanted(adventurer_id);
+      CREATE TABLE discounts (
+        adventurer_id INTEGER NOT NULL REFERENCES adventurers(id),
+        place_id TEXT NOT NULL REFERENCES places(id),
+        service TEXT NOT NULL CHECK (service IN ('shop', 'healer', 'forge')),
+        npc_id INTEGER NOT NULL REFERENCES npcs(id),
+        pct INTEGER NOT NULL,
+        expires_at TEXT NOT NULL,
+        PRIMARY KEY (adventurer_id, place_id, service)
+      );
+      CREATE TABLE region_lore (
+        rx INTEGER NOT NULL,
+        ry INTEGER NOT NULL,
+        history TEXT NOT NULL DEFAULT '[]',
+        status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'named')),
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (rx, ry)
+      );
+      CREATE TABLE leads (
+        id INTEGER PRIMARY KEY,
+        rx INTEGER NOT NULL,
+        ry INTEGER NOT NULL,
+        place_id TEXT NOT NULL REFERENCES places(id),
+        text TEXT NOT NULL,
+        source TEXT NOT NULL CHECK (source IN ('template', 'dm')),
+        created_at TEXT NOT NULL,
+        retired_at TEXT
+      );
+      CREATE INDEX leads_region ON leads(rx, ry);
+      CREATE TABLE leads_heard (
+        adventurer_id INTEGER NOT NULL REFERENCES adventurers(id),
+        lead_id INTEGER NOT NULL REFERENCES leads(id),
+        heard_at TEXT NOT NULL,
+        from_npc INTEGER,
+        PRIMARY KEY (adventurer_id, lead_id)
+      );
+      CREATE TABLE adventurer_visits (
+        adventurer_id INTEGER NOT NULL REFERENCES adventurers(id),
+        kind TEXT NOT NULL CHECK (kind IN ('place', 'region')),
+        target TEXT NOT NULL,
+        first_at TEXT NOT NULL,
+        last_at TEXT NOT NULL,
+        PRIMARY KEY (adventurer_id, kind, target)
+      );
+      CREATE TABLE job_text (
+        job_id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        text TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      ALTER TABLE items ADD COLUMN lore TEXT;
+    `,
+  },
 ];
 
 export function openDb(path: string): DatabaseSync {

@@ -63,6 +63,10 @@ const RAW: Record<string, M> = {
   hag: { name: 'Fen hag', band: 5, hp: 36, guard: 15, hit: 7, dice: [{ n: 2, d: 6 }], damage: 4, range: 8, speed: 6, tactic: 'ranged', fleeAt: 0.25, save: 6, xp: 140, gold: [15, 40], dropChance: 0.35, glyph: 'H' },
   bear: { name: 'Dire bear', band: 5, hp: 45, guard: 14, hit: 7, dice: [{ n: 2, d: 6 }], damage: 5, range: 1, speed: 7, tactic: 'flank', fleeAt: 0.2, save: 4, xp: 150, gold: [0, 10], dropChance: 0.15, glyph: 'B' },
   wyrm: { name: 'Fen wyrm', band: 5, hp: 150, guard: 17, hit: 9, dice: [{ n: 2, d: 10 }], damage: 5, range: 1, speed: 6, tactic: 'charge', fleeAt: 0, save: 6, attacks: 2, xp: 1000, gold: [150, 300], dropChance: 1, glyph: 'Y', boss: true },
+  // Band 0: settlement folk (phase 3). Never in encounter groups or bounties;
+  // they fight only when someone attacks them or a wanted adventurer comes back.
+  townsfolk: { name: 'Townsfolk', band: 0, hp: 8, guard: 10, hit: 2, dice: [{ n: 1, d: 4 }], damage: 0, range: 1, speed: 6, tactic: 'charge', fleeAt: 0.5, save: 1, xp: 5, gold: [1, 8], dropChance: 0.05, glyph: 'p' },
+  guard: { name: 'Town guard', band: 0, hp: 18, guard: 15, hit: 5, dice: [{ n: 1, d: 8 }], damage: 2, range: 1, speed: 6, tactic: 'flank', fleeAt: 0, save: 3, xp: 40, gold: [3, 12], dropChance: 0.2, glyph: 'U' },
 };
 
 export const MONSTERS: Record<string, MonsterDef> = {};
@@ -81,6 +85,17 @@ const GROUPS: Record<number, ReadonlyArray<readonly string[]>> = {
   4: [['ghast', 'ghast'], ['ghast', 'wight'], ['hound', 'hound'], ['hound', 'wight'], ['wight', 'wight', 'thug']],
   5: [['ogre'], ['ogre', 'hag'], ['bear', 'warg'], ['hag', 'hag'], ['bear']],
 };
+
+/** The stat block a settlement NPC fights with, by role. */
+export function npcTemplate(role: string): string {
+  return role === 'guard' ? 'guard' : 'townsfolk';
+}
+
+/** Settlement folk scale gently with the settlement's danger (guards get tougher further out). */
+export function npcHp(kind: string, danger: number): number {
+  const def = MONSTERS[kind];
+  return Math.max(1, Math.round(def.hp * (1 + 0.2 * Math.max(0, danger - 1))));
+}
 
 const BOSSES: Record<number, string> = { 1: 'warchief', 2: 'captain', 3: 'troll', 4: 'barrowking', 5: 'wyrm' };
 
