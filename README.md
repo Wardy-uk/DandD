@@ -2,7 +2,7 @@
 
 Quest is a small multiplayer fantasy game for Nick, family and friends: one shared world that is generated only as players walk towards its edge, an AI Dungeon Master for story scenes, and tactical fights decided by a pure rules engine. This is a fresh rewrite; v1 is kept at the git tag `v1-final`. The design and build plan are in [docs/quest-v2-spec.md](docs/quest-v2-spec.md).
 
-**Current state: phase 2 (fight and grow), built on branch `phase-2`.** Invite-only accounts and the NEURO admin API (phase 0); a shared, endlessly generated world with live presence and an inked Chart (phase 1); and now characters, fights on the tile map, monsters, loot, levels, death and graves, dungeon interiors, rest, settlements (shop, healer, forge and quest board), trading between players and crafting. No AI yet (phase 3): every name and line of colour comes from templates.
+**Current state: phase 2 (fight and grow), live on pi-apps since 6 Dec 2026.** Invite-only accounts and the NEURO admin API (phase 0); a shared, endlessly generated world with live presence and an inked Chart (phase 1); and now characters, fights on the tile map, monsters, loot, levels, death and graves, dungeon interiors, rest, settlements (shop, healer, forge and quest board), trading between players and crafting. No AI yet (phase 3): every name and line of colour comes from templates.
 
 ## Running it
 
