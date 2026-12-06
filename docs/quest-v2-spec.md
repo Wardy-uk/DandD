@@ -152,7 +152,10 @@ The AI proposes; the engine validates and applies. Anything the AI returns that 
   - Under allowance: full narration.
   - Over allowance for the day: shorter narration, templates for routine lines; arcs and ticks still run.
   - At the monthly ceiling: **play never stops**. Templates for everything, arcs and the world tick pause, and the admin shows "cap reached". Raising the cap resumes them.
-- What the money buys is **measured in phase 3** from the ledger and written into this doc. No guessed per-session cost here.
+- What the money buys, **measured on pi-apps 6 Dec 2026** (7 real calls in the phase 3 live check, prompt caching working: ~4,000 tokens read from cache per call):
+  - a typed message to the DM: ~1.3 US cents (two Sonnet calls when it asks for a check; ~0.6-0.7 cents a call)
+  - a first-arrival scene: ~1.25 cents (it writes the cache); a fight ending: ~0.3 cents; naming a region (Haiku): ~0.09 cents
+  - so £30/month ≈ 2,500-3,000 typed messages plus narration. A first measurement from one session: re-measure from the ledger after a week of real play.
 - **Tone:** fully adult (the system prompt sets it). Limit: Anthropic's usage policy. A refused generation falls back to a template line, never an error on screen.
 
 ### 6.6 As built (phase 3, on the `phase-3` branch, 6 Dec 2026)
@@ -163,7 +166,7 @@ The AI proposes; the engine validates and applies. Anything the AI returns that 
 - **NPCs** in every settlement (five key roles, locals, guards), made on first entry; attacking one is a normal map fight (townsfolk and guard stat blocks) and makes everyone in it wanted there (services refuse, guards engage on entry, a bounty); wanted clears after 7 days or by paying at another settlement's board; the dead stay dead and are remembered; key roles are replaced after 3 days. All lazy, from the injected clock.
 - **Region naming** is queued when an adventurer first enters a region or arrives at a place in it (not when its chunks are generated: most generated regions are never visited, and naming only what players see keeps the queue small). Template history and leads exist until the pass lands; invalid entries keep template names. AI names use `named_by = 'dm'`.
 - **Ledger and pacing** as in 6.5, in GBP with an admin-set dollar rate (0.79, an assumption until set). The daily allowance is computed from what was left at the start of the day, so spending during the day does not shrink today's own allowance. Settings (models, effort, cap, rate) live in the database and override the environment defaults.
-- **Models:** DM conversation and scenes on Sonnet 5.5, routine work on Haiku 5.5, both changeable from the admin API; server-side refusal fallback on Sonnet and Opus. What the money buys is still to be measured from the ledger once real play happens (not guessed here).
+- **Models:** DM conversation and scenes on Sonnet 5.5, routine work on Haiku 5.5, both changeable from the admin API; server-side refusal fallback on Sonnet and Opus. What the money buys: see 6.5 (measured 6 Dec 2026).
 - **Not built in phase 3 (by design or left for later):** arcs, the chronicle and the living world (phase 4); the DM does not write rare-item lore into the sheet view yet (it is stored in `items.lore`); NPC names show on the map when zoomed in or selected, not on hover.
 
 ## 7. Accounts
@@ -200,7 +203,7 @@ Each phase ends playable and deployed. Nick plays it before the next starts.
 | **0. Skeleton** (live on pi-apps 6 Dec 2026) | New repo layout, accounts and invites, admin API (players only), NEURO Quest page with the Players tab, deploy to pi-apps | Nick invites a test player from NEURO and they can log in |
 | **1. Walk the world** (live on pi-apps 6 Dec 2026) | Chunk generation with the connectivity proof, tile renderer (phone + desktop), movement, live presence, shared exploration, the Chart view, travel along known roads | Two players can walk away from the start in any direction, for as long as they like, see each other, and never get trapped |
 | **2. Fight and grow** (live on pi-apps 6 Dec 2026) | Character creation (six callings, stats, skills, death mode), the rules engine, fights on the map with monster tactics, loot, XP and levels, death and graves, dungeon interiors, rest, settlement shop, healer, forge and quest board, trading between players | A full fight on a phone and on a desktop; a normal death returns you at a price; a hardcore death leaves a grave |
-| **3. The DM** | Scenes at places, NPC conversation, region naming and leads, the ledger, budget pacing, AI spend tab in NEURO | Narrated play end to end; spend visible in NEURO; hitting a test cap degrades to templates without stopping play |
+| **3. The DM** (3a live on pi-apps 6 Dec 2026) | Scenes at places, NPC conversation, region naming and leads, the ledger, budget pacing, AI spend tab in NEURO | Narrated play end to end; spend visible in NEURO; hitting a test cap degrades to templates without stopping play |
 | **4. Arcs and a living world** | Chronicle memory, arcs, the nightly world tick with snapshots, news and "while you were away", World tab in NEURO | An arc started one evening carries on the next; another player's action shows up in your news; a tick can be rolled back |
 | **5. Polish** | Tile art, sound (optional), balance pass from real play | Nick's call |
 
