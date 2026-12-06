@@ -732,6 +732,8 @@ function perform(s: FightState, me: Combatant, action: Action, map: BattleMap, r
 
   switch (action.a) {
     case 'end':
+      // An unused action is said in the log, so a skipped turn is never silent.
+      if (!turn.acted) log(s, 'info', `${me.name} holds back and does nothing this turn.`);
       return ok;
     case 'move': {
       if (has(me, 'rooted') || turn.move <= 0) return { ok: false, error: 'no_movement_left' };

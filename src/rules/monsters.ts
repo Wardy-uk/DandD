@@ -79,8 +79,11 @@ export function bandFor(danger: number): number {
 
 /** Groups that turn up together, per band, for one adventurer. */
 const GROUPS: Record<number, ReadonlyArray<readonly string[]>> = {
-  1: [['rat', 'rat', 'rat'], ['goblin', 'goblin'], ['goblin', 'slinger'], ['wolf'], ['wolf', 'rat'], ['slinger', 'slinger']],
-  2: [['thug', 'thug'], ['thug', 'archer'], ['ghoul', 'ghoul'], ['ghoul', 'goblin', 'goblin'], ['archer', 'archer']],
+  // Hotfix 6 Dec 2026 (Nick: first monster "way OP"): goblin+goblin and wolf+rat
+  // won only 65-68% for the lighter callings at danger 1 even with perfect play,
+  // so they moved up to band 2. Measured with the balance sim, see balance.test.ts.
+  1: [['rat', 'rat', 'rat'], ['goblin', 'rat'], ['goblin', 'slinger'], ['wolf'], ['rat', 'rat'], ['slinger', 'slinger']],
+  2: [['goblin', 'goblin'], ['wolf', 'rat'], ['thug', 'thug'], ['thug', 'archer'], ['ghoul', 'ghoul'], ['ghoul', 'goblin', 'goblin'], ['archer', 'archer']],
   3: [['orc', 'orc'], ['orc', 'bowman'], ['warg', 'warg'], ['warg', 'orc'], ['bowman', 'bowman', 'goblin']],
   4: [['ghast', 'ghast'], ['ghast', 'wight'], ['hound', 'hound'], ['hound', 'wight'], ['wight', 'wight', 'thug']],
   5: [['ogre'], ['ogre', 'hag'], ['bear', 'warg'], ['hag', 'hag'], ['bear']],

@@ -7,6 +7,7 @@ import { BASES, PROPS } from '../../rules/items.ts';
 import { SKILLS, SKILL_NAMES, SKILL_USES, STATS, STAT_NAMES } from '../../rules/types.ts';
 import type { Item, Stat } from '../../rules/types.ts';
 import { fightView } from './overlays.ts';
+import { chebyshev } from '../../rules/battlemap.ts';
 import type { Adventurer, Sheet, WorldStore } from './store.ts';
 import { ROLE_NAMES, errorText } from './store.ts';
 import { BoardTab, ForgeTab, JobsList } from './town.tsx';
@@ -470,6 +471,10 @@ export function RestMini({ store }: { store: WorldStore }) {
 export function FightHud({ store, send, compact }: { store: WorldStore; send: Send; compact?: boolean }) {
   const view = fightView(store);
   const [fullLog, setFullLog] = useState(false);
+  // End turn with the action unused asks once more (6 Dec 2026: Nick lost a
+  // first fight by ending two turns without swinging). Keyed to the turn, so a
+  // new turn always starts unconfirmed.
+  const [confirmEnd, setConfirmEnd] = useState<string | null>(null);
   if (!view) return null;
   const { fight, meId, myTurn } = view;
   const me = fight.combatants.find((c) => c.id === meId);
@@ -480,6 +485,17 @@ export function FightHud({ store, send, compact }: { store: WorldStore; send: Se
     store.changed();
   };
   const acted = fight.turn?.acted ?? true;
+  const turnKey = `${fight.round}:${fight.turn?.id ?? ''}`;
+  // Every foe in reach gets its own button that attacks in one tap (6 Dec
+  // 2026: Nick pressed Attack, saw nothing happen because it only armed a
+  // "now tap a ringed foe" mode, and ended his turns). Tapping a ringed foe on
+  // the map still works too.
+  const reachable = view.targets.map((id) => fight.combatants.find((c) => c.id === id)).filter((c): c is NonNullable<typeof c> => !!c);
+  const attackOne = (t: (typeof reachable)[number]) => {
+    const far = !!(me && chebyshev(t.x, t.y, me.x, me.y) > 1);
+    const melee = store.sheet?.derived?.attack.cat === 'melee';
+    send({ t: 'fight', a: 'attack', target: t.id, ...(far && melee ? { thrown: true } : {}) });
+  };
   const abilities = store.sheet?.abilities ?? [];
   const items = (me?.char?.items ?? []).filter((i) => i.base === 'potion' || (BASES[i.base]?.kind === 'weapon' && i.slot === null));
   const order = fight.order.map((id) => fight.combatants.find((c) => c.id === id)).filter((c): c is NonNullable<typeof c> => !!c);
@@ -491,7 +507,7 @@ export function FightHud({ store, send, compact }: { store: WorldStore; send: Se
     : ui.mode === 'help' ? 'Tap a friend next to you.'
     : ui.mode === 'stabilise' ? 'Tap a downed friend next to you.'
     : ui.mode === 'item' ? 'Tap yourself or a friend next to you.'
-    : myTurn ? 'Tap a lit tile to move, a ringed foe to attack.' : '';
+    : myTurn ? (acted ? 'Action used. Move if you like, then End turn.' : 'Tap a lit tile to move, or attack.') : '';
   return (
     <div className={`fight-hud${compact ? ' is-compact' : ''}`}>
       <div className="turn-strip" aria-label="Turn order">
@@ -524,11 +540,19 @@ export function FightHud({ store, send, compact }: { store: WorldStore; send: Se
       </p>
       {myTurn ? (
         <>
-          {prompt ? <p className="small muted prompt">{prompt}</p> : null}
+          {prompt ? <p className={ui.mode === 'move' ? 'small muted prompt' : 'prompt prompt-armed'}>{prompt}</p> : null}
           <div className="action-bar">
-            <button type="button" className={`act${ui.mode === 'attack' ? ' is-on' : ''}`} disabled={acted || view.targets.length === 0} onClick={() => setUi(ui.mode === 'attack' ? { mode: 'move' } : { mode: 'attack' })}>
-              Attack
-            </button>
+            {reachable.length > 0 && !acted ? (
+              reachable.map((t) => (
+                <button key={t.id} type="button" className="act act-primary" onClick={() => attackOne(t)}>
+                  Attack {t.name}
+                </button>
+              ))
+            ) : (
+              <button type="button" className="act" disabled title={acted ? 'Action used this turn' : 'Nothing in reach: move closer first'}>
+                {acted ? 'Attack' : 'Attack (move closer)'}
+              </button>
+            )}
             {abilities.map((a) => (
               <button
                 key={a.id}
@@ -573,8 +597,19 @@ export function FightHud({ store, send, compact }: { store: WorldStore; send: Se
             <button type="button" className="act act-warn" disabled={acted} onClick={() => send({ t: 'fight', a: 'flee' })}>
               Flee
             </button>
-            <button type="button" className="act act-end" onClick={() => send({ t: 'fight', a: 'end' })}>
-              End turn
+            <button
+              type="button"
+              className={`act act-end${!acted && confirmEnd === turnKey ? ' act-warn' : ''}`}
+              onClick={() => {
+                if (!acted && confirmEnd !== turnKey) {
+                  setConfirmEnd(turnKey);
+                  return;
+                }
+                setConfirmEnd(null);
+                send({ t: 'fight', a: 'end' });
+              }}
+            >
+              {!acted && confirmEnd === turnKey ? 'Skip your action? Tap again' : 'End turn'}
             </button>
           </div>
         </>

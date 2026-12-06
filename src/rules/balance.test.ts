@@ -15,7 +15,12 @@ test(`balance: ${FIGHTS} seeded solo fights per calling at level 1, band 1 and b
     const band1 = winRate(calling, 1, FIGHTS);
     const band2 = winRate(calling, 3, Math.ceil(FIGHTS / 2));
     rows.push(`${calling.padEnd(8)} band 1 (danger 1): ${(band1 * 100).toFixed(1)}%   band 2 (danger 3): ${(band2 * 100).toFixed(1)}%`);
-    assert.ok(band1 >= 0.55 && band1 <= 0.95, `${calling} wins ${(band1 * 100).toFixed(1)}% at danger 1; the sane band is 55 to 95`);
+    console.log(rows[rows.length - 1]);
+    // 6 Dec 2026: the floor was 55%, and Nick's first fight on a real Paladin felt
+    // "way OP". A first fight should be lost rarely: real players play worse than
+    // this scripted one. Measured after the band-1 groups were softened:
+    // warrior 97.5, see the [balance] rows for the rest.
+    assert.ok(band1 >= 0.85 && band1 <= 0.99, `${calling} wins ${(band1 * 100).toFixed(1)}% at danger 1; the sane band is 85 to 99`);
     assert.ok(band2 < band1, `${calling}: a higher danger band must be harder (${band2} vs ${band1})`);
   }
   console.log(`[balance]\n${rows.join('\n')}`);

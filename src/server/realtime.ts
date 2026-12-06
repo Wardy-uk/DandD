@@ -65,7 +65,11 @@ function refuse(socket: Duplex, status: number, text: string): void {
   socket.destroy();
 }
 
-export function attachRealtime(server: Server, ctx: Ctx, game: Game): { close(): void } {
+/**
+ * `build` names the client bundle the server is serving (from dist/client/index.html),
+ * sent in hello so a page left open across a deploy can say "reload".
+ */
+export function attachRealtime(server: Server, ctx: Ctx, game: Game, build = ''): { close(): void } {
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_MESSAGE_BYTES });
   const clients = new Set<Client>();
 
@@ -84,7 +88,7 @@ export function attachRealtime(server: Server, ctx: Ctx, game: Game): { close():
       const client: Client = { ws, playerId: session.player.id, token, advId: null, windowStart: 0, windowCount: 0, alive: true };
       clients.add(client);
       game.playerConnection(client.playerId, 1);
-      send(client, { t: 'hello', player: session.player });
+      send(client, { t: 'hello', player: session.player, build });
       ws.on('message', (data: RawData) => onMessage(client, data));
       // An oversized or malformed frame makes ws emit 'error' (then it closes the
       // socket with 1009 or 1002). Without a listener that error would crash the server.

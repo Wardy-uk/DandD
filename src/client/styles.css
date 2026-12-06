@@ -1060,6 +1060,12 @@ input[aria-invalid='true'] {
   margin-left: auto;
   border-color: var(--accent);
 }
+/* The obvious thing to do on your turn (hotfix 6 Dec 2026). */
+.act-primary {
+  color: var(--accent-ink);
+  background: var(--accent);
+  border-color: var(--accent);
+}
 .round-log {
   display: flex;
   flex-direction: column;
@@ -1469,4 +1475,23 @@ input[aria-invalid='true'] {
   .story-dm {
     font-size: 1rem;
   }
+/* Hotfix 6 Dec 2026: an armed target mode is impossible to miss, and a page
+   left open across a deploy says so. */
+.prompt-armed {
+  margin: 0.2rem 0;
+  padding: 0.45rem 0.7rem;
+  border-radius: 8px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+.update-banner {
+  display: flex;
+  gap: 0.75rem;
+  align-items: center;
+  justify-content: center;
+  padding: 0.4rem 1rem;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 600;
 }
