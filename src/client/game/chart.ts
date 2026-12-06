@@ -267,6 +267,14 @@ export function buildChart(store: WorldStore): ChartModel | null {
     people += `<g transform="translate(${g.x + 0.5} ${g.y + 0.5})"><path d="M0 -2.2V2.2M-1.4 -0.9H1.4" stroke="#3b2f22" stroke-width="0.7"/></g>`;
     people += `<text x="${g.x + 2.5}" y="${g.y + 2}" class="q-person">${esc(g.name)} (fell)</text>`;
   }
+  // Job targets: a dungeon to clear, a settlement to deliver to.
+  for (const t of store.sheet?.jobs ?? []) {
+    const tg = t.job.target;
+    const p = t.job.type === 'clear' ? [tg.dungeonX, tg.dungeonY] : t.job.type === 'delivery' ? [tg.destX, tg.destY] : null;
+    if (!p || p[0] === undefined || p[1] === undefined) continue;
+    people += `<g transform="translate(${p[0] + 0.5} ${p[1] - 2})"><circle r="2.2" fill="#e0a44a" stroke="#3b2f22" stroke-width="0.4"/><text y="1.2" text-anchor="middle" style="font: 800 3.2px Inter, sans-serif" fill="#3b2f22">!</text></g>`;
+    people += `<text x="${p[0] + 3}" y="${p[1] - 3}" class="q-person">${esc(t.job.title)}</text>`;
+  }
   for (const f of store.fights.values()) {
     if (f.plane !== 'world' || f.status !== 'active') continue;
     people += `<g transform="translate(${f.cx + 0.5} ${f.cy + 0.5})"><path d="M-2 -2L2 2M2 -2L-2 2" stroke="#8c2f1c" stroke-width="0.8"/></g>`;

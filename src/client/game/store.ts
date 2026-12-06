@@ -5,6 +5,7 @@ import { BASE, api } from '../api.ts';
 import type { BattleMap } from '../../rules/battlemap.ts';
 import type { FightState } from '../../rules/fight.ts';
 import type { Item } from '../../rules/types.ts';
+import type { TakenJob } from './town.tsx';
 import { CHUNK, T, chunkKey, chunkOf, localOf } from '../../world/tiles.ts';
 
 export interface ClientChunk {
@@ -154,6 +155,7 @@ export interface Sheet {
   settlement?: { id: string; name: string } | null;
   safePlace?: string | null;
   abilities?: Ability[];
+  jobs?: TakenJob[];
 }
 
 export interface TradeSide {

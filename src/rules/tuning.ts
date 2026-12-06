@@ -69,7 +69,15 @@ export const AUTO_STEP_MS = 700;
 export const LEFT_AFTER_MS = 30_000;
 /** Round log kept in the fight state. */
 export const LOG_KEEP = 80;
-/** Monster HP grows by this fraction for each danger point above the bottom of its band. */
+/**
+ * Monster HP grows by this fraction for each danger point above the bottom of its band.
+ * Measured by the balance simulation (balance.test.ts, 6 Dec 2026, 2,000 seeded
+ * solo level 1 fights per calling, monsters as in monsters.ts, starting gear
+ * as in talents.ts; the Warrior's starting buckler was dropped because it
+ * measured 94.5%), win rate at danger 1 / danger 3:
+ * Warrior 92.3 / 31.3, Ranger 90.8 / 37.2, Rogue 83.4 / 26.7,
+ * Mystic 82.8 / 19.3, Arcanist 80.5 / 22.7, Paladin 82.3 / 18.6 per cent.
+ */
 export const MONSTER_HP_PER_DANGER = 0.12;
 
 // ---------------------------------------------------------------------------

@@ -1236,3 +1236,36 @@ input[aria-invalid='true'] {
 .restmini .restbar-track {
   margin-top: 0;
 }
+
+.job {
+  align-items: flex-start;
+}
+.job-type {
+  display: inline-block;
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  padding: 0 0.4rem;
+  border-radius: 4px;
+  background: #2a2f3a;
+  color: var(--muted);
+  vertical-align: 2px;
+}
+.job-clear {
+  background: #4a1f18;
+  color: #f0a090;
+}
+.job-delivery {
+  background: #1f2f4a;
+  color: #9fc3ff;
+}
+.job-gather {
+  background: #2a3a1f;
+  color: #b8e09a;
+}
+.mat-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+  margin: 0.4rem 0;
+}

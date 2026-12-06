@@ -70,8 +70,8 @@ export function drawOverlays(g: CanvasRenderingContext2D, store: WorldStore, ts:
   if (layer === 'under') {
     // Reachable tiles on my turn.
     if (view?.myTurn && store.fightUi.mode === 'move') {
-      g.fillStyle = 'rgba(224,164,74,0.22)';
-      g.strokeStyle = 'rgba(224,164,74,0.55)';
+      g.fillStyle = 'rgba(224,164,74,0.13)';
+      g.strokeStyle = 'rgba(224,164,74,0.38)';
       g.lineWidth = Math.max(1, dpr);
       for (const [x, y] of view.stops) {
         const [sx, sy] = at(x, y);
@@ -97,6 +97,7 @@ export function drawOverlays(g: CanvasRenderingContext2D, store: WorldStore, ts:
       g.setLineDash([]);
     }
     for (const gr of store.graves) if (gr.plane === plane) grave(g, ...at(gr.x, gr.y), ts, gr.name, dpr);
+    if (plane === 'world') for (const [x, y, label] of jobTargets(store)) jobMarker(g, ...at(x, y), ts, label, dpr);
     for (const p of store.piles) if (p.plane === plane) sack(g, ...at(p.x, p.y), ts, '#c9a25a');
     for (const it of store.ground) if (it.plane === plane) sack(g, ...at(it.x, it.y), ts * 0.75, '#9fb7c9');
     if (store.dungeon && plane === `d:${store.dungeon.placeId}`) {
@@ -146,6 +147,44 @@ export function drawOverlays(g: CanvasRenderingContext2D, store: WorldStore, ts:
       const [sx, sy] = at(turnC.x, turnC.y);
       ring(g, sx + ts / 2, sy + ts / 2, ts * 0.62, '#ffd27a', dpr);
     }
+  }
+}
+
+/** Where my active jobs point: a dungeon to clear, a settlement to deliver to. */
+export function jobTargets(store: WorldStore): Array<[number, number, string]> {
+  const out: Array<[number, number, string]> = [];
+  for (const t of store.sheet?.jobs ?? []) {
+    const tg = t.job.target;
+    if (t.job.type === 'clear' && tg.dungeonX !== undefined && tg.dungeonY !== undefined) out.push([tg.dungeonX, tg.dungeonY, t.job.title]);
+    if (t.job.type === 'delivery' && tg.destX !== undefined && tg.destY !== undefined) out.push([tg.destX, tg.destY, t.job.title]);
+  }
+  return out;
+}
+
+function jobMarker(g: CanvasRenderingContext2D, sx: number, sy: number, ts: number, label: string, dpr: number): void {
+  const x = sx + ts / 2;
+  const y = sy - ts * 0.6;
+  const r = Math.max(7 * dpr, ts * 0.32);
+  g.fillStyle = '#e0a44a';
+  g.strokeStyle = '#3a2405';
+  g.lineWidth = Math.max(2, dpr * 1.5);
+  g.beginPath();
+  g.arc(x, y, r, 0, Math.PI * 2);
+  g.fill();
+  g.stroke();
+  g.fillStyle = '#3a2405';
+  g.font = `800 ${Math.round(r * 1.4)}px Inter, system-ui, sans-serif`;
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  g.fillText('!', x, y + r * 0.05);
+  if (ts >= 18) {
+    g.font = `600 ${Math.round(11 * dpr)}px Inter, system-ui, sans-serif`;
+    g.textBaseline = 'bottom';
+    g.lineWidth = 3 * dpr;
+    g.strokeStyle = 'rgba(17,19,24,0.9)';
+    g.strokeText(label, x, y - r - 2);
+    g.fillStyle = '#ffd27a';
+    g.fillText(label, x, y - r - 2);
   }
 }
 

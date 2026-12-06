@@ -9,6 +9,9 @@ import type { Item, Stat } from '../../rules/types.ts';
 import { fightView } from './overlays.ts';
 import type { Adventurer, Sheet, WorldStore } from './store.ts';
 import { errorText } from './store.ts';
+import { BoardTab, ForgeTab, JobsList } from './town.tsx';
+import { isMaterial, salvageYield } from '../../rules/crafting.ts';
+import { isQuestItem } from '../../rules/items.ts';
 
 type Send = (msg: Record<string, unknown>) => void;
 
@@ -336,6 +339,8 @@ export function SheetView({ store, send, onClose }: { store: WorldStore; send: S
           </li>
         ))}
       </ul>
+      <h3>Jobs</h3>
+      <JobsList jobs={sheet.jobs ?? []} />
       <h3>Equipped</h3>
       {equipped.length === 0 ? <p className="small muted">Nothing equipped.</p> : null}
       <ul className="list">
@@ -360,22 +365,32 @@ export function SheetView({ store, send, onClose }: { store: WorldStore; send: S
           return (
             <li key={i.id}>
               <span className="list-main">
-                <span className={`list-title ${RARITY_CLASS[i.rarity]}`}>{i.name}</span>
-                <span className="small muted">{itemLine(i)}</span>
+                <span className={`list-title ${RARITY_CLASS[i.rarity]}`}>
+                  {i.name}
+                  {isMaterial(i.base) ? ` x${i.qty ?? 1}` : ''}
+                </span>
+                <span className="small muted">{isQuestItem(i.base) ? 'For a job: it stays with you' : isMaterial(i.base) ? 'Crafting material' : itemLine(i)}</span>
               </span>
               <span className="row-actions">
+                {salvageYield(i) ? (
+                  <button type="button" className="button button-quiet" disabled={inFight} onClick={() => void post('salvage', { item: i.id })}>
+                    Salvage
+                  </button>
+                ) : null}
                 {kind === 'potion' ? (
                   <button type="button" className="button button-quiet" disabled={inFight} onClick={() => void post('drink', { item: i.id })}>
                     Drink
                   </button>
-                ) : kind && kind !== 'kit' ? (
+                ) : kind && kind !== 'kit' && kind !== 'material' && kind !== 'quest' ? (
                   <button type="button" className="button button-quiet" disabled={inFight} onClick={() => void post('equip', { item: i.id })}>
                     Equip
                   </button>
                 ) : null}
-                <button type="button" className="button button-quiet" disabled={inFight} onClick={() => send({ t: 'drop', item: i.id })}>
-                  Drop
-                </button>
+                {isQuestItem(i.base) ? null : (
+                  <button type="button" className="button button-quiet" disabled={inFight} onClick={() => send({ t: 'drop', item: i.id })}>
+                    Drop
+                  </button>
+                )}
               </span>
             </li>
           );
@@ -622,7 +637,7 @@ interface ShopData {
 export function ShopView({ store, onClose }: { store: WorldStore; onClose: () => void }) {
   const sheet = store.sheet;
   const [shop, setShop] = useState<ShopData | null>(null);
-  const [tab, setTab] = useState<'buy' | 'sell' | 'healer' | 'courier'>('buy');
+  const [tab, setTab] = useState<'buy' | 'sell' | 'healer' | 'forge' | 'board' | 'courier'>('buy');
   const [error, setError] = useState<string | null>(null);
   const [recipients, setRecipients] = useState<Array<{ id: number; name: string; player: string }> | null>(null);
   const [to, setTo] = useState<number | null>(null);
@@ -672,9 +687,9 @@ export function ShopView({ store, onClose }: { store: WorldStore; onClose: () =>
       </div>
       <p className="small muted">You have {shop.gold} gold.</p>
       <div className="tabs" role="tablist">
-        {(['buy', 'sell', 'healer', 'courier'] as const).map((t) => (
+        {(['buy', 'sell', 'healer', 'forge', 'board', 'courier'] as const).map((t) => (
           <button key={t} type="button" role="tab" aria-selected={tab === t} className={tab === t ? 'is-on' : ''} onClick={() => setTab(t)}>
-            {t === 'buy' ? 'Buy' : t === 'sell' ? 'Sell' : t === 'healer' ? 'Healer' : 'Courier'}
+            {{ buy: 'Buy', sell: 'Sell', healer: 'Healer', forge: 'Forge', board: 'Quest board', courier: 'Courier' }[t]}
           </button>
         ))}
       </div>
@@ -727,6 +742,8 @@ export function ShopView({ store, onClose }: { store: WorldStore; onClose: () =>
           ))}
         </div>
       ) : null}
+      {tab === 'forge' && id ? <ForgeTab store={store} advId={id} /> : null}
+      {tab === 'board' && id ? <BoardTab store={store} advId={id} onChanged={() => void reload()} /> : null}
       {tab === 'courier' ? (
         <div className="courier">
           <p className="small muted">Send items or gold to anyone. It arrives when they next walk into a settlement. The courier takes a small fee.</p>

@@ -60,7 +60,7 @@ describe('talent tables', () => {
       const withIt = fingerprint(probe(t.calling, [t.id]));
       if (without === withIt) dead.push(t.id);
       assert.ok(t.effects.length > 0, t.id);
-      assert.ok(t.text.length > 5 && !t.text.includes('—'), t.id);
+      assert.ok(t.text.length > 5 && !t.text.includes('\u2014'), t.id);
     }
     assert.deepEqual(dead, [], `talents with no effect: ${dead.join(', ')}`);
   });

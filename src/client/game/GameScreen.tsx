@@ -343,7 +343,7 @@ function Actions({ store, me, send, onPanel }: { store: WorldStore; me: Adventur
         </button>
         {sheet?.settlement ? (
           <button type="button" className="button button-quiet" onClick={() => onPanel('shop')}>
-            Shop and healer
+            Town: shop, forge, quest board
           </button>
         ) : null}
         {!sheet?.rest ? (

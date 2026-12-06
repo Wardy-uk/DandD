@@ -36,7 +36,7 @@ describe('board generation', () => {
     const lonely = generateBoard({ ...INPUTS, dungeons: [], destinations: [] });
     assert.ok(lonely.every((j) => j.type === 'bounty' || j.type === 'gather'));
     assert.equal(dayOf(Date.UTC(2026, 11, 6, 23, 59)), dayOf(Date.UTC(2026, 11, 6, 0, 1)));
-    assert.ok(JOB_TEMPLATES.every((t) => !t.includes('—')));
+    assert.ok(JOB_TEMPLATES.every((t) => !t.includes('\u2014')));
   });
 });
 

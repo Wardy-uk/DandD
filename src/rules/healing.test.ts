@@ -121,7 +121,7 @@ describe('flavour', () => {
   test('one varied line per round; no em dashes and nothing empty', () => {
     for (const t of ALL_TEMPLATES) {
       assert.ok(t.length > 10);
-      assert.equal(t.includes('—'), false, t);
+      assert.equal(t.includes('\u2014'), false, t);
     }
     const rng = makeRng(2);
     const lines = new Set<string>();
