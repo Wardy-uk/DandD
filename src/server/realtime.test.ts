@@ -258,7 +258,8 @@ describe('admin world', () => {
       assert.ok(r.body.regions.some((g: any) => g.rx === 0 && g.ry === 0 && g.theme === 'meadow' && g.danger === 1));
       const names = r.body.adventurers.map((a: any) => a.name);
       assert.ok(names.includes('Ada') && names.includes('Kes'));
-      assert.deepEqual(Object.keys(r.body.adventurers[0]).sort(), ['id', 'lastSeenAt', 'name', 'online', 'player', 'x', 'y']);
+      // Phase 2 added level, calling, alive and death mode (and created, plane).
+      assert.deepEqual(Object.keys(r.body.adventurers[0]).sort(), ['alive', 'calling', 'created', 'deathMode', 'id', 'lastSeenAt', 'level', 'name', 'online', 'plane', 'player', 'x', 'y']);
     } finally {
       await admin.close();
     }

@@ -123,6 +123,113 @@ export const MIGRATIONS: Migration[] = [
       CREATE INDEX adventurer_trail_adv ON adventurer_trail(adventurer_id, id);
     `,
   },
+  {
+    // Phase 2: characters, fights, loot, death, graves and dungeons. Every
+    // existing row is kept; existing adventurers have a name only, so they
+    // are marked as needing creation (created = 0) and get no invented stats.
+    version: 3,
+    sql: `
+      ALTER TABLE adventurers ADD COLUMN plane TEXT NOT NULL DEFAULT 'world';
+      ALTER TABLE adventurers ADD COLUMN created INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE adventurers ADD COLUMN calling TEXT;
+      ALTER TABLE adventurers ADD COLUMN stats TEXT;
+      ALTER TABLE adventurers ADD COLUMN skills TEXT;
+      ALTER TABLE adventurers ADD COLUMN talents TEXT;
+      ALTER TABLE adventurers ADD COLUMN level INTEGER;
+      ALTER TABLE adventurers ADD COLUMN xp INTEGER;
+      ALTER TABLE adventurers ADD COLUMN hp INTEGER;
+      ALTER TABLE adventurers ADD COLUMN scars TEXT;
+      ALTER TABLE adventurers ADD COLUMN death_mode TEXT CHECK (death_mode IN ('normal', 'hardcore'));
+      ALTER TABLE adventurers ADD COLUMN gold INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE adventurers ADD COLUMN gold_unbanked INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE adventurers ADD COLUMN pool INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE adventurers ADD COLUMN safe_place TEXT;
+      ALTER TABLE adventurers ADD COLUMN deeds TEXT NOT NULL DEFAULT '{}';
+      ALTER TABLE adventurers ADD COLUMN died_at TEXT;
+      ALTER TABLE places ADD COLUMN shrine INTEGER NOT NULL DEFAULT 0;
+      UPDATE places SET shrine = 1 WHERE kind = 'landmark' AND name LIKE '%Shrine';
+      CREATE TABLE items (
+        id INTEGER PRIMARY KEY,
+        base TEXT NOT NULL,
+        rarity TEXT NOT NULL CHECK (rarity IN ('common', 'uncommon', 'rare', 'legendary')),
+        props TEXT NOT NULL DEFAULT '[]',
+        name TEXT NOT NULL,
+        named_by TEXT NOT NULL CHECK (named_by IN ('base', 'template', 'dm')),
+        holder TEXT NOT NULL CHECK (holder IN ('adventurer', 'pile', 'grave', 'parcel', 'ground')),
+        holder_id INTEGER NOT NULL,
+        slot TEXT CHECK (slot IN ('weapon', 'shield', 'armour', 'trinket')),
+        banked INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX items_holder ON items(holder, holder_id);
+      CREATE TABLE piles (
+        id INTEGER PRIMARY KEY,
+        owner_id INTEGER NOT NULL REFERENCES adventurers(id),
+        plane TEXT NOT NULL,
+        x INTEGER NOT NULL,
+        y INTEGER NOT NULL,
+        gold INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        taken_at TEXT
+      );
+      CREATE TABLE graves (
+        id INTEGER PRIMARY KEY,
+        adventurer_id INTEGER NOT NULL REFERENCES adventurers(id),
+        plane TEXT NOT NULL,
+        x INTEGER NOT NULL,
+        y INTEGER NOT NULL,
+        name TEXT NOT NULL,
+        calling TEXT NOT NULL,
+        level INTEGER NOT NULL,
+        deeds TEXT NOT NULL,
+        killed_by TEXT,
+        gold INTEGER NOT NULL DEFAULT 0,
+        died_at TEXT NOT NULL
+      );
+      CREATE TABLE dungeons (
+        place_id TEXT PRIMARY KEY REFERENCES places(id),
+        size INTEGER NOT NULL,
+        danger INTEGER NOT NULL,
+        terrain BLOB NOT NULL,
+        feature BLOB NOT NULL,
+        height BLOB NOT NULL,
+        explored BLOB NOT NULL,
+        plan TEXT NOT NULL,
+        groups TEXT NOT NULL,
+        chests TEXT NOT NULL,
+        generated_at TEXT NOT NULL
+      );
+      CREATE TABLE fights (
+        id INTEGER PRIMARY KEY,
+        plane TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('active', 'won', 'lost', 'escaped')),
+        state TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX fights_status ON fights(status);
+      CREATE TABLE parcels (
+        id INTEGER PRIMARY KEY,
+        from_id INTEGER NOT NULL REFERENCES adventurers(id),
+        to_id INTEGER NOT NULL REFERENCES adventurers(id),
+        gold INTEGER NOT NULL DEFAULT 0,
+        fee INTEGER NOT NULL,
+        created_at TEXT NOT NULL,
+        delivered_at TEXT,
+        returned_at TEXT
+      );
+      CREATE INDEX parcels_to ON parcels(to_id);
+      CREATE INDEX parcels_from ON parcels(from_id);
+      CREATE TABLE ground (
+        item_id INTEGER PRIMARY KEY REFERENCES items(id),
+        plane TEXT NOT NULL,
+        x INTEGER NOT NULL,
+        y INTEGER NOT NULL,
+        dropped_by INTEGER REFERENCES adventurers(id),
+        dropped_at TEXT NOT NULL
+      );
+    `,
+  },
 ];
 
 export function openDb(path: string): DatabaseSync {

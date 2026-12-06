@@ -1,10 +1,39 @@
 // The live world: lazy chunk generation, adventurers, server-authoritative
-// movement and shared exploration. Pure world rules live in src/world; this
-// module adds the database and the clock.
+// movement and shared exploration (phase 1), plus characters, encounters,
+// rest, dungeons, loot, death and graves (phase 2). Pure rules live in
+// src/rules and src/world; this module adds the database and the clock.
+// Fights themselves are run by FightManager (fights.ts).
 import { randomInt } from 'node:crypto';
+import type { BattleMap } from '../rules/battlemap.ts';
+import { lineOfSight } from '../rules/battlemap.ts';
+import { applyLevelChoice, derive, effectiveStats, layPoolMax, levelForXp, maxHp, pendingLevel, grantsStatPoint, startingGear, trainedSkills } from '../rules/character.ts';
+import type { CreationInput } from '../rules/character.ts';
+import { makeRng, pick } from '../rules/dice.ts';
+import type { Rng } from '../rules/dice.ts';
+import { encounterChance, restInterruption } from '../rules/encounters.ts';
+import { canRestMode, healedSoFar, potionHeal, restCheck, restPlan } from '../rules/healing.ts';
+import type { RestMode, RestPlan } from '../rules/healing.ts';
+import { BASES, SHOP_STOCK, commonItem, itemValue, lootItem, makeItem, rollRarity, slotFor } from '../rules/items.ts';
+import { ABILITIES, CALLING_DEFS, TALENTS, talentChoices } from '../rules/talents.ts';
+import {
+  DISCOVERY_XP,
+  DISCOVERY_XP_PER_DANGER,
+  DUNGEON_DANGER_BONUS,
+  GROUP_SIGHT,
+  HEALER_HEAL_PRICE,
+  LORE_DISCOVERY_MULT,
+  PERSUADE_DISCOUNT,
+  SCAR_REMOVAL_PRICE,
+  SELL_FRACTION,
+  SHRINE_RANGE,
+  START_GOLD,
+  XP_FOR_LEVEL,
+} from '../rules/tuning.ts';
+import { STATS } from '../rules/types.ts';
+import type { Character, DeathMode, Item, Stat } from '../rules/types.ts';
 import { ChunkProofError, generateChunk } from '../world/generate.ts';
 import { findPath } from '../world/pathfind.ts';
-import { regionPlan } from '../world/regions.ts';
+import { SETTLEMENT_RADIUS, regionDanger, regionPlan } from '../world/regions.ts';
 import {
   BITMASK_BYTES,
   CHUNK,
@@ -16,11 +45,17 @@ import {
   isWalkable,
   localOf,
   regionOfChunk,
+  regionOfTile,
   setBit,
   tileKey,
 } from '../world/tiles.ts';
+import { CHAR_COLUMNS, NO_DEEDS, bankAll, characterFromRow, deathModeOf, deleteItem, insertItem, loadItems, moveItems, parseDeeds, setSlot } from './characters.ts';
+import type { CharRow, Deeds } from './characters.ts';
 import { tx } from './db.ts';
 import type { Ctx } from './db.ts';
+import { Dungeons, PLACE_ID_RE, dungeonPlane, placeOfPlane } from './dungeons.ts';
+import { FightManager } from './fights.ts';
+import { TradeManager } from './trades.ts';
 
 export const MAX_ADVENTURERS = 3;
 /** Walking pace and "Travel to" pace, in tiles per second. */
@@ -28,6 +63,7 @@ export const WALK_SPEED = 4;
 export const TRAVEL_SPEED = 16;
 /** A trail point is kept every this many tiles (Chebyshev) and at every stop. */
 export const TRAIL_SPACING = 6;
+export const WORLD = 'world';
 const MAX_STEPS_PER_TICK = 40;
 const COORD_LIMIT = 2 ** 23;
 
@@ -38,9 +74,18 @@ export interface PublicAdventurer {
   player: string;
   x: number;
   y: number;
+  plane: string;
   online: boolean;
   moving: boolean;
   lastSeenAt: string;
+  /** False until character creation is finished. */
+  created: boolean;
+  calling: string | null;
+  level: number | null;
+  hp: number | null;
+  maxHp: number | null;
+  fightId: number | null;
+  resting: boolean;
 }
 
 export interface PublicPlace {
@@ -50,6 +95,7 @@ export interface PublicPlace {
   x: number;
   y: number;
   start: boolean;
+  shrine: boolean;
   discoveredAt: string | null;
 }
 
@@ -60,13 +106,26 @@ export type GameEvent =
   | { to: 'player'; playerId: number; msg: ServerMsg }
   | { to: 'kick'; playerId: number };
 
-interface Adv {
+export interface RestState {
+  mode: RestMode;
+  passed: boolean;
+  check: { rolls: number[]; total: number; dc: number } | null;
+  startedAt: number;
+  startHp: number;
+  missing: number;
+  plan: RestPlan;
+  interruptAt: number | null;
+}
+
+/** @internal The in-memory adventurer. */
+export interface Adv {
   id: number;
   playerId: number;
   player: string;
   name: string;
   x: number;
   y: number;
+  plane: string;
   path: Array<[number, number]>;
   pathIndex: number;
   speed: number;
@@ -77,6 +136,19 @@ interface Adv {
   trailY: number;
   travelTo: string | null;
   moved: boolean;
+  char: Character | null;
+  deathMode: DeathMode | null;
+  xp: number;
+  hp: number | null;
+  gold: number;
+  goldUnbanked: number;
+  safePlace: string | null;
+  deeds: Deeds;
+  fightId: number | null;
+  rest: RestState | null;
+  encounterSteps: number;
+  /** The settlement the adventurer is standing in, so entering one can be told apart from staying. */
+  inTown: string | null;
 }
 
 interface ChunkState {
@@ -93,10 +165,39 @@ interface PlaceRow {
   x: number;
   y: number;
   is_start: number;
+  shrine: number;
   discovered_at: string | null;
 }
 
+export interface PublicGrave {
+  id: number;
+  adventurerId: number;
+  plane: string;
+  x: number;
+  y: number;
+  name: string;
+  calling: string;
+  level: number;
+  deeds: Deeds;
+  killedBy: string | null;
+  diedAt: string;
+  /** What is still on the body. */
+  items: number;
+  gold: number;
+}
+
+export interface PublicPile {
+  id: number;
+  ownerId: number;
+  plane: string;
+  x: number;
+  y: number;
+  gold: number;
+  items: number;
+}
+
 export type MoveResult = { ok: true; path: Array<[number, number]> } | { ok: false; error: string };
+export type Result<T = unknown> = ({ ok: true } & T) | { ok: false; error: string; message?: string; field?: string };
 
 const NAME_CHARS = /^[\p{L} '’-]+$/u;
 
@@ -117,10 +218,16 @@ function bytes(v: unknown): Uint8Array {
   return v instanceof Uint8Array ? new Uint8Array(v) : new Uint8Array(0);
 }
 
+const SHRINE_NAME = /Shrine$/;
+
 export class Game {
   ctx: Ctx;
   seed: number;
   worldCreatedAt: string;
+  rng: Rng;
+  dungeons: Dungeons;
+  fights: FightManager;
+  trades: TradeManager;
   private generated = new Set<string>();
   private chunks = new Map<string, ChunkState>();
   private advs = new Map<number, Adv>();
@@ -131,10 +238,15 @@ export class Game {
   private dirtySeen = new Set<string>();
   private trailQueue: Array<[number, number, number, string]> = [];
   private listeners = new Set<(e: GameEvent) => void>();
+  /** Live sockets per player, and when the last one closed. Everyone counts as just seen at boot. */
+  private playerSockets = new Map<number, { count: number; lostAt: number }>();
+  private bootAt: number;
 
-  constructor(ctx: Ctx, options: { seed?: number } = {}) {
+  constructor(ctx: Ctx, options: { seed?: number; rngSeed?: number } = {}) {
     this.ctx = ctx;
     const db = ctx.db;
+    this.bootAt = ctx.clock().getTime();
+    this.rng = makeRng(options.rngSeed ?? randomInt(1, 2 ** 31 - 1));
     let world = db.prepare('SELECT seed, created_at FROM world WHERE id = 1').get() as { seed: number; created_at: string } | undefined;
     if (!world) {
       const seed = options.seed ?? randomInt(1, 2 ** 31 - 1);
@@ -143,24 +255,50 @@ export class Game {
     }
     this.seed = Number(world.seed);
     this.worldCreatedAt = world.created_at;
+    this.dungeons = new Dungeons(ctx, this.seed);
     for (const r of db.prepare('SELECT cx, cy FROM chunks').all() as Array<{ cx: number; cy: number }>) {
       this.generated.add(chunkKey(r.cx, r.cy));
     }
-    for (const p of db.prepare('SELECT id, kind, name, x, y, is_start, discovered_at FROM places').all() as unknown as PlaceRow[]) {
+    for (const p of db.prepare('SELECT id, kind, name, x, y, is_start, shrine, discovered_at FROM places').all() as unknown as PlaceRow[]) {
       this.places.set(p.id, p);
       this.placeAt.set(tileKey(p.x, p.y), p.id);
     }
     const rows = db
       .prepare(
-        `SELECT a.id, a.player_id, a.name, a.x, a.y, a.last_seen_at, p.username
-         FROM adventurers a JOIN players p ON p.id = a.player_id WHERE p.removed_at IS NULL`,
+        `SELECT a.id, a.player_id, a.name, a.x, a.y, a.last_seen_at, p.username, ${CHAR_COLUMNS.split(', ').map((c) => `a.${c}`).join(', ')}
+         FROM adventurers a JOIN players p ON p.id = a.player_id WHERE p.removed_at IS NULL AND a.died_at IS NULL`,
       )
-      .all() as Array<{ id: number; player_id: number; name: string; x: number; y: number; last_seen_at: string; username: string }>;
-    for (const r of rows) this.advs.set(r.id, this.makeAdv(r.id, r.player_id, r.username, r.name, r.x, r.y, r.last_seen_at));
+      .all() as unknown as Array<CharRow & { id: number; player_id: number; name: string; x: number; y: number; last_seen_at: string; username: string }>;
+    for (const r of rows) {
+      const a = this.makeAdv(r.id, r.player_id, r.username, r.name, r.x, r.y, r.last_seen_at);
+      this.applyRow(a, r);
+      this.advs.set(r.id, a);
+    }
+    this.fights = new FightManager(this);
+    this.trades = new TradeManager(this);
+    this.fights.resume();
+    // Standing in a settlement at boot is not entering it.
+    for (const a of this.advs.values()) a.inTown = this.settlementAt(a)?.id ?? null;
   }
 
   private makeAdv(id: number, playerId: number, player: string, name: string, x: number, y: number, lastSeenAt: string): Adv {
-    return { id, playerId, player, name, x, y, path: [], pathIndex: 0, speed: WALK_SPEED, lastStepAt: 0, sockets: 0, lastSeenAt, trailX: x, trailY: y, travelTo: null, moved: false };
+    return {
+      id, playerId, player, name, x, y, plane: WORLD, path: [], pathIndex: 0, speed: WALK_SPEED, lastStepAt: 0, sockets: 0, lastSeenAt,
+      trailX: x, trailY: y, travelTo: null, moved: false,
+      char: null, deathMode: null, xp: 0, hp: null, gold: 0, goldUnbanked: 0, safePlace: null, deeds: { ...NO_DEEDS }, fightId: null, rest: null, encounterSteps: 0, inTown: null,
+    };
+  }
+
+  private applyRow(a: Adv, r: CharRow): void {
+    a.plane = r.plane || WORLD;
+    a.char = characterFromRow(r, r.created === 1 ? loadItems(this.ctx.db, 'adventurer', a.id) : []);
+    a.deathMode = deathModeOf(r);
+    a.xp = Number(r.xp ?? 0);
+    a.hp = r.hp === null ? null : Number(r.hp);
+    a.gold = Number(r.gold);
+    a.goldUnbanked = Number(r.gold_unbanked);
+    a.safePlace = r.safe_place;
+    a.deeds = parseDeeds(r.deeds);
   }
 
   onEvent(fn: (e: GameEvent) => void): () => void {
@@ -168,12 +306,17 @@ export class Game {
     return () => this.listeners.delete(fn);
   }
 
-  private emit(e: GameEvent): void {
+  /** @internal */
+  emit(e: GameEvent): void {
     for (const fn of this.listeners) fn(e);
   }
 
+  notice(playerId: number, text: string): void {
+    this.emit({ to: 'player', playerId, msg: { t: 'notice', text } });
+  }
+
   // -------------------------------------------------------------------------
-  // Chunks.
+  // Chunks and planes.
 
   isGenerated(cx: number, cy: number): boolean {
     return this.generated.has(chunkKey(cx, cy));
@@ -201,6 +344,20 @@ export class Game {
     const c = this.chunk(chunkOf(x), chunkOf(y));
     return c ? c.terrain[localOf(y) * CHUNK + localOf(x)] : T.VOID;
   };
+
+  heightAt = (x: number, y: number): number => {
+    const c = this.chunk(chunkOf(x), chunkOf(y));
+    return c ? c.height[localOf(y) * CHUNK + localOf(x)] : 4;
+  };
+
+  /** The tiles of a plane (overworld or a dungeon) as a battle map. */
+  mapOn(plane: string): BattleMap {
+    const placeId = placeOfPlane(plane);
+    if (placeId === null) return { terrainAt: this.terrainAt, heightAt: this.heightAt };
+    const d = this.dungeons.get(placeId);
+    if (!d) return { terrainAt: () => T.VOID, heightAt: () => 4 };
+    return this.dungeons.map(d);
+  }
 
   /** Generates one chunk if it does not exist yet. Only ever called for the ring around an adventurer. */
   private ensureChunk(cx: number, cy: number): void {
@@ -236,11 +393,12 @@ export class Game {
       rx, ry, plan.name, plan.theme, plan.danger, nowIso,
     );
     const ins = db.prepare(
-      "INSERT OR IGNORE INTO places (id, rx, ry, kind, name, named_by, x, y, is_start, created_at) VALUES (?, ?, ?, ?, ?, 'template', ?, ?, ?, ?)",
+      "INSERT OR IGNORE INTO places (id, rx, ry, kind, name, named_by, x, y, is_start, shrine, created_at) VALUES (?, ?, ?, ?, ?, 'template', ?, ?, ?, ?, ?)",
     );
     for (const p of plan.places) {
-      ins.run(p.id, rx, ry, p.kind, p.name, p.x, p.y, p.start ? 1 : 0, nowIso);
-      const row: PlaceRow = { id: p.id, kind: p.kind, name: p.name, x: p.x, y: p.y, is_start: p.start ? 1 : 0, discovered_at: null };
+      const shrine = p.kind === 'landmark' && SHRINE_NAME.test(p.name) ? 1 : 0;
+      ins.run(p.id, rx, ry, p.kind, p.name, p.x, p.y, p.start ? 1 : 0, shrine, nowIso);
+      const row: PlaceRow = { id: p.id, kind: p.kind, name: p.name, x: p.x, y: p.y, is_start: p.start ? 1 : 0, shrine, discovered_at: null };
       this.places.set(p.id, row);
       this.placeAt.set(tileKey(p.x, p.y), p.id);
     }
@@ -279,6 +437,15 @@ export class Game {
 
   /** Marks everything within VISION of the adventurer as explored (for the world) and seen (by it). */
   private reveal(a: Adv): void {
+    const placeId = placeOfPlane(a.plane);
+    if (placeId !== null) {
+      const d = this.dungeons.get(placeId);
+      if (!d) return;
+      for (const [cx, cy] of this.dungeons.reveal(d, a.x, a.y)) {
+        this.emit({ to: 'all', msg: { t: 'explored', plane: a.plane, cx, cy, bits: b64(this.dungeons.chunkMask(d, cx, cy)) } });
+      }
+      return;
+    }
     for (const [dx, dy] of VISION_OFFSETS) {
       const x = a.x + dx;
       const y = a.y + dy;
@@ -302,6 +469,15 @@ export class Game {
     p.discovered_at = this.ctx.clock().toISOString();
     this.ctx.db.prepare('UPDATE places SET discovered_at = ?, discovered_by = ? WHERE id = ? AND discovered_at IS NULL').run(p.discovered_at, a.id, p.id);
     this.emit({ to: 'all', msg: { t: 'place', place: this.publicPlace(p) } });
+    // First to find it: XP (created adventurers only).
+    if (a.char) {
+      const danger = regionDanger(regionOfTile(p.x), regionOfTile(p.y));
+      let xp = (DISCOVERY_XP[p.kind] ?? 0) + DISCOVERY_XP_PER_DANGER * danger;
+      if (trainedSkills(a.char).includes('lore')) xp = Math.round(xp * LORE_DISCOVERY_MULT);
+      a.deeds.discovered += 1;
+      this.notice(a.playerId, `First to find ${p.name}: +${xp} XP.`);
+      this.gainXp(a, xp);
+    }
   }
 
   isExplored(x: number, y: number): boolean {
@@ -320,6 +496,16 @@ export class Game {
   // -------------------------------------------------------------------------
   // Adventurers.
 
+  /** @internal */
+  adv(id: number): Adv | null {
+    return this.advs.get(id) ?? null;
+  }
+
+  /** @internal */
+  allAdvs(): Adv[] {
+    return [...this.advs.values()];
+  }
+
   private publicAdv(a: Adv): PublicAdventurer {
     return {
       id: a.id,
@@ -328,14 +514,27 @@ export class Game {
       player: a.player,
       x: a.x,
       y: a.y,
+      plane: a.plane,
       online: a.sockets > 0,
       moving: a.pathIndex < a.path.length,
       lastSeenAt: a.lastSeenAt,
+      created: a.char !== null,
+      calling: a.char?.calling ?? null,
+      level: a.char?.level ?? null,
+      hp: a.char ? a.hp : null,
+      maxHp: a.char ? maxHp(a.char) : null,
+      fightId: a.fightId,
+      resting: a.rest !== null,
     };
   }
 
+  /** @internal Tells everyone an adventurer changed (presence, HP, plane). */
+  announce(a: Adv): void {
+    this.emit({ to: 'all', msg: { t: 'adventurer', adventurer: this.publicAdv(a) } });
+  }
+
   private publicPlace(p: PlaceRow): PublicPlace {
-    return { id: p.id, kind: p.kind, name: p.name, x: p.x, y: p.y, start: p.is_start === 1, discoveredAt: p.discovered_at };
+    return { id: p.id, kind: p.kind, name: p.name, x: p.x, y: p.y, start: p.is_start === 1, shrine: p.shrine === 1, discoveredAt: p.discovered_at };
   }
 
   adventurer(id: number): PublicAdventurer | null {
@@ -351,6 +550,14 @@ export class Game {
     return this.adventurers().filter((a) => a.playerId === playerId);
   }
 
+  /** A player's fallen hardcore adventurers: readable as history, not playable. */
+  fallenOf(playerId: number): Array<{ id: number; name: string; calling: string | null; level: number | null; diedAt: string; graveId: number | null }> {
+    const rows = this.ctx.db
+      .prepare('SELECT a.id, a.name, a.calling, a.level, a.died_at, g.id AS grave_id FROM adventurers a LEFT JOIN graves g ON g.adventurer_id = a.id WHERE a.player_id = ? AND a.died_at IS NOT NULL ORDER BY a.died_at DESC')
+      .all(playerId) as Array<{ id: number; name: string; calling: string | null; level: number | null; died_at: string; grave_id: number | null }>;
+    return rows.map((r) => ({ id: r.id, name: r.name, calling: r.calling, level: r.level, diedAt: r.died_at, graveId: r.grave_id }));
+  }
+
   ownedBy(advId: number, playerId: number): boolean {
     return this.advs.get(advId)?.playerId === playerId;
   }
@@ -360,9 +567,15 @@ export class Game {
     return [0, 0];
   }
 
+  private startPlaceId(): string | null {
+    for (const p of this.places.values()) if (p.is_start === 1) return p.id;
+    return null;
+  }
+
   createAdventurer(playerId: number, username: string, name: string): { ok: true; adventurer: PublicAdventurer } | { ok: false; error: 'limit_reached' } {
     const db = this.ctx.db;
-    const count = (db.prepare('SELECT COUNT(*) AS n FROM adventurers WHERE player_id = ?').get(playerId) as { n: number }).n;
+    // Fallen (hardcore dead) adventurers stay as history but free their slot.
+    const count = (db.prepare('SELECT COUNT(*) AS n FROM adventurers WHERE player_id = ? AND died_at IS NULL').get(playerId) as { n: number }).n;
     if (Number(count) >= MAX_ADVENTURERS) return { ok: false, error: 'limit_reached' };
     this.ensureRing(0, 0);
     const [x, y] = this.startTile();
@@ -374,8 +587,119 @@ export class Game {
     this.reveal(a);
     this.trailQueue.push([a.id, x, y, nowIso]);
     this.flush();
-    this.emit({ to: 'all', msg: { t: 'adventurer', adventurer: this.publicAdv(a) } });
+    this.announce(a);
     return { ok: true, adventurer: this.publicAdv(a) };
+  }
+
+  /** Character creation on top of a name-only adventurer. Validated input only (see rules/character.ts). */
+  createCharacter(advId: number, input: CreationInput): Result {
+    const a = this.advs.get(advId);
+    if (!a) return { ok: false, error: 'unknown_adventurer' };
+    if (a.char) return { ok: false, error: 'already_created', message: 'This adventurer has already been created.' };
+    const nowIso = this.ctx.clock().toISOString();
+    tx(this.ctx.db, () => {
+      const items: Item[] = startingGear(input.calling).map((g) => insertItem(this.ctx.db, g, 'adventurer', a.id, g.slot, true, nowIso));
+      a.char = { calling: input.calling, stats: input.stats, scars: [], skills: input.skills, talents: [input.talent], level: 1, items, pool: 0 };
+      a.deathMode = input.deathMode;
+      a.xp = 0;
+      a.hp = maxHp(a.char);
+      a.gold = START_GOLD;
+      a.goldUnbanked = 0;
+      a.safePlace = a.safePlace ?? this.settlementAt(a)?.id ?? this.startPlaceId();
+      a.deeds = { ...NO_DEEDS };
+      this.ctx.db
+        .prepare("UPDATE adventurers SET created = 1, calling = ?, skills = ?, death_mode = ? WHERE id = ? AND created = 0")
+        .run(input.calling, JSON.stringify(input.skills), input.deathMode, a.id);
+      this.saveChar(a);
+    });
+    this.announce(a);
+    this.sendSheet(a);
+    return { ok: true };
+  }
+
+  /** @internal Writes the character's changing fields. */
+  saveChar(a: Adv): void {
+    if (!a.char) return;
+    this.ctx.db
+      .prepare('UPDATE adventurers SET stats = ?, talents = ?, level = ?, xp = ?, hp = ?, scars = ?, gold = ?, gold_unbanked = ?, pool = ?, safe_place = ?, deeds = ?, plane = ?, x = ?, y = ? WHERE id = ?')
+      .run(JSON.stringify(a.char.stats), JSON.stringify(a.char.talents), a.char.level, a.xp, a.hp, JSON.stringify(a.char.scars), a.gold, a.goldUnbanked, a.char.pool ?? 0, a.safePlace, JSON.stringify(a.deeds), a.plane, a.x, a.y, a.id);
+  }
+
+  /** @internal Adds XP; levels go up at once, the talent choice waits (never forced mid-fight). */
+  gainXp(a: Adv, n: number): void {
+    if (!a.char || n <= 0) return;
+    a.xp += n;
+    const level = levelForXp(a.xp);
+    if (level > a.char.level) {
+      const before = maxHp(a.char);
+      a.char.level = level;
+      a.hp = Math.max(1, (a.hp ?? before) + (maxHp(a.char) - before));
+      this.notice(a.playerId, `${a.name} is now level ${level}. A talent choice is waiting on the sheet.`);
+      this.announce(a);
+    }
+    this.saveChar(a);
+    this.sendSheet(a);
+  }
+
+  /** The full character sheet: for the owner only. */
+  sheet(advId: number): Record<string, unknown> | null {
+    const a = this.advs.get(advId);
+    if (!a) return null;
+    const now = this.ctx.clock().getTime();
+    const base = { id: a.id, name: a.name, created: a.char !== null, plane: a.plane, fightId: a.fightId };
+    if (!a.char) return base;
+    const d = derive(a.char);
+    const pending = pendingLevel(a.char);
+    const settlement = this.settlementAt(a);
+    return {
+      ...base,
+      calling: a.char.calling,
+      callingName: CALLING_DEFS[a.char.calling].name,
+      deathMode: a.deathMode,
+      level: a.char.level,
+      xp: a.xp,
+      xpForLevel: XP_FOR_LEVEL[a.char.level],
+      xpForNext: a.char.level < 10 ? XP_FOR_LEVEL[a.char.level + 1] : null,
+      hp: a.hp,
+      baseStats: a.char.stats,
+      scars: a.char.scars,
+      skillsChosen: a.char.skills,
+      talents: a.char.talents.map((id) => ({ id, name: TALENTS[id]?.name ?? id, text: TALENTS[id]?.text ?? '', level: TALENTS[id]?.level ?? null })),
+      derived: d,
+      items: a.char.items,
+      gold: a.gold,
+      goldUnbanked: a.goldUnbanked,
+      deeds: a.deeds,
+      pending:
+        pending === null
+          ? null
+          : {
+              level: pending,
+              stat: grantsStatPoint(pending),
+              choices: (talentChoices(a.char.calling, pending) ?? []).map((id) => ({ id, name: TALENTS[id].name, text: TALENTS[id].text })),
+            },
+      rest: a.rest
+        ? {
+            mode: a.rest.mode,
+            passed: a.rest.passed,
+            check: a.rest.check,
+            startedAt: new Date(a.rest.startedAt).toISOString(),
+            endsAt: new Date(a.rest.startedAt + a.rest.plan.ms).toISOString(),
+            ms: a.rest.plan.ms,
+            elapsed: now - a.rest.startedAt,
+            startHp: a.rest.startHp,
+            missing: a.rest.missing,
+          }
+        : null,
+      settlement: settlement ? { id: settlement.id, name: settlement.name } : null,
+      safePlace: a.safePlace ? (this.places.get(a.safePlace)?.name ?? null) : null,
+      abilities: d.abilities.map((ab) => ({ ...ab, target: ABILITIES[ab.id].target, range: ABILITIES[ab.id].range })),
+    };
+  }
+
+  /** @internal */
+  sendSheet(a: Adv): void {
+    this.emit({ to: 'player', playerId: a.playerId, msg: { t: 'sheet', sheet: this.sheet(a.id) } });
   }
 
   /** A socket started (+1) or stopped (-1) playing this adventurer. */
@@ -391,23 +715,44 @@ export class Game {
       this.flush();
     }
     if (a.sockets > 0 && !wasOnline) {
-      this.ensureRing(a.x, a.y);
+      if (a.plane === WORLD) this.ensureRing(a.x, a.y);
       this.reveal(a);
       this.flush();
     }
-    if (wasOnline !== a.sockets > 0) this.emit({ to: 'all', msg: { t: 'adventurer', adventurer: this.publicAdv(a) } });
+    if (wasOnline !== a.sockets > 0) this.announce(a);
   }
 
-  private stopAdv(a: Adv): void {
+  /** A player's connection opened (+1) or closed (-1). Used to tell who has left a fight. */
+  playerConnection(playerId: number, delta: 1 | -1): void {
+    const now = this.ctx.clock().getTime();
+    const s = this.playerSockets.get(playerId) ?? { count: 0, lostAt: now };
+    s.count = Math.max(0, s.count + delta);
+    if (s.count === 0) s.lostAt = now;
+    this.playerSockets.set(playerId, s);
+  }
+
+  /** "Left": no live connection for LEFT_AFTER_MS. Everyone gets that grace after a restart too. */
+  playerAbsent(playerId: number, leftAfterMs: number): boolean {
+    const now = this.ctx.clock().getTime();
+    const s = this.playerSockets.get(playerId);
+    if (s && s.count > 0) return false;
+    const lostAt = s ? s.lostAt : this.bootAt;
+    return now - lostAt >= leftAfterMs;
+  }
+
+  /** @internal Stops walking (and announces the stop). */
+  stopAdv(a: Adv): void {
     const wasMoving = a.pathIndex < a.path.length;
     a.path = [];
     a.pathIndex = 0;
     a.travelTo = null;
     if (wasMoving) {
-      this.trailQueue.push([a.id, a.x, a.y, this.ctx.clock().toISOString()]);
-      a.trailX = a.x;
-      a.trailY = a.y;
-      this.emit({ to: 'all', msg: { t: 'pos', id: a.id, x: a.x, y: a.y, moving: false, speed: a.speed } });
+      if (a.plane === WORLD) {
+        this.trailQueue.push([a.id, a.x, a.y, this.ctx.clock().toISOString()]);
+        a.trailX = a.x;
+        a.trailY = a.y;
+      }
+      this.emit({ to: 'all', msg: { t: 'pos', id: a.id, x: a.x, y: a.y, plane: a.plane, moving: false, speed: a.speed } });
     }
   }
 
@@ -427,17 +772,20 @@ export class Game {
     this.emit({ to: 'player', playerId: a.playerId, msg: { t: 'path', id: a.id, path, speed } });
   }
 
-  requestMove(advId: number, tx: number, ty: number): MoveResult {
+  requestMove(advId: number, tx_: number, ty: number): MoveResult {
     const a = this.advs.get(advId);
     if (!a) return { ok: false, error: 'unknown_adventurer' };
-    if (!Number.isInteger(tx) || !Number.isInteger(ty) || Math.abs(tx) > COORD_LIMIT || Math.abs(ty) > COORD_LIMIT) {
+    if (!Number.isInteger(tx_) || !Number.isInteger(ty) || Math.abs(tx_) > COORD_LIMIT || Math.abs(ty) > COORD_LIMIT) {
       return { ok: false, error: 'invalid_target' };
     }
-    const t = this.terrainAt(tx, ty);
+    if (a.fightId !== null) return { ok: false, error: 'in_fight' };
+    const terrainAt = this.mapOn(a.plane).terrainAt;
+    const t = terrainAt(tx_, ty);
     if (t === T.VOID) return { ok: false, error: 'not_generated' };
     if (!isWalkable(t)) return { ok: false, error: 'blocked' };
-    const path = findPath(this.terrainAt, a.x, a.y, tx, ty, { maxNodes: 40000 });
+    const path = findPath(terrainAt, a.x, a.y, tx_, ty, { maxNodes: 40000 });
     if (!path) return { ok: false, error: 'unreachable' };
+    this.endRest(a, 'You stop resting.');
     this.startPath(a, path, WALK_SPEED, null);
     return { ok: true, path };
   }
@@ -445,15 +793,18 @@ export class Game {
   requestTravel(advId: number, placeId: string): MoveResult {
     const a = this.advs.get(advId);
     if (!a) return { ok: false, error: 'unknown_adventurer' };
+    if (a.fightId !== null) return { ok: false, error: 'in_fight' };
+    if (a.plane !== WORLD) return { ok: false, error: 'in_dungeon' };
     const p = this.places.get(placeId);
     if (!p || p.discovered_at === null) return { ok: false, error: 'unknown_place' };
     const path = findPath(this.terrainAt, a.x, a.y, p.x, p.y, { maxNodes: 400000, greed: 2 });
     if (!path) return { ok: false, error: 'unreachable' };
+    this.endRest(a, 'You stop resting.');
     this.startPath(a, path, TRAVEL_SPEED, p.id);
     return { ok: true, path };
   }
 
-  /** Advances every moving adventurer by the steps its speed allows since its last step. */
+  /** Advances every moving adventurer, then rests and fights. */
   tick(): void {
     const now = this.ctx.clock().getTime();
     for (const a of this.advs.values()) {
@@ -465,10 +816,11 @@ export class Game {
         n = MAX_STEPS_PER_TICK;
         a.lastStepAt = now - stepMs * n;
       }
+      const terrainAt = this.mapOn(a.plane).terrainAt;
       let taken = 0;
       while (taken < n && a.pathIndex < a.path.length) {
         const [nx, ny] = a.path[a.pathIndex];
-        const legal = Math.max(Math.abs(nx - a.x), Math.abs(ny - a.y)) === 1 && isWalkable(this.terrainAt(nx, ny));
+        const legal = Math.max(Math.abs(nx - a.x), Math.abs(ny - a.y)) === 1 && isWalkable(terrainAt(nx, ny));
         if (!legal) {
           a.path = [];
           a.pathIndex = 0;
@@ -479,13 +831,14 @@ export class Game {
         a.x = nx;
         a.y = ny;
         taken++;
-        if (changedChunk) this.ensureRing(a.x, a.y);
+        if (changedChunk && a.plane === WORLD) this.ensureRing(a.x, a.y);
         this.reveal(a);
-        if (Math.max(Math.abs(a.x - a.trailX), Math.abs(a.y - a.trailY)) >= TRAIL_SPACING) {
+        if (a.plane === WORLD && Math.max(Math.abs(a.x - a.trailX), Math.abs(a.y - a.trailY)) >= TRAIL_SPACING) {
           this.trailQueue.push([a.id, a.x, a.y, new Date(now).toISOString()]);
           a.trailX = a.x;
           a.trailY = a.y;
         }
+        if (this.afterStep(a)) break;
       }
       a.lastStepAt += taken * stepMs;
       a.lastSeenAt = new Date(now).toISOString();
@@ -495,27 +848,654 @@ export class Game {
         a.path = [];
         a.pathIndex = 0;
         a.travelTo = null;
-        if (a.x !== a.trailX || a.y !== a.trailY) {
+        if (a.plane === WORLD && (a.x !== a.trailX || a.y !== a.trailY)) {
           this.trailQueue.push([a.id, a.x, a.y, new Date(now).toISOString()]);
           a.trailX = a.x;
           a.trailY = a.y;
         }
       }
-      this.emit({ to: 'all', msg: { t: 'pos', id: a.id, x: a.x, y: a.y, moving, speed: a.speed } });
+      this.emit({ to: 'all', msg: { t: 'pos', id: a.id, x: a.x, y: a.y, plane: a.plane, moving, speed: a.speed } });
     }
+    this.tickRests(now);
     this.flush();
+    this.fights.tick(now);
+    this.trades.tick();
   }
 
+  /**
+   * After each step: banking and shrines, dungeon groups noticing you, and
+   * the road's own encounters. Returns true when the walk was interrupted.
+   */
+  private afterStep(a: Adv): boolean {
+    if (!a.char || a.fightId !== null) return false;
+    const placeId = placeOfPlane(a.plane);
+    if (placeId !== null) {
+      const d = this.dungeons.get(placeId);
+      if (!d) return false;
+      const map = this.dungeons.map(d);
+      const now = this.ctx.clock().getTime();
+      for (const g of this.dungeons.liveGroups(d, now)) {
+        if (this.dungeons.engaged.has(`${placeId}:${g.id}`)) continue;
+        if (Math.max(Math.abs(g.x - a.x), Math.abs(g.y - a.y)) <= GROUP_SIGHT && lineOfSight(map, a.x, a.y, g.x, g.y)) {
+          return this.fights.startDungeonFight(a, d, g);
+        }
+      }
+      return false;
+    }
+    if (this.checkTown(a)) {
+      a.encounterSteps = 0;
+      return false;
+    }
+    this.visitShrines(a);
+    a.encounterSteps += 1;
+    const chance = encounterChance({
+      danger: regionDanger(regionOfTile(a.x), regionOfTile(a.y)),
+      terrain: this.terrainAt(a.x, a.y),
+      stepsSince: a.encounterSteps,
+      inSettlement: false,
+      survival: trainedSkills(a.char).includes('survival'),
+    });
+    if (chance > 0 && this.rng.next() < chance) return this.fights.startWildFight(a, { kind: 'wild' });
+    return false;
+  }
+
+  /** The settlement whose grounds the adventurer stands in (overworld only). */
+  settlementAt(a: { x: number; y: number; plane: string }): { id: string; name: string; x: number; y: number } | null {
+    if (a.plane !== WORLD) return null;
+    const plan = regionPlan(this.seed, regionOfTile(a.x), regionOfTile(a.y));
+    for (const p of plan.places) {
+      if (p.kind === 'settlement' && Math.hypot(p.x - a.x, p.y - a.y) <= SETTLEMENT_RADIUS) return { id: p.id, name: p.name, x: p.x, y: p.y };
+    }
+    return null;
+  }
+
+  /** Notices entering a settlement. Returns true while the adventurer is in one. */
+  private checkTown(a: Adv): boolean {
+    const town = this.settlementAt(a);
+    if (!town) {
+      a.inTown = null;
+      return false;
+    }
+    if (a.inTown !== town.id) {
+      a.inTown = town.id;
+      this.enterSettlement(a, town.id);
+    }
+    return true;
+  }
+
+  /**
+   * Entering any settlement banks everything carried, makes it the place you
+   * wake if you fall, and brings the courier's parcels.
+   */
+  private enterSettlement(a: Adv, placeId: string): void {
+    if (a.char) this.trades.deliver(a);
+    const unbanked = a.goldUnbanked > 0 || (a.char?.items.some((i) => !i.banked) ?? false);
+    if (a.safePlace === placeId && !unbanked) return;
+    a.safePlace = placeId;
+    if (unbanked && a.char) {
+      a.gold += a.goldUnbanked;
+      a.goldUnbanked = 0;
+      for (const i of a.char.items) i.banked = true;
+      bankAll(this.ctx.db, a.id);
+      this.notice(a.playerId, 'Safe in town: everything you carry is banked.');
+    }
+    this.saveChar(a);
+    this.sendSheet(a);
+  }
+
+  private visitShrines(a: Adv): void {
+    for (const p of this.places.values()) {
+      if (p.shrine !== 1 || a.safePlace === p.id) continue;
+      if (Math.max(Math.abs(p.x - a.x), Math.abs(p.y - a.y)) <= SHRINE_RANGE) {
+        a.safePlace = p.id;
+        this.notice(a.playerId, `You pray at ${p.name}. If you fall, you will wake here.`);
+        this.saveChar(a);
+      }
+    }
+  }
+
+  /** The tile a fallen adventurer wakes on: their last settlement or shrine, else the start. */
+  respawnTile(a: Adv): [number, number] {
+    const p = a.safePlace ? this.places.get(a.safePlace) : null;
+    return p ? [p.x, p.y] : this.startTile();
+  }
+
+  // -------------------------------------------------------------------------
+  // Rest.
+
+  startRest(advId: number, mode: RestMode): Result {
+    const a = this.advs.get(advId);
+    if (!a) return { ok: false, error: 'unknown_adventurer' };
+    if (!a.char || a.hp === null) return { ok: false, error: 'create_first' };
+    if (a.fightId !== null) return { ok: false, error: 'in_fight' };
+    if (a.rest) return { ok: false, error: 'already_resting' };
+    if (!canRestMode(a.char, mode)) return { ok: false, error: 'cannot_pray' };
+    const max = maxHp(a.char);
+    const poolFull = (a.char.pool ?? 0) === 0;
+    if (a.hp >= max && poolFull) return { ok: false, error: 'already_full' };
+    this.stopAdv(a);
+    const now = this.ctx.clock().getTime();
+    const check = mode === 'plain' ? null : restCheck(this.rng, a.char);
+    const missing = max - a.hp;
+    // A full rest refills a Paladin's pool even at full HP: give it a minimum length.
+    const plan = restPlan(Math.max(missing, poolFull ? 0 : 1), a.char, mode, check?.passed ?? false);
+    const danger = a.plane === WORLD ? regionDanger(regionOfTile(a.x), regionOfTile(a.y)) : (this.dungeons.get(placeOfPlane(a.plane) as string)?.danger ?? 1);
+    const off = restInterruption(this.rng, danger, plan.ms, this.settlementAt(a) !== null);
+    a.rest = { mode, passed: check?.passed ?? false, check, startedAt: now, startHp: a.hp, missing, plan, interruptAt: off === null ? null : now + off };
+    const how = mode === 'plain' ? 'You rest.' : `${mode === 'pray' ? 'You pray' : 'You meditate'}: ${check?.total} against ${check?.dc}, ${check?.passed ? `the rest goes ${plan.mult}x faster` : 'an ordinary rest'}.`;
+    this.notice(a.playerId, `${how} About ${Math.ceil(plan.ms / 1000)} seconds to full health.`);
+    this.announce(a);
+    this.sendSheet(a);
+    return { ok: true };
+  }
+
+  /** Stops a rest early, keeping what was healed. */
+  endRest(a: Adv, text?: string): void {
+    if (!a.rest) return;
+    const now = this.ctx.clock().getTime();
+    a.hp = a.rest.startHp + healedSoFar(a.rest.plan, a.rest.missing, now - a.rest.startedAt);
+    a.rest = null;
+    this.saveChar(a);
+    if (text) this.notice(a.playerId, `${text} ${a.hp} HP now.`);
+    this.announce(a);
+    this.sendSheet(a);
+  }
+
+  stopRest(advId: number): Result {
+    const a = this.advs.get(advId);
+    if (!a) return { ok: false, error: 'unknown_adventurer' };
+    if (!a.rest) return { ok: false, error: 'not_resting' };
+    this.endRest(a, 'You stop resting.');
+    return { ok: true };
+  }
+
+  private tickRests(now: number): void {
+    for (const a of this.advs.values()) {
+      const r = a.rest;
+      if (!r || !a.char) continue;
+      const elapsed = now - r.startedAt;
+      if (r.interruptAt !== null && now >= r.interruptAt) {
+        this.endRest(a, 'Something finds you while you rest.');
+        if (!this.fights.startWildFight(a, { kind: 'rest' })) this.notice(a.playerId, 'It moved on.');
+        continue;
+      }
+      const hp = r.startHp + healedSoFar(r.plan, r.missing, elapsed);
+      if (elapsed >= r.plan.ms) {
+        a.hp = maxHp(a.char);
+        a.char.pool = 0;
+        a.rest = null;
+        this.saveChar(a);
+        this.notice(a.playerId, `${a.name} is fully rested.`);
+        this.announce(a);
+        this.sendSheet(a);
+      } else if (hp !== a.hp) {
+        a.hp = hp;
+        this.saveChar(a);
+        this.announce(a);
+      }
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Character choices, gear, potions.
+
+  chooseLevel(advId: number, talent: unknown, stat: unknown): Result {
+    const a = this.advs.get(advId);
+    if (!a || !a.char) return { ok: false, error: 'create_first' };
+    if (a.fightId !== null) return { ok: false, error: 'in_fight', message: 'Finish the fight first.' };
+    const r = applyLevelChoice(a.char, talent, stat);
+    if (!r.ok) return r;
+    const before = maxHp(a.char);
+    a.char = r.character;
+    a.hp = Math.max(1, (a.hp ?? 0) + (maxHp(a.char) - before));
+    this.saveChar(a);
+    this.announce(a);
+    this.sendSheet(a);
+    return { ok: true };
+  }
+
+  equip(advId: number, itemId: unknown, equipIt: boolean): Result {
+    const a = this.advs.get(advId);
+    if (!a || !a.char) return { ok: false, error: 'create_first' };
+    if (a.fightId !== null) return { ok: false, error: 'in_fight', message: 'In a fight, swapping a weapon is an action from the fight bar.' };
+    if (typeof itemId !== 'number' || !Number.isInteger(itemId)) return { ok: false, error: 'invalid_item' };
+    const item = a.char.items.find((i) => i.id === itemId);
+    if (!item) return { ok: false, error: 'not_your_item' };
+    const slot = slotFor(item.base);
+    if (!slot) return { ok: false, error: 'not_equippable' };
+    const before = maxHp(a.char);
+    if (!equipIt) {
+      if (item.slot === null) return { ok: false, error: 'not_equipped' };
+      item.slot = null;
+      setSlot(this.ctx.db, item.id, null);
+    } else {
+      if (item.slot === slot) return { ok: false, error: 'already_equipped' };
+      const twoHanded = (b: string): boolean => {
+        const w = BASES[b];
+        return w.kind === 'weapon' && w.twoHanded;
+      };
+      for (const other of a.char.items) {
+        if (other.id === item.id || other.slot === null) continue;
+        const clash = other.slot === slot || (slot === 'shield' && other.slot === 'weapon' && twoHanded(other.base)) || (slot === 'weapon' && twoHanded(item.base) && other.slot === 'shield');
+        if (clash) {
+          other.slot = null;
+          setSlot(this.ctx.db, other.id, null);
+        }
+      }
+      item.slot = slot;
+      setSlot(this.ctx.db, item.id, slot);
+    }
+    // Losing a Hardy item can lower max HP: never above the new maximum.
+    const after = maxHp(a.char);
+    if (a.hp !== null && after < before) a.hp = Math.min(a.hp, after);
+    this.saveChar(a);
+    this.announce(a);
+    this.sendSheet(a);
+    return { ok: true };
+  }
+
+  /** A potion outside a fight: instant healing. */
+  drink(advId: number, itemId: unknown): Result<{ healed: number }> {
+    const a = this.advs.get(advId);
+    if (!a || !a.char || a.hp === null) return { ok: false, error: 'create_first' };
+    if (a.fightId !== null) return { ok: false, error: 'in_fight', message: 'In a fight, a potion is an action from the fight bar.' };
+    if (typeof itemId !== 'number' || !Number.isInteger(itemId)) return { ok: false, error: 'invalid_item' };
+    const item = a.char.items.find((i) => i.id === itemId);
+    if (!item) return { ok: false, error: 'not_your_item' };
+    if (item.base !== 'potion') return { ok: false, error: 'not_a_potion' };
+    const max = maxHp(a.char);
+    if (a.hp >= max) return { ok: false, error: 'already_full' };
+    this.endRest(a);
+    const r = potionHeal(this.rng, item.rarity);
+    const healed = Math.min(max - a.hp, r.total);
+    a.hp += healed;
+    a.char.items = a.char.items.filter((i) => i.id !== item.id);
+    deleteItem(this.ctx.db, item.id);
+    this.saveChar(a);
+    this.notice(a.playerId, `${item.name}: ${r.label} = ${r.total}, ${healed} HP back.`);
+    this.announce(a);
+    this.sendSheet(a);
+    return { ok: true, healed };
+  }
+
+  // -------------------------------------------------------------------------
+  // Settlements: shop and healer.
+
+  private townCheck(advId: number): { ok: true; a: Adv; char: Character; town: { id: string; name: string } } | { ok: false; error: string; message?: string } {
+    const a = this.advs.get(advId);
+    if (!a || !a.char) return { ok: false, error: 'create_first' };
+    if (a.fightId !== null) return { ok: false, error: 'in_fight' };
+    const town = this.settlementAt(a);
+    if (!town) return { ok: false, error: 'not_in_settlement', message: 'There is no shop or healer out here. Find a settlement.' };
+    return { ok: true, a, char: a.char, town };
+  }
+
+  private persuades(c: Character): boolean {
+    return trainedSkills(c).includes('persuade');
+  }
+
+  buyPrice(base: string, c: Character): number {
+    const p = BASES[base].price;
+    return Math.max(1, Math.round(p * (this.persuades(c) ? 1 - PERSUADE_DISCOUNT : 1)));
+  }
+
+  sellPrice(item: Item, c: Character): number {
+    return Math.max(1, Math.floor(itemValue(item) * SELL_FRACTION * (this.persuades(c) ? 1 + PERSUADE_DISCOUNT : 1)));
+  }
+
+  shop(advId: number): Result<{ shop: Record<string, unknown> }> {
+    const t = this.townCheck(advId);
+    if (!t.ok) return t;
+    return {
+      ok: true,
+      shop: {
+        settlement: t.town.name,
+        gold: t.a.gold + t.a.goldUnbanked,
+        stock: SHOP_STOCK.map((base) => ({ base, name: BASES[base].name, kind: BASES[base].kind, price: this.buyPrice(base, t.char) })),
+        sell: t.char.items.filter((i) => i.slot === null).map((i) => ({ id: i.id, name: i.name, rarity: i.rarity, price: this.sellPrice(i, t.char) })),
+        healer: { healPrice: HEALER_HEAL_PRICE, scarPrice: SCAR_REMOVAL_PRICE, scars: t.char.scars, hp: t.a.hp, maxHp: maxHp(t.char) },
+      },
+    };
+  }
+
+  private spend(a: Adv, n: number): boolean {
+    if (a.gold + a.goldUnbanked < n) return false;
+    const fromBank = Math.min(a.gold, n);
+    a.gold -= fromBank;
+    a.goldUnbanked -= n - fromBank;
+    return true;
+  }
+
+  buy(advId: number, base: unknown): Result {
+    const t = this.townCheck(advId);
+    if (!t.ok) return t;
+    if (typeof base !== 'string' || !SHOP_STOCK.includes(base)) return { ok: false, error: 'not_for_sale' };
+    const price = this.buyPrice(base, t.char);
+    if (!this.spend(t.a, price)) return { ok: false, error: 'not_enough_gold', message: `That costs ${price} gold.` };
+    tx(this.ctx.db, () => {
+      t.char.items.push(insertItem(this.ctx.db, base === 'potion' ? makeItem(this.rng, 'potion', 1, 'common') : commonItem(base), 'adventurer', t.a.id, null, true, this.ctx.clock().toISOString()));
+      this.saveChar(t.a);
+    });
+    this.sendSheet(t.a);
+    return { ok: true };
+  }
+
+  sell(advId: number, itemId: unknown): Result {
+    const t = this.townCheck(advId);
+    if (!t.ok) return t;
+    if (typeof itemId !== 'number' || !Number.isInteger(itemId)) return { ok: false, error: 'invalid_item' };
+    const item = t.char.items.find((i) => i.id === itemId);
+    if (!item) return { ok: false, error: 'not_your_item' };
+    if (item.slot !== null) return { ok: false, error: 'equipped', message: 'Take it off first.' };
+    const price = this.sellPrice(item, t.char);
+    tx(this.ctx.db, () => {
+      t.char.items = t.char.items.filter((i) => i.id !== item.id);
+      deleteItem(this.ctx.db, item.id);
+      t.a.gold += price;
+      this.saveChar(t.a);
+    });
+    this.sendSheet(t.a);
+    return { ok: true };
+  }
+
+  /** The healer: full HP (and a full Lay on Hands pool) at once, safely, for a small fee. */
+  heal(advId: number): Result {
+    const t = this.townCheck(advId);
+    if (!t.ok) return t;
+    const max = maxHp(t.char);
+    if ((t.a.hp ?? 0) >= max && (t.char.pool ?? 0) === 0) return { ok: false, error: 'already_full' };
+    if (!this.spend(t.a, HEALER_HEAL_PRICE)) return { ok: false, error: 'not_enough_gold', message: `The healer asks ${HEALER_HEAL_PRICE} gold.` };
+    this.endRest(t.a);
+    t.a.hp = max;
+    t.char.pool = 0;
+    this.saveChar(t.a);
+    this.announce(t.a);
+    this.sendSheet(t.a);
+    return { ok: true };
+  }
+
+  removeScar(advId: number, stat: unknown): Result {
+    const t = this.townCheck(advId);
+    if (!t.ok) return t;
+    if (typeof stat !== 'string' || !(STATS as readonly string[]).includes(stat)) return { ok: false, error: 'invalid_stat' };
+    const i = t.char.scars.indexOf(stat as Stat);
+    if (i < 0) return { ok: false, error: 'no_such_scar' };
+    if (!this.spend(t.a, SCAR_REMOVAL_PRICE)) return { ok: false, error: 'not_enough_gold', message: `Removing a scar costs ${SCAR_REMOVAL_PRICE} gold.` };
+    const before = maxHp(t.char);
+    t.char.scars.splice(i, 1);
+    t.a.hp = (t.a.hp ?? 0) + Math.max(0, maxHp(t.char) - before);
+    this.saveChar(t.a);
+    this.announce(t.a);
+    this.sendSheet(t.a);
+    return { ok: true };
+  }
+
+  // -------------------------------------------------------------------------
+  // Dungeons.
+
+  enterDungeon(advId: number): Result {
+    const a = this.advs.get(advId);
+    if (!a) return { ok: false, error: 'unknown_adventurer' };
+    if (!a.char) return { ok: false, error: 'create_first', message: 'Finish creating your adventurer first.' };
+    if (a.fightId !== null) return { ok: false, error: 'in_fight' };
+    if (a.plane !== WORLD) return { ok: false, error: 'in_dungeon' };
+    const place = [...this.places.values()].find((p) => p.kind === 'dungeon' && Math.max(Math.abs(p.x - a.x), Math.abs(p.y - a.y)) <= 1);
+    if (!place) return { ok: false, error: 'no_entrance', message: 'Stand at a dungeon entrance to go in.' };
+    if (!PLACE_ID_RE.test(place.id)) return { ok: false, error: 'no_entrance' };
+    const d = this.dungeons.ensure(place.id, regionDanger(regionOfTile(place.x), regionOfTile(place.y)) + DUNGEON_DANGER_BONUS);
+    if (!d) return { ok: false, error: 'dungeon_unavailable', message: 'The way in has collapsed. Try another day.' };
+    this.endRest(a);
+    this.stopAdv(a);
+    a.plane = dungeonPlane(place.id);
+    [a.x, a.y] = d.entry;
+    a.moved = true;
+    this.saveChar(a);
+    this.reveal(a);
+    this.dungeons.flush();
+    this.announce(a);
+    this.sendSheet(a);
+    return { ok: true };
+  }
+
+  leaveDungeon(advId: number): Result {
+    const a = this.advs.get(advId);
+    if (!a) return { ok: false, error: 'unknown_adventurer' };
+    const placeId = placeOfPlane(a.plane);
+    if (placeId === null) return { ok: false, error: 'not_in_dungeon' };
+    if (a.fightId !== null) return { ok: false, error: 'in_fight' };
+    const d = this.dungeons.get(placeId);
+    const place = this.places.get(placeId);
+    if (!d || !place) return { ok: false, error: 'not_in_dungeon' };
+    if (Math.max(Math.abs(d.exit[0] - a.x), Math.abs(d.exit[1] - a.y)) > 1) return { ok: false, error: 'not_at_exit', message: 'Walk back to the way out first.' };
+    this.endRest(a);
+    this.stopAdv(a);
+    this.leaveTo(a, WORLD, place.x, place.y);
+    return { ok: true };
+  }
+
+  /** @internal Moves an adventurer to another plane and tile. */
+  leaveTo(a: Adv, plane: string, x: number, y: number): void {
+    a.plane = plane;
+    a.x = x;
+    a.y = y;
+    a.trailX = x;
+    a.trailY = y;
+    a.moved = true;
+    if (plane === WORLD) this.ensureRing(x, y);
+    this.saveChar(a);
+    this.reveal(a);
+    if (a.char && a.fightId === null) this.checkTown(a);
+    this.flush();
+    this.announce(a);
+    this.sendSheet(a);
+  }
+
+  /** What a player may see of a dungeon one of their adventurers is in. */
+  dungeonPayload(placeId: string, playerId: number): Record<string, unknown> | null {
+    const inside = [...this.advs.values()].some((a) => a.playerId === playerId && a.plane === dungeonPlane(placeId));
+    if (!inside) return null;
+    const d = this.dungeons.get(placeId);
+    if (!d) return null;
+    const now = this.ctx.clock().getTime();
+    const chunks = [];
+    for (let cy = 0; cy < d.size / CHUNK; cy++) {
+      for (let cx = 0; cx < d.size / CHUNK; cx++) {
+        chunks.push({
+          cx,
+          cy,
+          terrain: b64(this.dungeons.slice(d, d.terrain, cx, cy)),
+          feature: b64(this.dungeons.slice(d, d.feature, cx, cy)),
+          height: b64(this.dungeons.slice(d, d.height, cx, cy)),
+          explored: b64(this.dungeons.chunkMask(d, cx, cy)),
+        });
+      }
+    }
+    const seen = (x: number, y: number): boolean => this.dungeons.isExplored(d, x, y);
+    return {
+      placeId,
+      name: this.places.get(placeId)?.name ?? null,
+      size: d.size,
+      danger: d.danger,
+      exit: d.exit,
+      chunks,
+      groups: this.dungeons.liveGroups(d, now).filter((g) => seen(g.x, g.y)).map((g) => ({ id: g.id, x: g.x, y: g.y, boss: g.boss, count: g.foes.length })),
+      chests: d.chests.filter((c) => seen(c.x, c.y)).map((c) => ({ id: c.id, x: c.x, y: c.y, boss: c.boss, opened: c.openedAt !== null })),
+    };
+  }
+
+  openChest(advId: number, chestId: unknown): Result {
+    const a = this.advs.get(advId);
+    if (!a || !a.char) return { ok: false, error: 'create_first' };
+    if (a.fightId !== null) return { ok: false, error: 'in_fight' };
+    const placeId = placeOfPlane(a.plane);
+    const d = placeId ? this.dungeons.get(placeId) : null;
+    if (!d) return { ok: false, error: 'not_in_dungeon' };
+    const chest = typeof chestId === 'string' ? d.chests.find((c) => c.id === chestId) : undefined;
+    if (!chest) return { ok: false, error: 'no_such_chest' };
+    if (Math.max(Math.abs(chest.x - a.x), Math.abs(chest.y - a.y)) > 1) return { ok: false, error: 'too_far' };
+    if (chest.openedAt !== null) return { ok: false, error: 'already_open' };
+    const nowIso = this.ctx.clock().toISOString();
+    chest.openedAt = nowIso;
+    chest.openedBy = a.id;
+    const gold = 5 * d.danger + Math.floor(this.rng.next() * 10 * d.danger);
+    const specs = [lootItem(this.rng, d.danger, chest.boss ? 'rare' : 'common')];
+    if (this.rng.next() < 0.5) specs.push(makeItem(this.rng, 'potion', d.danger, rollRarity(this.rng, d.danger)));
+    tx(this.ctx.db, () => {
+      for (const s of specs) (a.char as Character).items.push(insertItem(this.ctx.db, s, 'adventurer', a.id, null, false, nowIso));
+      a.goldUnbanked += gold;
+      this.dungeons.saveChests(d);
+      this.saveChar(a);
+    });
+    this.notice(a.playerId, `The chest holds ${gold} gold and ${specs.map((s) => s.name).join(', ')}.`);
+    this.emit({ to: 'all', msg: { t: 'dungeon', placeId: d.placeId } });
+    this.sendSheet(a);
+    return { ok: true };
+  }
+
+  // -------------------------------------------------------------------------
+  // Loot piles and graves.
+
+  piles(ownerPlayerId: number): PublicPile[] {
+    const rows = this.ctx.db
+      .prepare(
+        `SELECT p.id, p.owner_id, p.plane, p.x, p.y, p.gold, (SELECT COUNT(*) FROM items i WHERE i.holder = 'pile' AND i.holder_id = p.id) AS items
+         FROM piles p JOIN adventurers a ON a.id = p.owner_id WHERE p.taken_at IS NULL AND a.player_id = ?`,
+      )
+      .all(ownerPlayerId) as Array<{ id: number; owner_id: number; plane: string; x: number; y: number; gold: number; items: number }>;
+    return rows.map((r) => ({ id: r.id, ownerId: r.owner_id, plane: r.plane, x: r.x, y: r.y, gold: r.gold, items: Number(r.items) }));
+  }
+
+  graves(): PublicGrave[] {
+    const rows = this.ctx.db
+      .prepare(
+        `SELECT g.*, (SELECT COUNT(*) FROM items i WHERE i.holder = 'grave' AND i.holder_id = g.id) AS items FROM graves g ORDER BY g.id`,
+      )
+      .all() as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: Number(r.id),
+      adventurerId: Number(r.adventurer_id),
+      plane: String(r.plane),
+      x: Number(r.x),
+      y: Number(r.y),
+      name: String(r.name),
+      calling: String(r.calling),
+      level: Number(r.level),
+      deeds: parseDeeds(r.deeds as string),
+      killedBy: r.killed_by === null ? null : String(r.killed_by),
+      diedAt: String(r.died_at),
+      items: Number(r.items),
+      gold: Number(r.gold),
+    }));
+  }
+
+  /** Takes everything from your own pile (owner only) or from any grave (anyone), standing next to it. */
+  loot(advId: number, kind: unknown, id: unknown): Result<{ gold: number; items: string[] }> {
+    const a = this.advs.get(advId);
+    if (!a || !a.char) return { ok: false, error: 'create_first' };
+    if (a.fightId !== null) return { ok: false, error: 'in_fight' };
+    if ((kind !== 'pile' && kind !== 'grave') || typeof id !== 'number' || !Number.isInteger(id) || id <= 0) return { ok: false, error: 'invalid_loot' };
+    const db = this.ctx.db;
+    const row = (kind === 'pile'
+      ? db.prepare('SELECT id, owner_id, plane, x, y, gold, taken_at FROM piles WHERE id = ?').get(id)
+      : db.prepare('SELECT id, adventurer_id AS owner_id, plane, x, y, gold, NULL AS taken_at FROM graves WHERE id = ?').get(id)) as
+      | { id: number; owner_id: number; plane: string; x: number; y: number; gold: number; taken_at: string | null }
+      | undefined;
+    if (!row || row.taken_at !== null) return { ok: false, error: 'nothing_there' };
+    if (kind === 'pile' && row.owner_id !== a.id) return { ok: false, error: 'not_yours', message: 'Only the one who dropped it can pick it up.' };
+    if (row.plane !== a.plane || Math.max(Math.abs(row.x - a.x), Math.abs(row.y - a.y)) > 1) return { ok: false, error: 'too_far' };
+    const items = loadItems(db, kind, row.id);
+    if (items.length === 0 && row.gold === 0) return { ok: false, error: 'nothing_there' };
+    tx(db, () => {
+      moveItems(db, items.map((i) => i.id), 'adventurer', a.id, false);
+      for (const i of items) (a.char as Character).items.push({ ...i, slot: null, banked: false });
+      a.goldUnbanked += row.gold;
+      if (kind === 'pile') db.prepare('UPDATE piles SET taken_at = ?, gold = 0 WHERE id = ?').run(this.ctx.clock().toISOString(), row.id);
+      else db.prepare('UPDATE graves SET gold = 0 WHERE id = ?').run(row.id);
+      this.saveChar(a);
+    });
+    if (kind === 'pile') this.emit({ to: 'player', playerId: a.playerId, msg: { t: 'piles', piles: this.piles(a.playerId) } });
+    else this.emit({ to: 'all', msg: { t: 'graves', graves: this.graves() } });
+    this.sendSheet(a);
+    return { ok: true, gold: row.gold, items: items.map((i) => i.name) };
+  }
+
+  /**
+   * @internal A normal adventurer still down when a fight ends: wakes at
+   * their last settlement or shrine at half HP with one scar, and drops
+   * everything unbanked where they fell (only they can pick it up).
+   */
+  fallNormal(a: Adv, fellAt: { plane: string; x: number; y: number }): string {
+    const c = a.char as Character;
+    const db = this.ctx.db;
+    const st = effectiveStats(c);
+    const scarable = STATS.filter((s) => st[s] > 0);
+    const scar = scarable.length ? pick(this.rng, scarable) : null;
+    if (scar) c.scars.push(scar);
+    const unbanked = c.items.filter((i) => !i.banked);
+    let pileNote = '';
+    if (unbanked.length > 0 || a.goldUnbanked > 0) {
+      const nowIso = this.ctx.clock().toISOString();
+      const r = db.prepare('INSERT INTO piles (owner_id, plane, x, y, gold, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(a.id, fellAt.plane, fellAt.x, fellAt.y, a.goldUnbanked, nowIso);
+      moveItems(db, unbanked.map((i) => i.id), 'pile', Number(r.lastInsertRowid), false);
+      c.items = c.items.filter((i) => i.banked);
+      pileNote = ` Dropped where you fell: ${a.goldUnbanked} gold and ${unbanked.length} item${unbanked.length === 1 ? '' : 's'}.`;
+      a.goldUnbanked = 0;
+    }
+    a.hp = Math.max(1, Math.floor(maxHp(c) / 2));
+    a.rest = null;
+    a.encounterSteps = 0;
+    const [x, y] = this.respawnTile(a);
+    this.leaveTo(a, WORLD, x, y);
+    const where = a.safePlace ? (this.places.get(a.safePlace)?.name ?? 'the start') : 'the start';
+    const text = `${a.name} fell and woke at ${where} with ${a.hp} HP${scar ? ` and a scar (-1 ${scar[0].toUpperCase()}${scar.slice(1)})` : ''}.${pileNote}`;
+    this.emit({ to: 'player', playerId: a.playerId, msg: { t: 'piles', piles: this.piles(a.playerId) } });
+    this.notice(a.playerId, text);
+    return text;
+  }
+
+  /**
+   * @internal A hardcore adventurer still down when a fight ends is dead:
+   * a grave with their deeds appears where they fell, and all their gear
+   * and gold stay on the body for anyone to take.
+   */
+  fallHardcore(a: Adv, fellAt: { plane: string; x: number; y: number }, killedBy: string | null): string {
+    const c = a.char as Character;
+    const db = this.ctx.db;
+    const nowIso = this.ctx.clock().toISOString();
+    tx(db, () => {
+      const r = db
+        .prepare('INSERT INTO graves (adventurer_id, plane, x, y, name, calling, level, deeds, killed_by, gold, died_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(a.id, fellAt.plane, fellAt.x, fellAt.y, a.name, CALLING_DEFS[c.calling].name, c.level, JSON.stringify(a.deeds), killedBy, a.gold + a.goldUnbanked, nowIso);
+      moveItems(db, c.items.map((i) => i.id), 'grave', Number(r.lastInsertRowid), false);
+      a.gold = 0;
+      a.goldUnbanked = 0;
+      a.hp = 0;
+      c.items = [];
+      this.saveChar(a);
+      db.prepare('UPDATE adventurers SET died_at = ?, plane = ?, x = ?, y = ? WHERE id = ?').run(nowIso, fellAt.plane, fellAt.x, fellAt.y, a.id);
+    });
+    this.advs.delete(a.id);
+    this.emit({ to: 'all', msg: { t: 'gone', id: a.id } });
+    this.emit({ to: 'all', msg: { t: 'graves', graves: this.graves() } });
+    const text = `${a.name} is dead. ${killedBy ? `${killedBy} did it. ` : ''}A grave marks the spot.`;
+    this.notice(a.playerId, text);
+    return text;
+  }
+
+  // -------------------------------------------------------------------------
+  // Persistence.
+
   /** Writes positions, exploration and trails; tells clients what was explored. */
-  private flush(): void {
+  flush(): void {
     const db = this.ctx.db;
     const moved = [...this.advs.values()].filter((a) => a.moved);
+    this.dungeons.flush();
     if (moved.length === 0 && this.dirtyExplored.size === 0 && this.dirtySeen.size === 0 && this.trailQueue.length === 0) return;
     const explored = [...this.dirtyExplored];
     tx(db, () => {
-      const pos = db.prepare('UPDATE adventurers SET x = ?, y = ?, last_seen_at = ? WHERE id = ?');
+      const pos = db.prepare('UPDATE adventurers SET x = ?, y = ?, plane = ?, last_seen_at = ? WHERE id = ?');
       for (const a of moved) {
-        pos.run(a.x, a.y, a.lastSeenAt, a.id);
+        pos.run(a.x, a.y, a.plane, a.lastSeenAt, a.id);
         a.moved = false;
       }
       const ex = db.prepare('UPDATE chunks SET explored = ? WHERE cx = ? AND cy = ?');
@@ -578,11 +1558,37 @@ export class Game {
     return rows.map((r) => ({ rx: r.rx, ry: r.ry, name: r.name, theme: r.theme, danger: r.danger, namedBy: r.named_by }));
   }
 
+  /** Every adventurer, alive or fallen, for the admin. Unknown is null, never zero. */
+  adminAdventurers(): Array<Record<string, unknown>> {
+    const rows = this.ctx.db
+      .prepare('SELECT a.id, a.name, a.x, a.y, a.plane, a.last_seen_at, a.created, a.calling, a.level, a.death_mode, a.died_at, p.username FROM adventurers a JOIN players p ON p.id = a.player_id WHERE p.removed_at IS NULL ORDER BY a.id')
+      .all() as Array<{ id: number; name: string; x: number; y: number; plane: string; last_seen_at: string; created: number; calling: string | null; level: number | null; death_mode: string | null; died_at: string | null; username: string }>;
+    return rows.map((r) => {
+      const live = this.advs.get(r.id);
+      return {
+        id: r.id,
+        name: r.name,
+        player: r.username,
+        x: live?.x ?? r.x,
+        y: live?.y ?? r.y,
+        plane: live?.plane ?? r.plane,
+        online: live ? live.sockets > 0 : false,
+        lastSeenAt: live?.lastSeenAt ?? r.last_seen_at,
+        created: r.created === 1,
+        calling: r.calling,
+        level: r.created === 1 ? (live?.char?.level ?? r.level) : null,
+        alive: r.died_at === null,
+        deathMode: r.death_mode,
+      };
+    });
+  }
+
   /** A removed player's adventurers leave the world and their sockets are closed. */
   removePlayer(playerId: number): void {
     for (const a of [...this.advs.values()]) {
       if (a.playerId !== playerId) continue;
       this.stopAdv(a);
+      this.fights.removeHero(a);
       this.advs.delete(a.id);
       this.emit({ to: 'all', msg: { t: 'gone', id: a.id } });
     }
@@ -590,3 +1596,5 @@ export class Game {
     this.flush();
   }
 }
+
+export { layPoolMax };

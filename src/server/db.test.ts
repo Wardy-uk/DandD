@@ -42,11 +42,13 @@ test('a later migration runs on top; a failing one rolls back and leaves the ver
   try {
     const clock = pinnedClock();
     migrate(db, clock);
-    const extra = [...MIGRATIONS, { version: 2, sql: 'CREATE TABLE extra (id INTEGER PRIMARY KEY);' }];
-    assert.equal(migrate(db, clock, extra), 2);
-    const broken = [...extra, { version: 3, sql: 'CREATE TABLE ok3 (id INTEGER); THIS IS NOT SQL;' }];
+    // Relative to the newest real migration, so this keeps working as phases add more.
+    const top = MIGRATIONS[MIGRATIONS.length - 1].version;
+    const extra = [...MIGRATIONS, { version: top + 1, sql: 'CREATE TABLE extra (id INTEGER PRIMARY KEY);' }];
+    assert.equal(migrate(db, clock, extra), top + 1);
+    const broken = [...extra, { version: top + 2, sql: 'CREATE TABLE ok3 (id INTEGER); THIS IS NOT SQL;' }];
     assert.throws(() => migrate(db, clock, broken));
-    assert.equal(schemaVersion(db), 2);
+    assert.equal(schemaVersion(db), top + 1);
     assert.equal(db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'ok3'").get(), undefined);
   } finally {
     db.close();

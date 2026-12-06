@@ -133,5 +133,10 @@ export const PERSUADE_DISCOUNT = 0.1;
 export const START_GOLD = 15;
 export const POTION_PRICE = 20;
 export const KIT_PRICE = 15;
+/** The courier's fee: COURIER_FEE_RATE of the value sent (items' value plus gold), never less than COURIER_FEE_MIN. */
+export const COURIER_FEE_MIN = 2;
+export const COURIER_FEE_RATE = 0.05;
+/** Most items in one trade offer or one parcel. */
+export const TRADE_MAX_ITEMS = 20;
 /** A shrine counts as visited from this close (tiles). */
 export const SHRINE_RANGE = 2;

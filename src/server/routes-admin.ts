@@ -131,15 +131,7 @@ export function createAdminApp(ctx: Ctx, game?: Game): express.Express {
       ageDays: Math.floor((ctx.clock().getTime() - Date.parse(createdAt)) / 86_400_000),
       chunksGenerated: game.generatedChunks().length,
       regions: game.regions().map((r) => ({ rx: r.rx, ry: r.ry, name: r.name, theme: r.theme, danger: r.danger })),
-      adventurers: game.adventurers().map((a) => ({
-        id: a.id,
-        name: a.name,
-        player: a.player,
-        x: a.x,
-        y: a.y,
-        online: a.online,
-        lastSeenAt: a.lastSeenAt,
-      })),
+      adventurers: game.adminAdventurers(),
     });
   });
 

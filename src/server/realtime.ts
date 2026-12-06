@@ -14,6 +14,21 @@ const MAX_MESSAGE_BYTES = 4096;
 const MAX_MESSAGES_PER_SECOND = 20;
 const PING_MS = 30_000;
 
+/** Phase 2 message types and the only fields each may carry (besides t). */
+const SHAPES: Record<string, readonly string[]> = {
+  fight: ['a', 'x', 'y', 'target', 'thrown', 'ability', 'item'],
+  join: ['fight'],
+  rest: ['mode'],
+  stopRest: [],
+  enter: [],
+  leave: [],
+  loot: ['kind', 'id'],
+  chest: ['id'],
+  drop: ['item'],
+  pickup: ['item'],
+  trade: ['a', 'with', 'items', 'gold'],
+};
+
 interface Client {
   ws: WebSocket;
   playerId: number;
@@ -68,6 +83,7 @@ export function attachRealtime(server: Server, ctx: Ctx, game: Game): { close():
     wss.handleUpgrade(req, socket, head, (ws) => {
       const client: Client = { ws, playerId: session.player.id, token, advId: null, windowStart: 0, windowCount: 0, alive: true };
       clients.add(client);
+      game.playerConnection(client.playerId, 1);
       send(client, { t: 'hello', player: session.player });
       ws.on('message', (data: RawData) => onMessage(client, data));
       ws.on('pong', () => {
@@ -75,6 +91,7 @@ export function attachRealtime(server: Server, ctx: Ctx, game: Game): { close():
       });
       ws.on('close', () => {
         clients.delete(client);
+        game.playerConnection(client.playerId, -1);
         if (client.advId !== null) game.attach(client.advId, -1);
         client.advId = null;
       });
@@ -169,6 +186,60 @@ export function attachRealtime(server: Server, ctx: Ctx, game: Game): { close():
       case 'stop': {
         if (client.advId !== null) game.stop(client.advId);
         return;
+      }
+      default:
+        break;
+    }
+    // Phase 2 messages: each needs an adventurer being played, and only its own fields.
+    const shape = SHAPES[String(m.t)];
+    if (!shape) {
+      send(client, { t: 'error', error: 'unknown_message' });
+      return;
+    }
+    if (!Object.keys(m).every((k) => k === 't' || shape.includes(k))) {
+      send(client, { t: 'error', error: 'invalid_message', for: m.t });
+      return;
+    }
+    if (client.advId === null) {
+      send(client, { t: 'error', error: 'not_playing' });
+      return;
+    }
+    const id = client.advId;
+    const err = (e: string | null | undefined, extra: Record<string, unknown> = {}): void => {
+      if (e) send(client, { t: 'error', error: e, for: m.t, ...extra });
+      else send(client, { t: 'ok', for: m.t });
+    };
+    const res = (r: { ok: boolean; error?: string; message?: string }): void => (r.ok ? err(null) : err(r.error, r.message ? { message: r.message } : {}));
+    switch (m.t) {
+      case 'fight':
+        err(game.fights.action(id, m));
+        return;
+      case 'join':
+        err(game.fights.join(id, m.fight));
+        return;
+      case 'rest':
+        if (m.mode !== 'plain' && m.mode !== 'meditate' && m.mode !== 'pray') return err('invalid_mode');
+        return res(game.startRest(id, m.mode));
+      case 'stopRest':
+        return res(game.stopRest(id));
+      case 'enter':
+        return res(game.enterDungeon(id));
+      case 'leave':
+        return res(game.leaveDungeon(id));
+      case 'loot':
+        return res(game.loot(id, m.kind, m.id));
+      case 'chest':
+        return res(game.openChest(id, m.id));
+      case 'drop':
+        return res(game.trades.drop(id, m.item));
+      case 'pickup':
+        return res(game.trades.pickup(id, m.item));
+      case 'trade': {
+        if (m.a === 'open') return res(game.trades.open(id, m.with));
+        if (m.a === 'offer') return res(game.trades.offer(id, m.items, m.gold));
+        if (m.a === 'accept') return res(game.trades.accept(id));
+        if (m.a === 'cancel') return res(game.trades.cancelFor(id, 'Trade cancelled.'));
+        return err('invalid_message');
       }
       default:
         send(client, { t: 'error', error: 'unknown_message' });
