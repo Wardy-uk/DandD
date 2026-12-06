@@ -368,6 +368,7 @@ export class LifeSim {
   private lastSpawn = new Map<number, number>();
   /** Site guardians already put out today ("siteId:day"), and the ones killed. */
   guardiansOut = new Set<string>();
+  private guardianDay: number | null = null;
   rng: Rng;
 
   constructor(rng: Rng) {
@@ -378,6 +379,11 @@ export class LifeSim {
   tick(now: number, day: number, advs: readonly LifeAdv[], w: LifeWorld, src: SpawnSource, slipCheck: (advId: number, e: Entity, dc: number) => boolean): LifeEvent[] {
     const events: LifeEvent[] = [];
     const active = advs.filter((a) => a.active);
+    // A new day: yesterday's guardians are forgotten (the set stays small).
+    if (this.guardianDay !== day) {
+      this.guardianDay = day;
+      for (const k of [...this.guardiansOut]) if (!k.endsWith(`:${day}`)) this.guardiansOut.delete(k);
+    }
     // Despawn what nobody is near.
     for (const e of [...this.entities.values()]) {
       if (!advs.some((a) => chebyshev(a.x, a.y, e.x, e.y) <= ENTITY_DESPAWN)) {
