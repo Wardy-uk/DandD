@@ -7,7 +7,21 @@ import type { Theme } from './names.ts';
 import { fbm, hash4, perlin, rng } from './noise.ts';
 import { REGION_TILES, T, isWalkable, regionStart } from './tiles.ts';
 
-export type PlaceKind = 'settlement' | 'dungeon' | 'ruin' | 'landmark';
+export type MajorKind = 'settlement' | 'dungeon' | 'ruin' | 'landmark';
+/**
+ * Phase 3b: the smaller places ("sites"), 3 to 4 times as many as the major
+ * ones. A hamlet is a small settlement (a trader and a headman's notices);
+ * farmsteads, mills, camps, shrines and watchtowers have someone there; caves,
+ * wrecks, gallows and standing stones hold a find. See sites.ts.
+ */
+export type SiteKind = 'hamlet' | 'farmstead' | 'mill' | 'camp' | 'shrine' | 'watchtower' | 'cave' | 'wreck' | 'gallows' | 'stones';
+export const SITE_KINDS: readonly SiteKind[] = ['hamlet', 'farmstead', 'mill', 'camp', 'shrine', 'watchtower', 'cave', 'wreck', 'gallows', 'stones'];
+export type PlaceKind = MajorKind | SiteKind;
+export const PLACE_KINDS: readonly PlaceKind[] = ['settlement', 'dungeon', 'ruin', 'landmark', ...SITE_KINDS];
+
+export function isSiteKind(k: string): k is SiteKind {
+  return (SITE_KINDS as readonly string[]).includes(k);
+}
 
 export interface Building {
   x0: number;
@@ -156,12 +170,12 @@ export function baseTile(seed: number, x: number, y: number, out: Uint8Array | n
 }
 
 const scratch = new Uint8Array(2);
-function baseTerrain(seed: number, x: number, y: number): number {
+export function baseTerrain(seed: number, x: number, y: number): number {
   baseTile(seed, x, y, scratch);
   return scratch[0];
 }
 
-function landish(t: number): boolean {
+export function landish(t: number): boolean {
   return isWalkable(t) && t !== T.SHALLOWS && t !== T.MARSH;
 }
 

@@ -64,3 +64,42 @@ const NPC_LAST = [
 export function npcName(h: number): string {
   return `${pick(NPC_FIRST, h)} ${pick(NPC_LAST, Math.floor(h / 37))}`;
 }
+
+// Phase 3b: the smaller places (sites). Template names until the region naming pass.
+const HAMLET_B = ['cote', 'end', 'stead', 'wick', 'hithe', 'ley', 'thwaite', 'combe'];
+const SAINTS = ['Saint Agna', 'the Weeping Mother', 'Saint Corwen', 'the Drowned Saint', 'Saint Hild', 'the Hooded One', 'the Old Gods', 'Saint Wat'];
+const SITE_ADJ = ['Black', 'Grey', 'Crooked', 'Cold', 'Hollow', 'Mossy', 'Broken', 'Windy', 'Old', 'Red'];
+const CAMP_FOLK = ["Charcoal Burners'", "Hunters'", "Tinkers'", "Woodcutters'", "Drovers'", "Peat Cutters'"];
+const BOATS = ['Maud', 'Grey Heron', 'Lucky Pike', 'Sallow Queen', 'Eel Wife', 'Bitter Rose'];
+
+/** A template name for a site of the given kind. */
+export function siteName(kind: string, h: number): string {
+  const a = pick(TOWN_A, h);
+  const p = pick(PEOPLE, Math.floor(h / 13));
+  const adj = pick(SITE_ADJ, Math.floor(h / 7));
+  const v = Math.floor(h / 101) % 3;
+  switch (kind) {
+    case 'hamlet':
+      return a + pick(HAMLET_B, Math.floor(h / 17));
+    case 'farmstead':
+      return [`${p}'s Farm`, `${a} Farm`, `Old ${a} Steading`][v];
+    case 'mill':
+      return [`${p}'s Mill`, `${a}ford Mill`, 'The Old Mill'][v];
+    case 'camp':
+      return pick(CAMP_FOLK, Math.floor(h / 11)) + ' Camp';
+    case 'shrine':
+      return [`Shrine of ${pick(SAINTS, Math.floor(h / 11))}`, 'The Wayside Shrine', `The ${adj} Shrine`][v];
+    case 'watchtower':
+      return [`${a} Watch`, `The ${adj} Tower`, `${p}'s Watchtower`][v];
+    case 'cave':
+      return [`The ${adj} Cave`, `${adj} Hole`, `${p}'s Cave`][v];
+    case 'wreck':
+      return [`Wreck of the ${pick(BOATS, Math.floor(h / 11))}`, 'The Sunken Barge', `The ${adj} Hulk`][v];
+    case 'gallows':
+      return [`${a} Gallows`, 'Gallows Hill', 'The Hanging Tree'][v];
+    case 'stones':
+      return ['The Nine Stones', `The ${adj} Stones`, `The ${p} Ring`][v];
+    default:
+      return `${adj} ${a}`;
+  }
+}

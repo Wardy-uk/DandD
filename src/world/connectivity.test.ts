@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { components, generateChunk, proveChunk } from './generate.ts';
-import { regionPlan } from './regions.ts';
+import { regionPlaces } from './sites.ts';
 import { rng } from './noise.ts';
 import { CHUNK, CHUNK_AREA, T, isWalkable, regionOfChunk } from './tiles.ts';
 import { propertyRuns, stitch } from './test-world.ts';
@@ -49,8 +49,7 @@ describe('per-chunk proof (property test)', () => {
       assert.equal(c.gates.w % CHUNK, 0);
       assert.equal(c.gates.e % CHUNK, CHUNK - 1);
       // Every place entrance in the chunk is reachable.
-      const plan = regionPlan(seed, regionOfChunk(cx), regionOfChunk(cy));
-      for (const p of plan.places) {
+      for (const p of regionPlaces(seed, regionOfChunk(cx), regionOfChunk(cy))) {
         if (Math.floor(p.x / CHUNK) !== cx || Math.floor(p.y / CHUNK) !== cy) continue;
         entrances++;
         assert.equal(seen[(p.y - cy * CHUNK) * CHUNK + (p.x - cx * CHUNK)], 1, `entrance of ${p.id} unreachable`);

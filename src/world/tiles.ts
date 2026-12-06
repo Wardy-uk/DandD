@@ -47,6 +47,17 @@ export const F = {
   RUIN: 3,
   LANDMARK: 4,
   DOOR: 5,
+  // Phase 3b: the smaller places (sites). One feature per kind, on the entrance tile.
+  HAMLET: 6,
+  FARM: 7,
+  MILL: 8,
+  CAMP: 9,
+  SHRINE: 10,
+  TOWER: 11,
+  CAVE: 12,
+  WRECK: 13,
+  GALLOWS: 14,
+  STONES: 15,
 } as const;
 export type Feature = (typeof F)[keyof typeof F];
 

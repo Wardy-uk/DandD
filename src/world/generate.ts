@@ -17,6 +17,7 @@
 import { SETTLEMENT_RADIUS, LANE_LENGTH, SQUARE_HALF, baseTile, regionPlan, roadsNear } from './regions.ts';
 import type { PlacePlan, Road } from './regions.ts';
 import { MinHeap } from './heap.ts';
+import { regionPlaces, regionSites, stampSite } from './sites.ts';
 import { hash4 } from './noise.ts';
 import { CHUNK, CHUNK_AREA, F, T, carvedTerrain, isWalkable, localOf, regionOfTile, tileKey } from './tiles.ts';
 import type { ChunkData } from './tiles.ts';
@@ -42,7 +43,7 @@ export const FORD_LINE = 16;
  * set of stamps that can touch a tile is always included, applied in a
  * fixed order, so overlapping areas agree tile for tile.
  */
-export function rasterise(seed: number, x0: number, y0: number, w: number, h: number): Area {
+export function rasterise(seed: number, x0: number, y0: number, w: number, h: number, opts: { sites?: boolean } = {}): Area {
   const terrain = new Uint8Array(w * h);
   const feature = new Uint8Array(w * h);
   const height = new Uint8Array(w * h);
@@ -97,6 +98,14 @@ export function rasterise(seed: number, x0: number, y0: number, w: number, h: nu
   for (let ry = rya; ry <= ryb; ry++) {
     for (let rx = rxa; rx <= rxb; rx++) {
       for (const p of regionPlan(seed, rx, ry).places) stampPlace(seed, p, inside, idx, terrain, feature, roadTiles);
+    }
+  }
+  // Phase 3b sites, last. Each lies inside one chunk, clear of its edges, so it
+  // never changes a seam (see sites.ts). `sites: false` draws the pre-3b world.
+  if (opts.sites !== false) {
+    const get = (x: number, y: number): number => (inside(x, y) ? terrain[idx(x, y)] : T.VOID);
+    for (let ry = rya; ry <= ryb; ry++) {
+      for (let rx = rxa; rx <= rxb; rx++) for (const p of regionSites(seed, rx, ry)) stampSite(seed, p, set, get);
     }
   }
   return { x0, y0, w, h, terrain, feature, height };
@@ -267,7 +276,7 @@ function carveCost(t: number): number {
  * Joins every component to the main one (the one holding the first anchor),
  * carving the cheapest path each time. Returns the number of tiles carved.
  */
-function connect(terrain: Uint8Array, anchors: number[]): number {
+export function connect(terrain: Uint8Array, anchors: number[]): number {
   let carved = 0;
   for (const a of anchors) {
     if (!isWalkable(terrain[a])) {
@@ -353,10 +362,10 @@ export interface GeneratedChunk extends ChunkData {
   places: string[];
 }
 
-export function generateChunk(seed: number, cx: number, cy: number): GeneratedChunk {
+export function generateChunk(seed: number, cx: number, cy: number, opts: { sites?: boolean } = {}): GeneratedChunk {
   const x0 = cx * CHUNK;
   const y0 = cy * CHUNK;
-  const ext = rasterise(seed, x0 - 1, y0 - 1, CHUNK + 2, CHUNK + 2);
+  const ext = rasterise(seed, x0 - 1, y0 - 1, CHUNK + 2, CHUNK + 2, opts);
   const terrain = new Uint8Array(CHUNK_AREA);
   const feature = new Uint8Array(CHUNK_AREA);
   const height = new Uint8Array(CHUNK_AREA);
@@ -374,7 +383,7 @@ export function generateChunk(seed: number, cx: number, cy: number): GeneratedCh
   const places: string[] = [];
   const rx = regionOfTile(x0 + CHUNK / 2);
   const ry = regionOfTile(y0 + CHUNK / 2);
-  for (const p of regionPlan(seed, rx, ry).places) {
+  for (const p of opts.sites === false ? regionPlan(seed, rx, ry).places : regionPlaces(seed, rx, ry)) {
     if (p.x >= x0 && p.x < x0 + CHUNK && p.y >= y0 && p.y < y0 + CHUNK) {
       entrances.push((p.y - y0) * CHUNK + (p.x - x0));
       places.push(p.id);
@@ -385,4 +394,56 @@ export function generateChunk(seed: number, cx: number, cy: number): GeneratedCh
   const proof = proveChunk(terrain, gates, entrances);
   if (!proof.ok) throw new ChunkProofError(`chunk ${cx},${cy} (seed ${seed}) failed the connectivity proof: ${proof.reason}`);
   return { cx, cy, terrain, feature, height, gates, carved, places };
+}
+
+/**
+ * Phase 3b: adds the sites whose entrance lies in chunk (cx, cy) to a chunk
+ * stored before sites existed, in place, and proves it again. A site's
+ * footprint is inside the chunk and clear of its edges, so the edge rows (and
+ * the gates both neighbours chose from them) are untouched: if the chunk is
+ * one connected area again afterwards, the world-wide proof still holds.
+ * Returns the site ids stamped, or null when the patched chunk fails the proof
+ * (then the arrays are left as they were and the sites are not added).
+ */
+export function patchSites(seed: number, cx: number, cy: number, terrain: Uint8Array, feature: Uint8Array): { ids: string[]; carved: number } | null {
+  const x0 = cx * CHUNK;
+  const y0 = cy * CHUNK;
+  const sites = regionSites(seed, regionOfTile(x0 + CHUNK / 2), regionOfTile(y0 + CHUNK / 2)).filter((p) => p.x >= x0 && p.x < x0 + CHUNK && p.y >= y0 && p.y < y0 + CHUNK);
+  if (sites.length === 0) return { ids: [], carved: 0 };
+  const t = terrain.slice();
+  const f = feature.slice();
+  const inside = (x: number, y: number): boolean => x >= x0 && y >= y0 && x < x0 + CHUNK && y < y0 + CHUNK;
+  const set = (x: number, y: number, tt: number, ff?: number): void => {
+    if (!inside(x, y)) return;
+    t[(y - y0) * CHUNK + (x - x0)] = tt;
+    if (ff !== undefined) f[(y - y0) * CHUNK + (x - x0)] = ff;
+  };
+  const get = (x: number, y: number): number => (inside(x, y) ? t[(y - y0) * CHUNK + (x - x0)] : T.VOID);
+  for (const p of sites) stampSite(seed, p, set, get);
+  const entrances = sites.map((p) => (p.y - y0) * CHUNK + (p.x - x0));
+  // Join everything to the largest walkable area (the one the edges were in).
+  const { labels, count } = components(t);
+  const sizes = new Map<number, number>();
+  for (let i = 0; i < CHUNK_AREA; i++) if (labels[i]) sizes.set(labels[i], (sizes.get(labels[i]) ?? 0) + 1);
+  let main = -1;
+  let best = -1;
+  for (let i = 0; i < CHUNK_AREA; i++) {
+    const n = labels[i] ? (sizes.get(labels[i]) as number) : 0;
+    if (n > best) {
+      best = n;
+      main = i;
+    }
+  }
+  if (main < 0 || count === 0) return null;
+  // Edge tiles that were walkable before must stay walkable (they can only gain).
+  for (let i = 0; i < CHUNK; i++) {
+    for (const k of [i, (CHUNK - 1) * CHUNK + i, i * CHUNK, i * CHUNK + CHUNK - 1]) if (isWalkable(terrain[k]) && !isWalkable(t[k])) return null;
+  }
+  const carved = connect(t, [main, ...entrances]);
+  const after = components(t);
+  if (after.count !== 1) return null;
+  for (const e of entrances) if (after.labels[e] !== 1) return null;
+  terrain.set(t);
+  feature.set(f);
+  return { ids: sites.map((p) => p.id), carved };
 }
