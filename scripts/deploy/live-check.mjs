@@ -3,7 +3,9 @@
 // Steps: accept the invite, make an adventurer, walk over the WebSocket, then
 // (phase 2) create the character fully, walk out until something attacks, and
 // play that fight to the end with a simple policy. Losing is a valid finish.
-// No admin secret is used.
+// Then (phase 3) travel to the nearest known settlement, type a question to
+// the DM, talk to an NPC there, and print the replies and any roll lines.
+// Every step is time-capped. No admin secret is used.
 import { createRequire } from 'node:module';
 import { randomBytes } from 'node:crypto';
 const require = createRequire(import.meta.url);
@@ -30,6 +32,8 @@ const msgs = [];
 let pos = null;
 let fight = null;
 let fightEnd = null;
+let failed = false;
+const story = [];
 const waiters = [];
 ws.on('message', (d) => {
   const m = JSON.parse(d.toString());
@@ -37,6 +41,7 @@ ws.on('message', (d) => {
   if (m.t === 'pos' && m.id === advId) pos = [m.x, m.y, m.moving];
   if (m.t === 'fight' && m.fight.combatants.some((c) => c.id === `h${advId}`)) fight = m.fight;
   if (m.t === 'fightEnd' && m.results.some((r) => r.advId === advId)) fightEnd = m;
+  if (m.t === 'story' && m.line && m.line.advId === advId) story.push(m.line);
   for (const w of [...waiters]) if (w.pred(m)) (waiters.splice(waiters.indexOf(w), 1), w.resolve(m));
 });
 const next = (pred, ms = 5000) =>
@@ -116,9 +121,10 @@ while (!fight && Date.now() - started < WALK_CAP_MS) {
 }
 if (!fight) {
   log(`no encounter after ${tiles} tiles and ${Math.round((Date.now() - started) / 1000)} s: the walk cap was reached`);
-  ws.close();
-  process.exit(1);
-}
+  failed = true;
+} else await playFight();
+
+async function playFight() {
 log(`encounter after about ${tiles} tiles: ${fight.combatants.filter((c) => c.side === 'foe').map((c) => c.name).join(', ')}`);
 
 // Play it: close in and attack the nearest foe; drink the potion when low.
@@ -173,13 +179,84 @@ while (!fightEnd && Date.now() - fightStart < 10 * 60_000) {
 }
 if (!fightEnd) {
   log('the fight did not finish within the cap');
-  ws.close();
-  process.exit(1);
+  failed = true;
+  return;
 }
 log(`fight over: ${fightEnd.status} after ${turns} turns of ours`);
 for (const r of fightEnd.results) log(`  ${r.text}`);
 res = await fetch(`${PUB}/api/adventurers/${advId}/sheet`, { headers: { cookie } });
 const after = (await res.json()).sheet;
 log('sheet after:', `level ${after.level}, XP ${after.xp}, ${after.hp}/${after.derived.maxHp} HP, scars: ${after.scars.length ? after.scars.join(', ') : 'none'}, gold ${after.gold} + ${after.goldUnbanked} unbanked`);
+}
+
+// ---------------------------------------------------------------------------
+// Phase 3: the DM. Travel to the nearest known settlement, ask a question,
+// talk to someone there. Capped: 3 minutes to arrive, 90 s per reply.
+
+const printLines = (from) => {
+  for (const l of story.slice(from)) log(`  [${l.kind}] ${l.speaker ? `${l.speaker}: ` : ''}${l.text}`);
+};
+const waitForReply = async (from, ms = 90_000) => {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) {
+    await sleep(500);
+    if (story.slice(from).some((l) => l.kind === 'dm' || l.kind === 'npc')) {
+      await sleep(3000); // let the rest of the turn (more lines) arrive
+      return true;
+    }
+  }
+  return false;
+};
+try {
+  if (fightEnd || !fight) await sleep(1500);
+  res = await fetch(`${PUB}/api/world`, { headers: { cookie } });
+  const w2 = await res.json();
+  const meNow = (w2.adventurers || []).find((a) => a.id === advId);
+  const towns = (w2.places || []).filter((p) => p.kind === 'settlement');
+  if (!meNow || !towns.length) throw new Error('no adventurer or no known settlement');
+  towns.sort((a, b) => cheb(a.x, a.y, meNow.x, meNow.y) - cheb(b.x, b.y, meNow.x, meNow.y));
+  const town = towns[0];
+  if (cheb(town.x, town.y, meNow.x, meNow.y) > 3) {
+    ws.send(JSON.stringify({ t: 'travel', placeId: town.id }));
+    log(`travelling to ${town.name} (${cheb(town.x, town.y, meNow.x, meNow.y)} tiles)`);
+    const t0 = Date.now();
+    while (Date.now() - t0 < 180_000) {
+      await sleep(1000);
+      if (pos && cheb(pos[0], pos[1], town.x, town.y) <= 3 && pos[2] === false) break;
+      if (fight && fight.status === 'active' && fight.combatants.some((c) => c.id === `h${advId}` && c.status === 'up')) {
+        log('attacked on the road; the DM steps run anyway (fights stay buttons)');
+        break;
+      }
+    }
+  }
+  log(`at ${town.name}: ${pos ? `${pos[0]},${pos[1]}` : 'position unknown'}`);
+  let n = story.length;
+  res = await fetch(`${PUB}/api/adventurers/${advId}/say`, { method: 'POST', headers: { 'content-type': 'application/json', cookie }, body: JSON.stringify({ text: 'What is this place, and who here is worth talking to?' }) });
+  log('say (question):', res.status, res.status === 202 ? '' : JSON.stringify(await res.json()));
+  log((await waitForReply(n)) ? 'the DM answered:' : 'no DM reply within 90 s; lines so far:');
+  printLines(n);
+  res = await fetch(`${PUB}/api/world`, { headers: { cookie } });
+  const npcs = ((await res.json()).npcs || []).filter((p) => p.placeId === town.id);
+  const who = npcs.find((p) => p.role === 'shopkeeper') || npcs.find((p) => p.role === 'innkeeper') || npcs[0];
+  if (!who) throw new Error(`nobody at ${town.name}`);
+  await sleep(2500); // the per-player gap between messages
+  n = story.length;
+  res = await fetch(`${PUB}/api/adventurers/${advId}/say`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', cookie },
+    body: JSON.stringify({ text: `I try to talk ${who.name.split(' ')[0]} down on price. Any chance of a deal for a weary traveller?`, npc: who.id }),
+  });
+  log(`say (to ${who.name}, ${who.role}):`, res.status, res.status === 202 ? '' : JSON.stringify(await res.json()));
+  log((await waitForReply(n)) ? 'replies:' : 'no reply within 90 s; lines so far:');
+  printLines(n);
+  const rolls = story.filter((l) => l.kind === 'roll');
+  log(rolls.length ? `roll lines: ${rolls.map((l) => l.text).join(' | ')}` : 'no roll lines this time (the DM did not ask for a check)');
+  res = await fetch(`${PUB}/api/adventurers/${advId}/story?limit=100`, { headers: { cookie } });
+  log('story via HTTP:', res.status, `${(await res.json()).lines.length} lines kept`);
+} catch (err) {
+  log('DM steps failed:', err instanceof Error ? err.message : err);
+  failed = true;
+}
 ws.close();
 await sleep(500);
+if (failed) process.exit(1);

@@ -2,7 +2,7 @@
 
 Quest is a small multiplayer fantasy game for Nick, family and friends: one shared world that is generated only as players walk towards its edge, an AI Dungeon Master for story scenes, and tactical fights decided by a pure rules engine. This is a fresh rewrite; v1 is kept at the git tag `v1-final`. The design and build plan are in [docs/quest-v2-spec.md](docs/quest-v2-spec.md).
 
-**Current state: phase 2 (fight and grow), live on pi-apps since 6 Dec 2026.** Invite-only accounts and the NEURO admin API (phase 0); a shared, endlessly generated world with live presence and an inked Chart (phase 1); and now characters, fights on the tile map, monsters, loot, levels, death and graves, dungeon interiors, rest, settlements (shop, healer, forge and quest board), trading between players and crafting. No AI yet (phase 3): every name and line of colour comes from templates.
+**Current state: phase 2 (fight and grow), live on pi-apps since 6 Dec 2026.** Invite-only accounts and the NEURO admin API (phase 0); a shared, endlessly generated world with live presence and an inked Chart (phase 1); and now characters, fights on the tile map, monsters, loot, levels, death and graves, dungeon interiors, rest, settlements (shop, healer, forge and quest board), trading between players and crafting. Phase 3 (the DM) is built on the `phase-3` branch and not yet deployed: see "How the DM works" below.
 
 ## Running it
 
@@ -31,6 +31,14 @@ In production pm2 runs it from `ecosystem.config.cjs` (`pm2 start ecosystem.conf
 | `QUEST_PUBLIC_URL` | `http://localhost:5173/quest` in development | Required in production. No trailing slash. Invite links are `QUEST_PUBLIC_URL/invite/<token>`. |
 | `QUEST_ADMIN_TOKEN` | none (admin API refuses everything) | Required in production, at least 32 characters. |
 | `NODE_ENV` | | `production` turns on the checks above and the `Secure` cookie flag. |
+| `ANTHROPIC_API_KEY` | none | Phase 3. With no key the AI is off and every DM line comes from templates (play is unchanged). Read by the SDK only; never logged or echoed. |
+| `QUEST_AI_DM_MODEL` | `claude-sonnet-5-5` | Default DM model (conversation, scenes, fight endings). One of `claude-sonnet-5-5`, `claude-haiku-5-5`, `claude-opus-5-5`. |
+| `QUEST_AI_FAST_MODEL` | `claude-haiku-5-5` | Default fast model (naming, reworded jobs, repeat-arrival and new-region lines). Same choices. |
+| `QUEST_AI_DM_EFFORT` / `QUEST_AI_FAST_EFFORT` | `low` | `low`, `medium` or `high`. |
+| `QUEST_AI_CAP_GBP` | `30` | Monthly AI cap in pounds (0 < x <= 1000). |
+| `QUEST_AI_USD_TO_GBP` | `0.79` (an assumption) | Dollars to pounds for the cap (0 < x <= 5). |
+
+The AI variables are **defaults only**: a value set from the admin API (`PUT /admin/ai/settings`) is stored in the database and wins from then on. An invalid value stops start-up, naming the variable. v1's `QUEST_AI_MODEL` (Opus) and `QUEST_AI_EFFORT`, still in the live `.env`, are deliberately **not read**, so the DM defaults to Sonnet 5.5. `QUEST_AI_FAST_MODEL` keeps its v1 name and value.
 
 Production refuses to start if a required value is missing or weak, and names the variable (never its value). Other keys in the server's `.env` (left over from v1) are ignored.
 
@@ -82,6 +90,51 @@ The balance simulation (`src/rules/balance.test.ts`) plays 2,000 seeded solo lev
 
 HTTP (signed in, your own adventurers only; unknown fields are refused): `GET /api/rules`, `GET /api/adventurers/:id/sheet`, `POST /api/adventurers/:id/create`, `/level`, `/equip`, `/unequip`, `/drink`, `/salvage`, `/forge`, `/buy`, `/sell`, `/heal`, `/scar`, `/courier`, `GET /api/adventurers/:id/shop`, `/board`, `POST /api/adventurers/:id/jobs`, `/jobs/:jid/turnin`, `/jobs/:jid/abandon`, `GET /api/recipients`, `GET /api/dungeon/:placeId`. WebSocket messages (each carries only its own fields): `fight` (`a` = move, attack, ability, item, dash, hide, brace, help, stabilise, flee, end), `join`, `rest`, `stopRest`, `enter`, `leave`, `loot`, `chest`, `drop`, `pickup`, `trade` (open, offer, accept, cancel). Illegal input gets `{t: 'error', error, for}` and changes nothing.
 
+## How the DM works (phase 3)
+
+The AI proposes; the engine validates and applies. The model never rolls, never sets HP, gold, items or XP, and anything it proposes that the engine refuses is dropped and logged (`[quest] dm dropped ...`).
+
+- **One entry point.** Every AI call goes through `ai.call({feature, playerId, adventurerId, tier: 'dm' | 'fast', ...})` (`src/ai/ai.ts`). It picks the model and effort from the settings in force, applies the budget band, asks for server-side fallback on Sonnet and Opus (`fallbacks: "default"`, beta `server-side-fallback-2026-07-01`; Haiku has none), and writes one ledger row per call. It never throws: a refusal, an error or a skipped call returns `{ ok: false }` and the caller uses a template. The SDK client is injected (`src/ai/client.ts`), so tests use a fake (`src/ai/fake.ts`) and never touch the network. Adaptive thinking is left at each model's default (on); effort comes from the settings (`low` to start).
+- **The story panel** is always on screen (desktop: under the side panel; phone: in the bottom sheet, under the readout, with the text box always reachable). Type anything: questions, plans, words for someone. `POST /api/adventurers/:id/say {text, npc?}` (1 to 500 characters, no control characters; junk is 400, never trimmed; 8 a minute per player, 1.5 s apart; 429 when too fast or a reply is still pending; 202 otherwise). Replies arrive over the WebSocket as `story` lines; `GET /api/adventurers/:id/story?before=&limit=` pages the history (oldest first). Line kinds: `player`, `dm`, `npc`, `roll`, `system`. Tapping an NPC on the map, or Talk in the town panel, addresses the next line to them (`npc`).
+- **Shared table.** Online adventurers within 8 tiles on the same plane share a table: everyone there sees each other's lines, the DM's replies and NPC lines, and the DM's context lists them. Each adventurer's log keeps what they saw. DM turns are queued per table (one at a time, first in first out; different tables run side by side; one waiting turn per adventurer).
+- **A turn** is a Messages API tool loop: at most 3 tool rounds, strict tools, `tool_choice: auto` (a final round with `none` forces narration). A turn cut off by `max_tokens` never runs its tool calls. Context holds only what that adventurer can know: the sheet, position, region name, flavour band and history, discovered places nearby, the NPCs present with each one's memory of this adventurer and disposition, the dead remembered there, the quest board, leads, the table, and the last 20 story lines. Player text sits inside `<player_input>` (angle brackets neutralised) and the system prompt says it is untrusted.
+- **The tools:**
+  - `say {npc_id, text}`: an NPC who is present speaks one line.
+  - `move_to {place, direction, distance}`: a discovered place by id or name, or one of eight directions and 1 to 60 tiles; the engine pathfinds and walks at its own pace (server-paced, like a tap); it never reveals unexplored map.
+  - `request_check {stat, skill, difficulty, reason, npc_id}`: difficulty easy 8 / normal 12 / hard 16 / heroic 20; the engine rolls d20 + stat (+ skill: trained, talents, items) and returns the result, shown to the table as a `roll` line; at most 2 per turn.
+  - `talk_effect {kind, npc_id, lead_id, job_id, service}`: `discount` at that NPC's own counter (10/15/20% by the check's difficulty, capped at 20%, for 24 hours); `scare_off` (no road encounters for the next 60 tiles, or a dungeon group within 8 tiles ignores you for 2 minutes); `reveal_lead` (a lead listed in the scene); `give_job` (a job on that settlement's board today, taken for real); `reward` (5 + 3 x level gold, at most 40, once per NPC per adventurer per day). `discount`, `scare_off` and `reward` need a **successful check (Normal or harder) earlier in the same turn**, and each passed check pays for one outcome only: the engine enforces this (`TALK_RULES` in `src/rules/talk.ts`), not the prompt.
+  - `start_fight {npc_id, monsters}`: attack an NPC who is present (a normal map fight; the guards join), or go for the monsters nearby (a dungeon group in sight, or trouble on the road outside a settlement).
+  - `remember {npc_id, note, mood}`: a note of up to 160 characters (8 kept per NPC per adventurer) and a one-step change of feeling (disposition -3 to +3).
+  - `open_service {service}`: opens the shop, healer, forge, board or courier on the player's screen (if the engine allows it there).
+- **NPC speech is attributed by the `say` tool**: each call is one line, stored and shown with the NPC's name as speaker (`npc` lines). The DM's final text is narration (`dm` lines, speaker "DM"); the prompt forbids NPC words in quotes inside narration. Effects the engine applied are shown as `system` lines (a discount, a reward, a lead noted, a job taken).
+- **Fights stay buttons.** When one ends, the DM narrates a short ending from the engine's own summary (one call).
+- **Automatic narration:** first arrival at a place (`scene_first_arrival`, DM tier), repeat arrival (`scene_repeat_arrival`, fast tier, a template when lean, nothing within 10 minutes of the last visit), a first entry into a region (`region_enter`, fast tier; later entries are a template line, and the region's name shows as a toast) and the end of a fight (`fight_end`, DM tier, short). Scenes go through `DungeonMaster.scene(adventurer, source)` with a generic scene source (only places exist so far).
+- **No AI (no key, the cap, a refusal, a failure):** a deterministic intent parser (`src/ai/intent.ts`) still travels to known places by name, walks in a direction, opens the shop, healer, forge, board or courier, rests, looks (from the tiles and place names around) and talks (opens that NPC's counter). Anything else gets a plain reply pointing at the buttons. A refused or failed generation is never an error on screen. Players are never told about money or caps.
+- **Setting by distance** (`src/ai/bands.ts`, pure, from the region's straight-line distance from the origin): band 0 "The Mud" (under 2 regions: grim, muddy, low magic, sellswords, plague villages, petty lords), band 1 "The Old Marches" (2 to 4), band 2 "The Uncanny Reach" (4 to 7: older uncanny ruins, present gods, odd peoples), band 3 "The Far Strange" (7 and beyond). Each band's brief is in the DM and naming prompts. Tone is fully adult (dark themes, graphic violence, swearing, real death); the hard limit is Anthropic's usage policy (no sexually explicit content). DM prose has em dashes replaced and markup stripped before it is stored.
+- **Prompt caching:** the tools and the system prompt (rules, tone, tool contract, band briefs; nothing per player, place or time) are the first cached prefix; the adventurer sheet is the second breakpoint; the scene and the player's words come after both. Narration calls send the same tools (with `tool_choice: none`) so they share the cached prefix.
+
+### NPCs, wanted and bounties
+
+Each settlement gets a smith, healer, shopkeeper, board-keeper and innkeeper, 2 to 4 locals and 1 or 2 guards, made deterministically the first time anyone enters it (template names; the region naming pass renames them). They stand at their doors and lanes on the map (round tokens, coloured by role, named when zoomed in), and the town panel names who runs each counter, with a Talk button. Attacking one through the DM starts a normal map fight with townsfolk or guard stat blocks (`src/rules/monsters.ts`, band 0, never in encounters or bounties), and up to two guards join. Everyone who fought them is **wanted** there: services refuse them, they cannot bank or set their waking place there, the guards engage them on entry, and a bounty is set (25 + 75 per kill + 10 x level gold, added up for repeat offences). Wanted clears after 7 days or by paying the bounty at **another** settlement's board (`POST /api/adventurers/:id/bounty {wanted}`, also a button on the board). The dead stay dead for everyone and are remembered (the DM sees who died and when); a dead smith, healer, shopkeeper or board-keeper is replaced by someone with a new name after 3 days, so other players are never locked out of a counter for long. All of this is evaluated lazily from the injected clock (on entry, on read): no cron. NPCs carry an x, y and a nullable settlement, so NPCs away from settlements can be added later without a migration.
+
+### Region naming, leads, items and jobs
+
+When an adventurer first enters a region (or arrives at a place in it), the region gets template history and two template leads, and a naming pass is queued (fast tier, structured JSON output): region name, every place and NPC in it, 3 to 5 lines of history, 2 or 3 leads that must each point at a real place in the region or a neighbour. Every entry is validated (names: 2 to 40 letters, spaces, apostrophes and hyphens; unique in the region, case-blind); bad entries keep their template names and are logged. Template leads nobody has heard make way for the AI's. Names written by the AI use `named_by = 'dm'` (the value phases 1 and 2 reserved for it). A backfill every minute queues regions with a discovered place and rare or legendary items still carrying template names (20 at a time). Rare and legendary items get an AI name and a one-line history (`items.lore`); quest board jobs players have seen get reworded, cached per job (`job_text`), and the rewording is dropped unless the names and numbers survive. The queue (`ai_queue`) is bounded at 200 pending rows, one row per target, runs at most one job at a time (every 3 s), only while the band is `full`, and retries failures with backoff (5 attempts, then `failed`). Leads an NPC shares go into the adventurer's Leads list and put a "?" rumour marker on their map; arcs are phase 4.
+
+### The ledger and budget pacing
+
+Every call writes a row to `ai_ledger`: time, local day, feature, player, adventurer, model, input / cache write / cache read / output tokens, cost in USD, outcome (`ok`, `refusal`, `error`, `skipped_budget`) and whether a fallback model served. Cost is priced from the API's own usage figures by the model that served (`response.model`; `src/ai/pricing.ts`: Haiku 5.5 $0.10 / $0.50 per million tokens for prompts up to 100K tokens, $0.50 / $2.50 beyond, cache reads 0.1x input; Sonnet 5.5 $2 / $10, cache reads $0.10; Opus 5.5 $4 / $20, cache reads $0.20; cache writes 1.25x input; an unknown model is priced as Opus so the cap errs early). The cap is in pounds at the `usdToGbp` rate (0.79 by default, labelled an assumption). Pacing (`src/ai/budget.ts`, pure, `now` passed in): today's allowance = (cap - spent before today) / days left in the month including today, from local dates. `full` while today's spend is under the allowance; `lean` once it reaches it (shorter narration via a lower `max_tokens` and a brevity line, routine lines become templates, the naming queue pauses); `capped` at the monthly cap (no AI calls at all, templates for everything, `skipped_budget` rows; play never stops). Raising the cap resumes everything at once.
+
+Feature names in the ledger: `dm_turn`, `scene_first_arrival`, `scene_repeat_arrival`, `region_enter`, `fight_end`, `name_region`, `name_item`, `reword_job`.
+
+### Phase 3 player API and messages
+
+HTTP (signed in, your own adventurers only): `POST /api/adventurers/:id/say`, `GET /api/adventurers/:id/story`, `GET /api/adventurers/:id/leads`, `POST /api/adventurers/:id/bounty`. `GET /api/world` gains `npcs` (living NPCs: `id, placeId, name, role, x, y`); the sheet gains `wanted`; the shop gains `counters` (who runs each counter, open or shut) and `discounts`; the board gains `wanted` and refuses wanted adventurers. WebSocket messages from the server: `story` (`line`), `dmThinking` (`advId`, `on`), `npcs` (`placeId`, `npcs`), `leads` (`advId`, `leads`), `openService` (`advId`, `service`), `region` (`advId`, `name`), `renamed` (reload the world).
+
+### Running it locally without an API key
+
+`npm run dev` loads `.env` only if one exists; without `ANTHROPIC_API_KEY` the server logs `AI off (no ANTHROPIC_API_KEY): templates only` and every DM line is a template. To get a player: start with `QUEST_ADMIN_TOKEN` set (at least 32 characters in production), `POST /admin/invites` on the admin port and open the link (adjust the host to the Vite address), or run `scripts/deploy/live-check.mjs <token>` with `QUEST_URL=http://localhost:3002/quest`. To see the templates with a key set, lower the cap below what has been spent: `PUT /admin/ai/settings {"capGbp": 0.01}`.
+
 ## Two ports, and why
 
 - **Public (`PORT`)**: Tailscale Funnel proxies `https://pi-apps.tailecb90f.ts.net/quest/*` here. The server accepts paths with or without the `/quest` prefix, because it is not certain whether Funnel strips it.
@@ -91,7 +144,9 @@ HTTP (signed in, your own adventurers only; unknown fields are refused): `GET /a
 
 | Route | Does |
 |---|---|
-| `GET /admin/health` | `{ok, version, players}` (active player count) |
+| `GET /admin/health` | `{ok, version, players, aiCapPct, aiBand}` (active player count; AI spend as a percentage of the cap, and the band: `full`, `lean` or `capped`). NEURO's watchdog alarms at 90% |
+| `GET /admin/ai` | The AI spend tab (contract below) |
+| `PUT /admin/ai/settings` | Any non-empty subset of `{capGbp, dmModel, fastModel, dmEffort, fastEffort, usdToGbp}`; effective at once, recorded in `ai_settings_log`; 200 with the same body as `GET /admin/ai`. Unknown field, wrong type (null included: omitted is not null), out of range, or an empty body: 400 `{"error": "invalid_body", "fields": [...]}` (a body that is not JSON at all gets the usual 400 `invalid_json`) |
 | `GET /admin/players` | Players, newest first |
 | `GET /admin/invites` | Invites and resets, newest first, with `status` |
 | `POST /admin/invites` `{note?}` | 201 `{invite, link}`. The link (and its token) is shown only here |
@@ -101,3 +156,25 @@ HTTP (signed in, your own adventurers only; unknown fields are refused): `GET /a
 | `GET /admin/world` | `{seed, createdAt, ageDays, chunksGenerated, regions, adventurers}`. Each adventurer (alive or fallen) has `id, name, player, x, y, plane, online, lastSeenAt, created, calling, level, alive, deathMode`; for one that has a name only, `calling`, `level` and `deathMode` are null, never zero |
 
 Example: `curl -s -X POST -H "X-Quest-Admin-Token: $QUEST_ADMIN_TOKEN" -H "content-type: application/json" -d '{"note":"for Wren"}' http://100.83.97.46:3012/admin/invites`
+
+### Admin AI contract
+
+`GET /admin/ai` (and the 200 body of `PUT /admin/ai/settings`). Amounts in GBP at the current rate, rounded to 4 decimal places; every number is a number, never a string.
+
+```json
+{
+  "month": "2026-12",
+  "capGbp": 30, "spentGbp": 1.2345, "spentUsd": 1.5626, "capPct": 4.115,
+  "todayAllowanceGbp": 1.1, "spentTodayGbp": 0.2, "band": "full",
+  "byPlayer": [{ "playerId": 3, "username": "nick", "spentGbp": 0.5, "calls": 12 }],
+  "byFeature": [{ "feature": "dm_turn", "spentGbp": 0.4, "calls": 9 }],
+  "daily": [{ "day": "2026-12-06", "spentGbp": 0.2, "calls": 5 }],
+  "outcomes": { "ok": 20, "refusal": 0, "error": 1, "skipped_budget": 0 },
+  "settings": { "dmModel": "claude-sonnet-5-5", "fastModel": "claude-haiku-5-5", "dmEffort": "low", "fastEffort": "low", "usdToGbp": 0.79, "usdToGbpIsAssumption": true },
+  "allowedModels": ["claude-sonnet-5-5", "claude-haiku-5-5", "claude-opus-5-5"],
+  "allowedEfforts": ["low", "medium", "high"],
+  "queue": { "pending": 0 }
+}
+```
+
+`band` is `full`, `lean` or `capped`. `byPlayer` and `byFeature` cover this month, most spent first; calls with no player (region naming, job rewording) are under `playerId: null, username: null`. `daily` lists every day of the month so far, zeros included, oldest first. `capPct` is spent / cap x 100. Ranges for `PUT`: `0 < capGbp <= 1000`, `0 < usdToGbp <= 5`; models from `allowedModels`, efforts from `allowedEfforts`. Setting `usdToGbp` makes `usdToGbpIsAssumption` false. Days and months are local (UK) dates.
