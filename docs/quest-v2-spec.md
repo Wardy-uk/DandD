@@ -149,11 +149,12 @@ The AI proposes; the engine validates and applies. Anything the AI returns that 
 
 - **Invite-only.** Nick creates an invite in the NEURO admin; it yields a one-time link (expires in 7 days). The invitee sets a username and password.
 - Passwords hashed (argon2id). Sessions: an httpOnly cookie, signed with a secret that only lives in pi-apps' `.env` (production refuses to start without it, as v1's fix did).
+- As built (phase 0): passwords use Node's built-in `crypto.scrypt` (N=2^15, r=8, p=1) instead of argon2id, so there is no native module; sessions are random opaque tokens stored only as SHA-256 hashes, so no signing secret is needed.
 - Each player can have up to 3 adventurers.
 
 ## 8. The NEURO admin
 
-- **How it connects:** NEURO (pi5) calls Quest's admin API on pi-apps over the tailnet (`http://100.83.97.46:3002/admin/...`) with an admin token held in both `.env` files. pi5 calls pi-apps, never the reverse; pi-apps still holds no key to pi5. The admin API listens on the tailnet only, never through Funnel.
+- **How it connects:** NEURO (pi5) calls Quest's admin API on pi-apps over the tailnet (`http://100.83.97.46:3012/admin/...`, a separate port from the public 3002) with an admin token held in both `.env` files. pi5 calls pi-apps, never the reverse; pi-apps still holds no key to pi5. The admin API listens on the tailnet only, never through Funnel.
 - **In NEURO:** a Quest page (NEURO-side route + view; a new authority-matrix row for the machine call, per NEURO's governance rule). Three tabs:
   - **Players:** create/revoke invites, remove a player, reset a password (sends a new one-time link), last played, adventurers and levels.
   - **AI spend:** this month against the cap, by player and by feature, daily trend, and the cap itself (raise or lower).
@@ -162,7 +163,7 @@ The AI proposes; the engine validates and applies. Anything the AI returns that 
 
 ## 9. Tech
 
-- **Server:** Node 22 + TypeScript, Express, `ws` for live presence and fights, better-sqlite3 (WAL).
+- **Server:** Node 22 + TypeScript, Express, `ws` for live presence and fights, Node's built-in `node:sqlite` (WAL; no native module).
 - **Client:** React + Vite; Canvas 2D for tiles; SVG for the chart; one codebase, two layouts (phone and desktop).
 - **Served from pi-apps** (Express serves the built client under `/quest`), dropping the Netlify front end: one deploy, no build minutes, no cross-site API calls.
 - **Structure:** `rules/` (pure engine), `world/` (generation + chunks), `ai/` (DM, ledger, prompts), `server/`, `client/`, `admin/` (API for NEURO).

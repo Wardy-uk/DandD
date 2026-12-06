@@ -1,8 +1,8 @@
 node_modules/
 dist/
-quest.db
+data/
+*.db
+*.db-wal
+*.db-shm
 .env
 *.log
-.DS_Store
-Thumbs.db
-dist/

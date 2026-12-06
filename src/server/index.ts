@@ -1,146 +1,57 @@
-/**
- * QUEST — AI Dungeon Master Server
- * Express + Socket.IO for async multiplayer AD&D 2e
- */
+import { fileURLToPath } from 'node:url';
+import { ConfigError, loadConfig } from './config.ts';
+import type { Config } from './config.ts';
+import { migrate, openDb, systemClock } from './db.ts';
+import type { Ctx } from './db.ts';
+import { createAdminApp } from './routes-admin.ts';
+import { createPublicApp } from './routes-public.ts';
 
-import express from 'express';
-import { createServer } from 'http';
-import { Server as SocketServer } from 'socket.io';
-import cors from 'cors';
-import path from 'path';
-import { fileURLToPath } from 'url';
-
-import { initDb, closeDb } from './db/schema.js';
-import { createAuthRoutes } from './routes/auth.js';
-import { createCampaignRoutes } from './routes/campaign.js';
-import { createCharacterRoutes } from './routes/character.js';
-import { createGameRoutes } from './routes/game.js';
-import { createAiRoutes } from './routes/ai.js';
-import { createAdminRoutes } from './routes/admin.js';
-import { createTownRoutes } from './routes/town.js';
-import { createCampaignVaultRoutes } from './routes/campaignVault.js';
-import { setupSocketHandlers } from './socket.js';
-import { healthCheck as aiHealthCheck } from './ai/claude.js';
-import { startNightlyGrowthScheduler } from './ai/scheduler.js';
-import type { ServerToClientEvents, ClientToServerEvents } from '../shared/types.js';
-
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const PORT = parseInt(process.env.PORT || '3002');
-
-const app = express();
-const httpServer = createServer(app);
-
-const ALLOWED_ORIGINS = [
-  process.env.FRONTEND_URL || 'http://localhost:5174',
-  'https://dandd.nickward.co.uk',
-  'https://quest-dandd.netlify.app',
-];
-
-const io = new SocketServer<ClientToServerEvents, ServerToClientEvents>(httpServer, {
-  cors: {
-    origin: ALLOWED_ORIGINS,
-    methods: ['GET', 'POST'],
-  },
-  path: '/socket.io',
-});
-
-// ─── Middleware ──────────────────────────────────────────────────────────────
-
-app.use(cors());
-app.use(express.json());
-
-// ─── Async Startup ──────────────────────────────────────────────────────────
-
-async function start() {
-  // ─── Database ───────────────────────────────────────────────────────────────
-
-  const db = await initDb();
-  console.log('[QUEST] Database initialized');
-
-  // ─── API Routes ─────────────────────────────────────────────────────────────
-
-  app.use('/api/auth', createAuthRoutes(db));
-  app.use('/api/campaigns', createCampaignRoutes(db, io));
-  app.use('/api/characters', createCharacterRoutes(db));
-  app.use('/api/game', createGameRoutes(db, io));
-  app.use('/api/ai', createAiRoutes());
-  app.use('/api/admin', createAdminRoutes(db));
-  app.use('/api/town', createTownRoutes(db, io));
-  app.use('/api/campaign-vault', createCampaignVaultRoutes(db));
-
-  // ─── Health ─────────────────────────────────────────────────────────────────
-
-  app.get('/api/health', async (_req, res) => {
-    const aiOk = await aiHealthCheck();
-    res.json({
-      ok: true,
-      data: {
-        server: true,
-        database: true,
-        ai: aiOk,
-        runtimeMode: 'deterministic',
-        aiUsage: 'nightly_growth_only',
-        version: process.env.npm_package_version || '0.1.0',
-      },
-    });
-  });
-
-  // ─── Socket.IO ──────────────────────────────────────────────────────────────
-
-  setupSocketHandlers(io, db);
-  startNightlyGrowthScheduler(db);
-
-  // ─── Static Files (production) ──────────────────────────────────────────────
-
-  const clientDist = path.resolve(__dirname, '../client');
-  app.use(express.static(clientDist));
-  app.get('/{*splat}', (_req, res) => {
-    res.sendFile(path.join(clientDist, 'index.html'));
-  });
-
-  // ─── Start ──────────────────────────────────────────────────────────────────
-
-  httpServer.listen(PORT, () => {
-    console.log(`[QUEST] Server running on port ${PORT}`);
-    console.log(`[QUEST] Frontend: ${process.env.FRONTEND_URL || 'http://localhost:5174'}`);
-  });
-
-  // Check the Claude API key once at start (reads the model; no tokens, nothing billed)
-  (async () => {
-    const ok = await aiHealthCheck();
-    console.log(ok ? '[AI] Claude API reachable' : '[AI] Claude API NOT reachable: check ANTHROPIC_API_KEY');
-  })();
+let config: Config;
+try {
+  config = loadConfig();
+} catch (err) {
+  if (err instanceof ConfigError) {
+    console.error(err.message);
+    process.exit(1);
+  }
+  throw err;
 }
 
-start().catch((err) => {
-  console.error('[QUEST] Failed to start:', err);
-  process.exit(1);
+const db = openDb(config.dbPath);
+const version = migrate(db, systemClock);
+const ctx: Ctx = { db, clock: systemClock, config };
+
+const clientDir = fileURLToPath(new URL('../../dist/client', import.meta.url));
+const publicServer = createPublicApp(ctx, { clientDir }).listen(config.port, () => {
+  console.log(`[quest] v${config.version} public on :${config.port} (schema ${version}, ${config.production ? 'production' : 'development'})`);
 });
-
-// ─── Shutdown ───────────────────────────────────────────────────────────────
-
-function gracefulShutdown(signal: string) {
-  console.log(`[QUEST] ${signal} received — shutting down gracefully...`);
-  // Save DB immediately — don't wait for HTTP drain.
-  // pm2's default kill_timeout is 1600ms; if WebSocket connections stall httpServer.close(),
-  // pm2 sends SIGKILL before the callback fires and in-memory data is lost.
-  closeDb();
-  httpServer.close(() => {
-    console.log('[QUEST] Server closed.');
-    process.exit(0);
-  });
-  // Force exit after 5s if close stalls
-  setTimeout(() => {
-    process.exit(0);
-  }, 5_000).unref();
+const adminApp = createAdminApp(ctx);
+const adminServer = config.adminHost === '' ? adminApp.listen(config.adminPort, onAdminListening) : adminApp.listen(config.adminPort, config.adminHost, onAdminListening);
+function onAdminListening(): void {
+  console.log(`[quest] admin API on ${config.adminHost || '*'}:${config.adminPort}${config.adminToken === '' ? ' (disabled: no QUEST_ADMIN_TOKEN)' : ''}`);
 }
 
-process.on('SIGINT', () => gracefulShutdown('SIGINT'));
-process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
-process.on('uncaughtException', (err) => {
-  console.error('[QUEST] Uncaught exception:', err);
-  gracefulShutdown('uncaughtException');
-});
-process.on('unhandledRejection', (reason) => {
-  console.error('[QUEST] Unhandled rejection:', reason);
-});
+for (const server of [publicServer, adminServer]) {
+  server.on('error', (err) => {
+    console.error('[quest] server error:', err.message);
+    process.exit(1);
+  });
+}
+
+function shutdown(signal: string): void {
+  console.log(`[quest] ${signal}: shutting down`);
+  let open = 2;
+  const done = (): void => {
+    open -= 1;
+    if (open === 0) {
+      db.close();
+      process.exit(0);
+    }
+  };
+  publicServer.close(done);
+  adminServer.close(done);
+  publicServer.closeAllConnections();
+  adminServer.closeAllConnections();
+}
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));

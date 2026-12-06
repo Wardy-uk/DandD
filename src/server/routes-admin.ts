@@ -1,0 +1,123 @@
+import express from 'express';
+import type { NextFunction, Request, Response } from 'express';
+import { safeEqual } from './auth.ts';
+import type { Ctx } from './db.ts';
+import { checkBody, errorHandler, jsonOnly, parseId, sendBodyError } from './http.ts';
+import {
+  countActivePlayers,
+  createInvite,
+  createReset,
+  listInvites,
+  listPlayers,
+  removePlayer,
+  revokeInvite,
+} from './invites.ts';
+
+export const ADMIN_TOKEN_HEADER = 'x-quest-admin-token';
+export const FUNNEL_HEADER = 'tailscale-funnel-request';
+
+/**
+ * The admin API for NEURO. It runs as its own Express app on its own port and
+ * is never mounted on the public one. Every request needs the admin token;
+ * anything that came through Tailscale Funnel is refused outright.
+ */
+export function createAdminApp(ctx: Ctx): express.Express {
+  const app = express();
+  app.disable('x-powered-by');
+
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    if (req.headers[FUNNEL_HEADER] !== undefined) {
+      res.status(404).json({ error: 'not_found' });
+      return;
+    }
+    const given = req.headers[ADMIN_TOKEN_HEADER];
+    const expected = ctx.config.adminToken;
+    if (expected === '' || typeof given !== 'string' || !safeEqual(given, expected)) {
+      res.status(401).json({ error: 'unauthorised' });
+      return;
+    }
+    next();
+  });
+  app.use(jsonOnly);
+  app.use(express.json({ limit: '16kb' }));
+
+  const link = (token: string): string => `${ctx.config.publicUrl}/invite/${token}`;
+
+  /** For routes that take no body: nothing, or an empty object. */
+  const noBody = (req: Request, res: Response, next: NextFunction): void => {
+    const check = checkBody(req.body, [], true);
+    if (!check.ok) sendBodyError(res, check);
+    else next();
+  };
+
+  app.get('/admin/health', (_req, res) => {
+    res.json({ ok: true, version: ctx.config.version, players: countActivePlayers(ctx) });
+  });
+
+  app.get('/admin/players', (_req, res) => {
+    res.json({ players: listPlayers(ctx) });
+  });
+
+  app.get('/admin/invites', (_req, res) => {
+    res.json({ invites: listInvites(ctx) });
+  });
+
+  app.post('/admin/invites', (req, res) => {
+    const check = checkBody(req.body, ['note'], true);
+    if (!check.ok) {
+      sendBodyError(res, check);
+      return;
+    }
+    const note = check.body.note;
+    if (note !== undefined && (typeof note !== 'string' || [...note].length < 1 || [...note].length > 80)) {
+      res.status(400).json({ error: 'invalid_note', field: 'note', message: 'note must be a string of 1 to 80 characters.' });
+      return;
+    }
+    const { invite, token } = createInvite(ctx, note ?? null);
+    res.status(201).json({ invite, link: link(token) });
+  });
+
+  app.delete('/admin/invites/:id', noBody, (req, res) => {
+    const id = parseId(req.params.id);
+    if (id === null) {
+      res.status(400).json({ error: 'invalid_id' });
+      return;
+    }
+    const result = revokeInvite(ctx, id);
+    if (result === 'not_found') res.status(404).json({ error: 'not_found' });
+    else if (result === 'not_open') res.status(409).json({ error: 'not_open' });
+    else res.json({ ok: true });
+  });
+
+  app.post('/admin/players/:id/reset', noBody, (req, res) => {
+    const id = parseId(req.params.id);
+    if (id === null) {
+      res.status(400).json({ error: 'invalid_id' });
+      return;
+    }
+    const created = createReset(ctx, id);
+    if (!created) {
+      res.status(404).json({ error: 'not_found' });
+      return;
+    }
+    res.status(201).json({ invite: created.invite, link: link(created.token) });
+  });
+
+  app.delete('/admin/players/:id', noBody, (req, res) => {
+    const id = parseId(req.params.id);
+    if (id === null) {
+      res.status(400).json({ error: 'invalid_id' });
+      return;
+    }
+    const result = removePlayer(ctx, id);
+    if (result === 'not_found') res.status(404).json({ error: 'not_found' });
+    else if (result === 'already_removed') res.status(409).json({ error: 'already_removed' });
+    else res.json({ ok: true });
+  });
+
+  app.use((_req, res) => {
+    res.status(404).json({ error: 'not_found' });
+  });
+  app.use(errorHandler);
+  return app;
+}
