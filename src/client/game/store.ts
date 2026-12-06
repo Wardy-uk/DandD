@@ -1,6 +1,10 @@
 // Client-side world state: chunks, adventurers, places and trails, fed by
-// HTTP (initial load, chunk fetches) and the WebSocket (live changes).
+// HTTP (initial load, chunk fetches) and the WebSocket (live changes); plus
+// phase 2: fights, the sheet, graves, piles, dungeons and trades.
 import { BASE, api } from '../api.ts';
+import type { BattleMap } from '../../rules/battlemap.ts';
+import type { FightState } from '../../rules/fight.ts';
+import type { Item } from '../../rules/types.ts';
 import { CHUNK, T, chunkKey, chunkOf, localOf } from '../../world/tiles.ts';
 
 export interface ClientChunk {
@@ -20,9 +24,17 @@ export interface Adventurer {
   player: string;
   x: number;
   y: number;
+  plane: string;
   online: boolean;
   moving: boolean;
   lastSeenAt: string;
+  created: boolean;
+  calling: string | null;
+  level: number | null;
+  hp: number | null;
+  maxHp: number | null;
+  fightId: number | null;
+  resting: boolean;
 }
 
 export interface Place {
@@ -32,6 +44,7 @@ export interface Place {
   x: number;
   y: number;
   start: boolean;
+  shrine?: boolean;
   discoveredAt: string | null;
 }
 
@@ -41,6 +54,138 @@ export interface Region {
   name: string;
   theme: string;
   danger: number;
+}
+
+export type PublicFight = Omit<FightState, 'rng'>;
+
+export interface Grave {
+  id: number;
+  adventurerId: number;
+  plane: string;
+  x: number;
+  y: number;
+  name: string;
+  calling: string;
+  level: number;
+  deeds: { fightsWon: number; kills: number; discovered: number };
+  killedBy: string | null;
+  diedAt: string;
+  items: number;
+  gold: number;
+}
+
+export interface Pile {
+  id: number;
+  ownerId: number;
+  plane: string;
+  x: number;
+  y: number;
+  gold: number;
+  items: number;
+}
+
+export interface GroundItem {
+  id: number;
+  name: string;
+  rarity: string;
+  plane: string;
+  x: number;
+  y: number;
+}
+
+export interface Fallen {
+  id: number;
+  name: string;
+  calling: string | null;
+  level: number | null;
+  diedAt: string;
+  graveId: number | null;
+}
+
+export interface Ability {
+  id: string;
+  name: string;
+  uses: number;
+  text: string;
+  target: 'foe' | 'ally' | 'self' | 'tile';
+  range: number | 'weapon';
+}
+
+export interface Sheet {
+  id: number;
+  name: string;
+  created: boolean;
+  plane: string;
+  fightId: number | null;
+  calling?: string;
+  callingName?: string;
+  deathMode?: 'normal' | 'hardcore';
+  level?: number;
+  xp?: number;
+  xpForLevel?: number;
+  xpForNext?: number | null;
+  hp?: number;
+  baseStats?: Record<string, number>;
+  scars?: string[];
+  skillsChosen?: string[];
+  talents?: Array<{ id: string; name: string; text: string; level: number | null }>;
+  derived?: {
+    stats: Record<string, number>;
+    maxHp: number;
+    guard: { total: number; base: number; agility: number; armour: number; shield: number; talents: number; items: number; inForest: number };
+    speed: number;
+    initiative: number;
+    soak: number;
+    heal: number;
+    save: number;
+    dc: number;
+    aura: number;
+    intercept: boolean;
+    pool: { max: number; left: number };
+    skills: string[];
+    attack: { name: string; cat: string; range: number; hit: number; dice: Array<{ n: number; d: number }>; damage: number; critMin: number };
+  };
+  items?: Item[];
+  gold?: number;
+  goldUnbanked?: number;
+  deeds?: { fightsWon: number; kills: number; discovered: number };
+  pending?: { level: number; stat: boolean; choices: Array<{ id: string; name: string; text: string }> } | null;
+  rest?: { mode: string; passed: boolean; check: { rolls: number[]; total: number; dc: number } | null; startedAt: string; endsAt: string; ms: number; elapsed: number; startHp: number; missing: number } | null;
+  settlement?: { id: string; name: string } | null;
+  safePlace?: string | null;
+  abilities?: Ability[];
+}
+
+export interface TradeSide {
+  advId: number;
+  name: string | null;
+  player: string | null;
+  items: Item[];
+  gold: number;
+  accepted: boolean;
+}
+
+export interface Trade {
+  id: number;
+  sides: [TradeSide, TradeSide];
+}
+
+export interface DungeonInfo {
+  placeId: string;
+  name: string | null;
+  size: number;
+  danger: number;
+  exit: [number, number];
+  groups: Array<{ id: string; x: number; y: number; boss: boolean; count: number }>;
+  chests: Array<{ id: string; x: number; y: number; boss: boolean; opened: boolean }>;
+}
+
+/** What a tap on the map means during my fight turn. */
+export interface FightUi {
+  mode: 'move' | 'attack' | 'ability' | 'help' | 'stabilise' | 'item';
+  ability?: string;
+  target?: 'foe' | 'ally' | 'self' | 'tile';
+  item?: number;
 }
 
 /** Smooth movement between server steps. */
@@ -61,17 +206,33 @@ function decode(b64: string): Uint8Array {
 }
 
 const FETCH_CONCURRENCY = 6;
+export const WORLD = 'world';
 
 export class WorldStore {
   me: { id: number; username: string } | null = null;
   maxAdventurers = 3;
   chunks = new Map<string, ClientChunk>();
+  /** Generated chunks of the plane being shown. */
   generated = new Set<string>();
+  /** Generated overworld chunks, kept while underground. */
+  worldGenerated = new Set<string>();
+  plane = WORLD;
   advs = new Map<number, Adventurer>();
   anims = new Map<number, Anim>();
   places = new Map<string, Place>();
   regions: Region[] = [];
   trails = new Map<number, Array<[number, number]>>();
+  fights = new Map<number, PublicFight>();
+  graves: Grave[] = [];
+  piles: Pile[] = [];
+  ground: GroundItem[] = [];
+  fallen: Fallen[] = [];
+  sheet: Sheet | null = null;
+  trade: Trade | null = null;
+  dungeon: DungeonInfo | null = null;
+  fightUi: FightUi = { mode: 'move' };
+  /** The last fight's results, until dismissed. */
+  fightEnd: { id: number; status: string; results: Array<{ advId: number; name: string; text: string }> } | null = null;
   myAdvId: number | null = null;
   myPath: Array<[number, number]> = [];
   connected = false;
@@ -113,17 +274,45 @@ export class WorldStore {
       places: Place[];
       chunks: Array<[number, number]>;
       regions: Region[];
+      fights: PublicFight[];
+      graves: Grave[];
+      piles: Pile[];
+      ground: GroundItem[];
+      fallen: Fallen[];
     }>('GET', 'world');
     if (r.status !== 200 || !r.data) return false;
     this.me = r.data.you;
     this.maxAdventurers = r.data.maxAdventurers;
     this.advs = new Map(r.data.adventurers.map((a) => [a.id, a]));
     this.places = new Map(r.data.places.map((p) => [p.id, p]));
-    this.generated = new Set(r.data.chunks.map(([cx, cy]) => chunkKey(cx, cy)));
+    this.worldGenerated = new Set(r.data.chunks.map(([cx, cy]) => chunkKey(cx, cy)));
+    if (this.plane === WORLD) this.generated = new Set(this.worldGenerated);
     this.regions = r.data.regions;
+    this.fights = new Map(r.data.fights.map((f) => [f.id, f]));
+    this.graves = r.data.graves;
+    this.piles = r.data.piles;
+    this.ground = r.data.ground;
+    this.fallen = r.data.fallen;
     if (this.myAdvId !== null && !this.advs.has(this.myAdvId)) this.myAdvId = null;
+    const me = this.myAdventurer();
+    if (me && me.plane !== this.plane) void this.setPlane(me.plane);
     this.changed();
     return true;
+  }
+
+  async loadSheet(): Promise<void> {
+    if (this.myAdvId === null) {
+      this.sheet = null;
+      this.changed();
+      return;
+    }
+    const id = this.myAdvId;
+    const r = await api<{ sheet: Sheet; trade: Trade | null }>('GET', `adventurers/${id}/sheet`);
+    if (r.status === 200 && r.data && this.myAdvId === id) {
+      this.sheet = r.data.sheet;
+      this.trade = r.data.trade;
+      this.changed();
+    }
   }
 
   async loadTrails(): Promise<void> {
@@ -142,6 +331,57 @@ export class WorldStore {
     return this.myAdvId === null ? null : (this.advs.get(this.myAdvId) ?? null);
   }
 
+  /** The fight my adventurer is in, if any. */
+  myFight(): PublicFight | null {
+    const me = this.myAdventurer();
+    if (!me || me.fightId === null) return null;
+    return this.fights.get(me.fightId) ?? null;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Planes.
+
+  /** Switches the map between the overworld and a dungeon interior. */
+  async setPlane(plane: string): Promise<void> {
+    this.plane = plane;
+    this.chunks.clear();
+    this.wanted = [];
+    this.fightUi = { mode: 'move' };
+    if (plane === WORLD) {
+      this.dungeon = null;
+      this.generated = new Set(this.worldGenerated);
+      this.changed();
+      return;
+    }
+    this.generated = new Set();
+    await this.loadDungeon();
+  }
+
+  private dungeonTimer: number | null = null;
+
+  /** Exploring underground can reveal groups and chests: refresh at most twice a second. */
+  private scheduleDungeon(): void {
+    if (this.dungeonTimer !== null) return;
+    this.dungeonTimer = window.setTimeout(() => {
+      this.dungeonTimer = null;
+      void this.loadDungeon();
+    }, 500);
+  }
+
+  async loadDungeon(): Promise<void> {
+    if (!this.plane.startsWith('d:')) return;
+    const placeId = this.plane.slice(2);
+    const r = await api<DungeonInfo & { chunks: Array<{ cx: number; cy: number; terrain: string; feature: string; height: string; explored: string }> }>('GET', `dungeon/${placeId}`);
+    if (r.status !== 200 || !r.data || this.plane !== `d:${placeId}`) return;
+    const { chunks, ...info } = r.data;
+    this.dungeon = info;
+    this.generated = new Set(chunks.map((c) => chunkKey(c.cx, c.cy)));
+    for (const c of chunks) {
+      this.chunks.set(chunkKey(c.cx, c.cy), { cx: c.cx, cy: c.cy, terrain: decode(c.terrain), feature: decode(c.feature), height: decode(c.height), explored: decode(c.explored), seen: null });
+    }
+    this.changed();
+  }
+
   // ---------------------------------------------------------------------------
   // Chunks.
 
@@ -154,8 +394,18 @@ export class WorldStore {
     return c ? c.terrain[localOf(y) * CHUNK + localOf(x)] : T.VOID;
   };
 
+  heightAt = (x: number, y: number): number => {
+    const c = this.chunkAt(x, y);
+    return c ? c.height[localOf(y) * CHUNK + localOf(x)] : 4;
+  };
+
+  battleMap(): BattleMap {
+    return { terrainAt: this.terrainAt, heightAt: this.heightAt };
+  }
+
   /** Queue fetches for generated chunks we do not hold yet (nearest first, as given). */
   want(keys: string[]): void {
+    if (this.plane !== WORLD) return;
     // The newest request wins the queue order (it is what is on screen now).
     const fresh = keys.filter((k) => this.generated.has(k) && !this.chunks.has(k) && !this.inflight.has(k));
     if (fresh.length === 0) return;
@@ -179,7 +429,7 @@ export class WorldStore {
     const [cx, cy] = k.split(',').map(Number);
     const q = this.myAdvId !== null ? `?a=${this.myAdvId}` : '';
     const r = await api<{ terrain: string; feature: string; height: string; explored: string; seen?: string }>('GET', `world/chunk/${cx}/${cy}${q}`);
-    if (r.status !== 200 || !r.data) return;
+    if (r.status !== 200 || !r.data || this.plane !== WORLD) return;
     this.chunks.set(k, {
       cx,
       cy,
@@ -194,6 +444,7 @@ export class WorldStore {
 
   /** Switching adventurer changes "seen by me": refetch what we hold. */
   refetchAll(): void {
+    if (this.plane !== WORLD) return;
     const keys = [...this.chunks.keys()];
     this.chunks.clear();
     this.want(keys);
@@ -205,10 +456,12 @@ export class WorldStore {
   handle(msg: Record<string, any>, now: number): void {
     switch (msg.t) {
       case 'chunk':
-        this.generated.add(chunkKey(msg.cx, msg.cy));
+        this.worldGenerated.add(chunkKey(msg.cx, msg.cy));
+        if (this.plane === WORLD) this.generated.add(chunkKey(msg.cx, msg.cy));
         this.changed();
         break;
       case 'explored': {
+        if ((msg.plane ?? WORLD) !== this.plane) break;
         const c = this.chunks.get(chunkKey(msg.cx, msg.cy));
         if (c) {
           const bits = decode(msg.bits);
@@ -218,6 +471,7 @@ export class WorldStore {
             const me = this.advs.get(this.myAdvId);
             if (me && Math.abs(chunkOf(me.x) - msg.cx) <= 1 && Math.abs(chunkOf(me.y) - msg.cy) <= 1) markSeenAround(c, me.x, me.y);
           }
+          if (this.plane !== WORLD) this.scheduleDungeon();
           this.changed();
         }
         break;
@@ -225,21 +479,27 @@ export class WorldStore {
       case 'pos': {
         const a = this.advs.get(msg.id);
         if (!a) break;
-        const cur = this.displayPos(a.id, now);
-        const dist = Math.max(Math.abs(msg.x - cur[0]), Math.abs(msg.y - cur[1]));
-        const stepMs = 1000 / (msg.speed || 4);
-        this.anims.set(a.id, { fx: cur[0], fy: cur[1], tx: msg.x, ty: msg.y, start: now, dur: Math.min(1200, Math.max(stepMs, dist * stepMs)) });
+        const plane = msg.plane ?? WORLD;
+        if (plane === a.plane) {
+          const cur = this.displayPos(a.id, now);
+          const dist = Math.max(Math.abs(msg.x - cur[0]), Math.abs(msg.y - cur[1]));
+          const stepMs = 1000 / (msg.speed || 4);
+          this.anims.set(a.id, { fx: cur[0], fy: cur[1], tx: msg.x, ty: msg.y, start: now, dur: Math.min(1200, Math.max(stepMs, dist * stepMs)) });
+        }
         a.x = msg.x;
         a.y = msg.y;
+        a.plane = plane;
         a.moving = msg.moving;
         if (a.id === this.myAdvId) {
           const i = this.myPath.findIndex(([x, y]) => x === msg.x && y === msg.y);
           if (i >= 0) this.myPath = this.myPath.slice(i + 1);
           if (!msg.moving) this.myPath = [];
-          const t = this.trails.get(a.id) ?? [];
-          const last = t[t.length - 1];
-          if (!last || Math.max(Math.abs(last[0] - a.x), Math.abs(last[1] - a.y)) >= 6 || !msg.moving) t.push([a.x, a.y]);
-          this.trails.set(a.id, t);
+          if (plane === WORLD) {
+            const t = this.trails.get(a.id) ?? [];
+            const last = t[t.length - 1];
+            if (!last || Math.max(Math.abs(last[0] - a.x), Math.abs(last[1] - a.y)) >= 6 || !msg.moving) t.push([a.x, a.y]);
+            this.trails.set(a.id, t);
+          }
         }
         this.changed();
         break;
@@ -250,12 +510,25 @@ export class WorldStore {
           this.changed();
         }
         break;
-      case 'adventurer':
-        this.advs.set(msg.adventurer.id, msg.adventurer);
+      case 'adventurer': {
+        const prev = this.advs.get(msg.adventurer.id);
+        const next = msg.adventurer as Adventurer;
+        if (prev && prev.plane === next.plane && (prev.x !== next.x || prev.y !== next.y)) {
+          const cur = this.displayPos(prev.id, now);
+          this.anims.set(prev.id, { fx: cur[0], fy: cur[1], tx: next.x, ty: next.y, start: now, dur: 350 });
+        }
+        this.advs.set(next.id, next);
+        if (next.id === this.myAdvId && next.plane !== this.plane) void this.setPlane(next.plane);
+        if (next.id === this.myAdvId && next.fightId === null) this.fightUi = { mode: 'move' };
         this.changed();
         break;
+      }
       case 'gone':
         this.advs.delete(msg.id);
+        if (msg.id === this.myAdvId) {
+          this.myAdvId = null;
+          this.sheet = null;
+        }
         this.changed();
         break;
       case 'place':
@@ -263,8 +536,62 @@ export class WorldStore {
         this.notice = `Discovered: ${msg.place.name}`;
         this.changed();
         break;
+      case 'fight': {
+        const f = msg.fight as PublicFight;
+        this.fights.set(f.id, f);
+        const mineNow = this.myFight();
+        if (mineNow && mineNow.id === f.id && f.turn?.id !== `h${this.myAdvId}`) this.fightUi = { mode: 'move' };
+        this.changed();
+        break;
+      }
+      case 'fightEnd': {
+        const ended = this.fights.get(msg.id);
+        this.fights.delete(msg.id);
+        const mineEnded = ended?.combatants.some((c) => c.side === 'hero' && c.advId === this.myAdvId) || msg.results.some((r: { advId: number }) => r.advId === this.myAdvId);
+        if (mineEnded) {
+          this.fightEnd = { id: msg.id, status: msg.status, results: msg.results };
+          this.fightUi = { mode: 'move' };
+          void this.load();
+        }
+        this.changed();
+        break;
+      }
+      case 'sheet':
+        if (msg.sheet && msg.sheet.id === this.myAdvId) {
+          this.sheet = msg.sheet;
+          this.changed();
+        }
+        break;
+      case 'graves':
+        this.graves = msg.graves;
+        this.changed();
+        break;
+      case 'piles':
+        this.piles = msg.piles;
+        this.changed();
+        break;
+      case 'ground':
+        this.ground = msg.ground;
+        this.changed();
+        break;
+      case 'trade':
+        this.trade = msg.trade;
+        this.changed();
+        break;
+      case 'tradeEnd':
+        if (this.trade && this.trade.id === msg.id) this.trade = null;
+        this.notice = msg.reason;
+        this.changed();
+        break;
+      case 'dungeon':
+        if (this.plane === `d:${msg.placeId}`) void this.loadDungeon();
+        break;
+      case 'notice':
+        this.notice = msg.text;
+        this.changed();
+        break;
       case 'error':
-        this.notice = errorText(msg.error);
+        this.notice = errorText(msg.error, msg.message);
         this.changed();
         break;
       default:
@@ -310,21 +637,48 @@ function markSeenAround(c: ClientChunk, x: number, y: number): void {
   }
 }
 
-export function errorText(code: string): string {
-  switch (code) {
-    case 'blocked':
-      return "You can't stand there.";
-    case 'not_generated':
-      return 'That land has not been made yet. Walk closer.';
-    case 'unreachable':
-      return 'No way there from here (yet).';
-    case 'unknown_place':
-      return 'Nobody has found that place yet.';
-    case 'too_fast':
-      return 'Slow down a little.';
-    default:
-      return 'Something went wrong.';
-  }
+const ERRORS: Record<string, string> = {
+  blocked: "You can't stand there.",
+  not_generated: 'That land has not been made yet. Walk closer.',
+  unreachable: 'No way there from here (yet).',
+  unknown_place: 'Nobody has found that place yet.',
+  too_fast: 'Slow down a little.',
+  in_fight: 'Not while you are in a fight.',
+  not_your_turn: 'Wait for your turn.',
+  out_of_reach: 'Too far to move this turn.',
+  no_movement_left: 'No movement left this turn.',
+  already_acted: 'You have used your action this turn.',
+  not_adjacent: 'You need to be next to them.',
+  out_of_range: 'Out of range, or you cannot see them.',
+  invalid_target: 'Not a valid target.',
+  no_uses_left: 'No uses of that left this fight.',
+  no_kit: 'You need a healer’s kit.',
+  needs_melee_weapon: 'That needs a melee weapon.',
+  needs_ranged_weapon: 'That needs a bow or sling.',
+  no_target: 'Nothing there to hit.',
+  already_full: 'Already at full health.',
+  cannot_pray: 'Only Mystics and Paladins pray.',
+  already_resting: 'Already resting.',
+  create_first: 'Finish creating your adventurer first.',
+  no_entrance: 'Stand at a dungeon entrance to go in.',
+  not_at_exit: 'Walk back to the way out first.',
+  too_far: 'Too far away.',
+  not_yours: 'That is not yours to take.',
+  nothing_there: 'Nothing there.',
+  partner_offline: 'They are not online.',
+  already_trading: 'Already in a trade.',
+  not_enough_gold: 'Not enough gold.',
+  equipped: 'Take it off first.',
+  in_trade: 'That is on offer in a trade.',
+  offer_changed: 'The trade fell through: an offer no longer holds.',
+  outside_fight: 'That is outside the fight.',
+  rooted: 'You cannot move this turn.',
+  fight_over: 'The fight is over.',
+};
+
+export function errorText(code: string, message?: string): string {
+  if (message) return message;
+  return ERRORS[code] ?? 'That did not work.';
 }
 
 export function getBitAt(bits: Uint8Array | null, i: number): boolean {

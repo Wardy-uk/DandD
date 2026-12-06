@@ -256,9 +256,20 @@ export function buildChart(store: WorldStore): ChartModel | null {
   // Adventurers' current positions.
   let people = '';
   for (const a of store.advs.values()) {
+    if (a.plane && a.plane !== 'world') continue;
     const mine = a.id === store.myAdvId;
     people += `<circle cx="${a.x + 0.5}" cy="${a.y + 0.5}" r="1.6" fill="${mine ? '#8c2f1c' : '#5b4a7a'}" stroke="${PARCHMENT}" stroke-width="0.5"/>`;
     people += `<text x="${a.x + 3}" y="${a.y + 2}" class="q-person">${esc(a.name)}</text>`;
+  }
+  // Graves (a small cross) and fights going on now (red crossed blades).
+  for (const g of store.graves) {
+    if (g.plane !== 'world') continue;
+    people += `<g transform="translate(${g.x + 0.5} ${g.y + 0.5})"><path d="M0 -2.2V2.2M-1.4 -0.9H1.4" stroke="#3b2f22" stroke-width="0.7"/></g>`;
+    people += `<text x="${g.x + 2.5}" y="${g.y + 2}" class="q-person">${esc(g.name)} (fell)</text>`;
+  }
+  for (const f of store.fights.values()) {
+    if (f.plane !== 'world' || f.status !== 'active') continue;
+    people += `<g transform="translate(${f.cx + 0.5} ${f.cy + 0.5})"><path d="M-2 -2L2 2M2 -2L-2 2" stroke="#8c2f1c" stroke-width="0.8"/></g>`;
   }
 
   const geo = `<g id="q-geo">

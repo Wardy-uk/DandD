@@ -3,7 +3,8 @@
 import { CHUNK, F, T, chunkKey } from '../../world/tiles.ts';
 import { E, N, S, W, featureSprite, tileSprite } from './sprites.ts';
 import type { ClientChunk, WorldStore } from './store.ts';
-import { getBitAt, timeAgo } from './store.ts';
+import { WORLD, getBitAt, timeAgo } from './store.ts';
+import { drawOverlays } from './overlays.ts';
 
 export const ZOOMS = [10, 14, 18, 24, 32, 40, 48];
 
@@ -135,13 +136,25 @@ export class MapRenderer {
     if (more || this.store.animating()) this.requestDraw();
   };
 
+  /**
+   * On a phone the bottom sheet covers the lower part of the map: centre on
+   * the part you can see. Returns device pixels hidden at the bottom.
+   */
+  private hiddenBottom(): number {
+    const side = this.canvas.closest('.game-body')?.querySelector('.side');
+    if (!side || getComputedStyle(side).position !== 'absolute') return 0;
+    const rect = this.canvas.getBoundingClientRect();
+    const covered = Math.max(0, rect.bottom - side.getBoundingClientRect().top);
+    return Math.min(rect.height * 0.75, covered) * (this.canvas.width / Math.max(1, rect.width));
+  }
+
   /** Visible tile range, and a request for any chunks we are missing. */
   private view(): { x0: number; y0: number; x1: number; y1: number; ts: number; ox: number; oy: number } {
     const ts = this.tile;
     const W_ = this.canvas.width;
     const H_ = this.canvas.height;
     const ox = Math.round(W_ / 2 - this.camX * ts);
-    const oy = Math.round(H_ / 2 - this.camY * ts);
+    const oy = Math.round((H_ - this.hiddenBottom()) / 2 - this.camY * ts);
     const x0 = Math.floor(-ox / ts) - 1;
     const y0 = Math.floor(-oy / ts) - 1;
     const x1 = Math.ceil((W_ - ox) / ts) + 1;
@@ -187,10 +200,14 @@ export class MapRenderer {
       const spr = featureSprite(f, ts);
       if (spr) g.drawImage(spr, ox + x * ts - ts / 2, oy + y * ts - ts / 2);
     }
-    this.drawFrontier(cx0 - 1, cy0 - 1, cx1 + 1, cy1 + 1, ts, ox, oy);
-    this.drawPlaces(ts, ox, oy);
+    if (this.store.plane === WORLD) {
+      this.drawFrontier(cx0 - 1, cy0 - 1, cx1 + 1, cy1 + 1, ts, ox, oy);
+      this.drawPlaces(ts, ox, oy);
+    }
+    drawOverlays(this.g, this.store, ts, ox, oy, 'under');
     this.drawPath(ts, ox, oy, now);
     this.drawAdventurers(ts, ox, oy, now);
+    drawOverlays(this.g, this.store, ts, ox, oy, 'over');
   }
 
   private drawChunk(c: ClientChunk, x0: number, y0: number, x1: number, y1: number, ts: number, ox: number, oy: number, features: Array<[number, number, number]>): void {
@@ -352,6 +369,7 @@ export class MapRenderer {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const list = [...this.store.advs.values()].sort((a, b) => (a.id === this.store.myAdvId ? 1 : b.id === this.store.myAdvId ? -1 : 0));
     for (const a of list) {
+      if ((a.plane ?? WORLD) !== this.store.plane) continue;
       const [x, y] = this.store.displayPos(a.id, now);
       const sx = ox + (x + 0.5) * ts;
       const sy = oy + (y + 0.5) * ts;
@@ -383,7 +401,14 @@ export class MapRenderer {
       g.strokeText(label, sx, sy - r - 3 * dpr);
       g.fillStyle = a.online ? '#e9e6df' : '#a7a39a';
       g.fillText(label, sx, sy - r - 3 * dpr);
-      if (!a.online) {
+      if (a.created && a.hp !== null && a.maxHp !== null && (a.fightId !== null || a.hp < a.maxHp)) {
+        const w = r * 2.2;
+        g.fillStyle = 'rgba(0,0,0,0.6)';
+        g.fillRect(sx - w / 2, sy + r + 2 * dpr, w, 4 * dpr);
+        g.fillStyle = a.hp / a.maxHp > 0.5 ? '#7fc47a' : a.hp / a.maxHp > 0.25 ? '#e0a44a' : '#e0614a';
+        g.fillRect(sx - w / 2, sy + r + 2 * dpr, (w * Math.max(0, a.hp)) / a.maxHp, 4 * dpr);
+      }
+      if (!a.online && a.fightId === null) {
         g.font = `${Math.round(11 * dpr)}px Inter, system-ui, sans-serif`;
         g.textBaseline = 'top';
         const sub = `last here ${timeAgo(a.lastSeenAt, Date.now())}`;

@@ -6,8 +6,11 @@ import { regionOfTile } from '../../world/tiles.ts';
 import { ChartView } from './ChartView.tsx';
 import { MapView } from './MapView.tsx';
 import { Connection } from './net.ts';
-import { WorldStore, direction, timeAgo } from './store.ts';
+import { WORLD, WorldStore, direction, timeAgo } from './store.ts';
 import type { Adventurer, Place } from './store.ts';
+import { CreateCharacter, FightEndCard, FightHud, HpBar, RestBar, RestMini, SheetView, ShopView, TradeView } from './panels.tsx';
+import { combatantAt, fightView } from './overlays.ts';
+import { chebyshev } from '../../rules/battlemap.ts';
 
 const NAME_RE = /^[\p{L} '’-]+$/u;
 const STORAGE_KEY = 'quest.adventurer';
@@ -44,6 +47,7 @@ export function GameScreen({ player, onSignedOut }: { player: Player; onSignedOu
   const [view, setView] = useState<'tiles' | 'chart'>('tiles');
   const [sheetOpen, setSheetOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [panel, setPanel] = useState<'main' | 'sheet' | 'shop'>('main');
 
   const signedOutRef = useRef(onSignedOut);
   signedOutRef.current = onSignedOut;
@@ -61,8 +65,15 @@ export function GameScreen({ player, onSignedOut }: { player: Player; onSignedOu
     remember(id);
     conn.send({ t: 'play', id });
     store.refetchAll();
+    store.sheet = null;
+    void store.loadSheet();
     store.changed();
   };
+
+  // The sheet follows the adventurer being played (and reloads after a reconnect).
+  useEffect(() => {
+    if (store.myAdvId !== null && (!store.sheet || store.sheet.id !== store.myAdvId)) void store.loadSheet();
+  }, [version]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Pick an adventurer automatically when there is exactly one obvious choice.
   const mine = store.mine();
@@ -89,9 +100,64 @@ export function GameScreen({ player, onSignedOut }: { player: Player; onSignedOu
   };
 
   const me = store.myAdventurer();
+  const send = (msg: Record<string, unknown>) => conn.send(msg);
+  const inFight = me?.fightId != null && store.myFight() !== null;
+  useEffect(() => {
+    if (store.plane !== WORLD && view === 'chart') setView('tiles');
+  }, [store.plane, view]);
+
   const onTap = (x: number, y: number) => {
     if (!me) return;
-    conn.send({ t: 'move', x, y });
+    const fv = fightView(store);
+    if (!fv) {
+      conn.send({ t: 'move', x, y });
+      return;
+    }
+    if (!fv.myTurn) {
+      store.notice = 'Wait for your turn.';
+      store.changed();
+      return;
+    }
+    const ui = store.fightUi;
+    const c = combatantAt(fv.fight, x, y);
+    const meC = fv.fight.combatants.find((k) => k.id === fv.meId);
+    const reset = () => {
+      store.fightUi = { mode: 'move' };
+      store.changed();
+    };
+    const attack = (id: string) => {
+      const t = fv.fight.combatants.find((k) => k.id === id);
+      const far = !!(t && meC && chebyshev(t.x, t.y, meC.x, meC.y) > 1);
+      const melee = store.sheet?.derived?.attack.cat === 'melee';
+      conn.send({ t: 'fight', a: 'attack', target: id, ...(far && melee ? { thrown: true } : {}) });
+    };
+    if (ui.mode === 'attack') {
+      if (c && fv.targets.includes(c.id)) attack(c.id);
+      reset();
+      return;
+    }
+    if (ui.mode === 'ability') {
+      if (ui.target === 'tile') conn.send({ t: 'fight', a: 'ability', ability: ui.ability, x, y });
+      else if (c) conn.send({ t: 'fight', a: 'ability', ability: ui.ability, target: c.id });
+      reset();
+      return;
+    }
+    if (ui.mode === 'help' || ui.mode === 'stabilise') {
+      if (c) conn.send({ t: 'fight', a: ui.mode, target: c.id });
+      reset();
+      return;
+    }
+    if (ui.mode === 'item') {
+      if (c) conn.send({ t: 'fight', a: 'item', item: ui.item, ...(c.id === fv.meId ? {} : { target: c.id }) });
+      reset();
+      return;
+    }
+    if (c && fv.targets.includes(c.id)) attack(c.id);
+    else if (fv.stops.some(([sx, sy]) => sx === x && sy === y)) conn.send({ t: 'fight', a: 'move', x, y });
+    else {
+      store.notice = 'Out of reach this turn.';
+      store.changed();
+    }
   };
 
   return (
@@ -102,7 +168,7 @@ export function GameScreen({ player, onSignedOut }: { player: Player; onSignedOu
           <button type="button" className={view === 'tiles' ? 'is-on' : ''} aria-pressed={view === 'tiles'} onClick={() => setView('tiles')}>
             Map
           </button>
-          <button type="button" className={view === 'chart' ? 'is-on' : ''} aria-pressed={view === 'chart'} onClick={() => setView('chart')}>
+          <button type="button" className={view === 'chart' ? 'is-on' : ''} aria-pressed={view === 'chart'} disabled={store.plane !== WORLD} title={store.plane !== WORLD ? 'No chart below ground' : undefined} onClick={() => setView('chart')}>
             Chart
           </button>
         </div>
@@ -126,14 +192,40 @@ export function GameScreen({ player, onSignedOut }: { player: Player; onSignedOu
               <CreateAdventurer store={store} onCreated={play} />
             </div>
           ) : null}
+          {me && !me.created ? (
+            <div className="overlay-panel panel">
+              <CreateCharacter store={store} adv={me} onDone={() => store.changed()} />
+            </div>
+          ) : null}
+          <FightEndCard store={store} />
+          {store.trade ? (
+            <div className="trade-wrap panel">
+              <TradeView store={store} send={send} />
+            </div>
+          ) : null}
         </main>
-        <aside className={`side ${sheetOpen ? 'is-open' : ''}`} aria-label="Adventurers and places">
+        <aside className={`side ${sheetOpen || inFight ? 'is-open' : ''}${panel !== 'main' ? ' is-full' : ''}${inFight ? ' in-fight' : ''}`} aria-label="Adventurers and places">
           <button type="button" className="sheet-handle" aria-expanded={sheetOpen} onClick={() => setSheetOpen((o) => !o)}>
             <span className="grip" aria-hidden="true" />
             <Readout me={me} store={store} />
           </button>
           <div className="side-content">
+            {panel === 'sheet' ? (
+              <SheetView store={store} send={send} onClose={() => setPanel('main')} />
+            ) : panel === 'shop' ? (
+              <ShopView store={store} onClose={() => setPanel('main')} />
+            ) : inFight ? (
+              <>
+                <Readout me={me} store={store} wide />
+                <FightHud store={store} send={send} />
+                <button type="button" className="button button-quiet" onClick={() => setPanel('sheet')}>
+                  Character sheet
+                </button>
+              </>
+            ) : (
+              <>
             <Readout me={me} store={store} wide />
+            {me?.created ? <Actions store={store} me={me} send={send} onPanel={(p) => setPanel(p)} /> : null}
             <Adventurers store={store} me={me} onPlay={play} />
             <Others store={store} me={me} />
             <Places
@@ -144,6 +236,8 @@ export function GameScreen({ player, onSignedOut }: { player: Player; onSignedOu
                 setSheetOpen(false);
               }}
             />
+              </>
+            )}
           </div>
         </aside>
       </div>
@@ -155,14 +249,26 @@ function Readout({ me, store, wide }: { me: Adventurer | null; store: WorldStore
   if (!me) return <span className={wide ? 'readout readout-wide' : 'readout'}>No adventurer chosen</span>;
   const region = store.regions.find((r) => r.rx === regionOfTile(me.x) && r.ry === regionOfTile(me.y));
   const start = [...store.places.values()].find((p) => p.start);
+  const sheet = store.sheet && store.sheet.id === me.id ? store.sheet : null;
+  const below = me.plane !== WORLD;
+  const fv = fightView(store);
   return (
     <span className={wide ? 'readout readout-wide' : 'readout'}>
-      <span className="readout-name">{me.name}</span>
-      <span className="readout-pos">
-        {me.x}, {me.y}
-        {region ? ` · ${region.name} (${region.theme}, danger ${region.danger})` : ''}
+      <span className="readout-name">
+        {me.name}
+        <span className="readout-sub">{me.created ? ` Level ${me.level} ${sheet?.callingName ?? me.calling ?? ''}` : ' Not created yet'}</span>
       </span>
-      {start ? <span className="readout-home">{start.name}: {distanceText(me, start)}</span> : null}
+      {me.created && me.hp !== null && me.maxHp !== null ? <HpBar hp={me.hp} max={me.maxHp} /> : null}
+      {fv ? (
+        <span className="readout-pos">{fv.myTurn ? <strong className="your-turn">Your turn</strong> : `Fighting, round ${fv.fight.round}`}</span>
+      ) : (
+        <span className="readout-pos">
+          {below ? `Below ground: ${store.dungeon?.name ?? 'a dungeon'} (danger ${store.dungeon?.danger ?? 'not known yet'})` : `${me.x}, ${me.y}${region ? ` · ${region.name} (${region.theme}, danger ${region.danger})` : ''}`}
+        </span>
+      )}
+      {!fv && start && !below && wide ? <span className="readout-home">{start.name}: {distanceText(me, start)}</span> : null}
+      {sheet?.rest && !wide ? <RestMini store={store} /> : null}
+      {sheet?.pending && !fv ? <span className="level-banner">Level {sheet.pending.level}: a talent to choose</span> : null}
     </span>
   );
 }
@@ -178,7 +284,8 @@ function Adventurers({ store, me, onPlay }: { store: WorldStore; me: Adventurer 
             <span className="list-main">
               <span className="list-title">{a.name}</span>
               <span className="muted small">
-                {a.x}, {a.y}
+                {a.created ? `Level ${a.level} ${a.calling}` : 'Not created yet'}
+                {a.plane !== WORLD ? ' · below ground' : ` · ${a.x}, ${a.y}`}
               </span>
             </span>
             {a.id === me?.id ? (
@@ -192,9 +299,113 @@ function Adventurers({ store, me, onPlay }: { store: WorldStore; me: Adventurer 
         ))}
       </ul>
       {mine.length > 0 && mine.length < store.maxAdventurers ? <CreateAdventurer store={store} onCreated={onPlay} compact /> : null}
+      {store.fallen.length ? (
+        <>
+          <h3 className="fallen-head">Fallen</h3>
+          <ul className="list">
+            {store.fallen.map((f) => (
+              <li key={f.id}>
+                <span className="list-main">
+                  <span className="list-title muted">{f.name}</span>
+                  <span className="small muted">
+                    Level {f.level ?? '?'} {f.calling ?? ''}, died {timeAgo(f.diedAt, Date.now())}
+                  </span>
+                </span>
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : null}
     </section>
   );
 }
+
+/** What you can do where you stand: rest, the town, dungeons, loot, trade, join a fight. */
+function Actions({ store, me, send, onPanel }: { store: WorldStore; me: Adventurer; send: (m: Record<string, unknown>) => void; onPanel: (p: 'sheet' | 'shop') => void }) {
+  const sheet = store.sheet && store.sheet.id === me.id ? store.sheet : null;
+  const near = (x: number, y: number, plane: string) => plane === me.plane && chebyshev(x, y, me.x, me.y) <= 1;
+  const dungeonHere = me.plane === WORLD ? [...store.places.values()].find((p) => p.kind === 'dungeon' && near(p.x, p.y, WORLD)) : undefined;
+  const atExit = store.dungeon && me.plane !== WORLD && chebyshev(store.dungeon.exit[0], store.dungeon.exit[1], me.x, me.y) <= 1;
+  const piles = store.piles.filter((p) => near(p.x, p.y, p.plane));
+  const graves = store.graves.filter((g) => near(g.x, g.y, g.plane) && (g.items > 0 || g.gold > 0));
+  const chests = store.dungeon ? store.dungeon.chests.filter((c) => !c.opened && near(c.x, c.y, me.plane)) : [];
+  const ground = store.ground.filter((g) => near(g.x, g.y, g.plane));
+  const traders = [...store.advs.values()].filter((a) => a.id !== me.id && a.created && a.online && a.fightId === null && a.plane === me.plane && (chebyshev(a.x, a.y, me.x, me.y) <= 1 || (sheet?.settlement && chebyshev(a.x, a.y, me.x, me.y) <= 14)));
+  const fights = [...store.fights.values()].filter((f) => f.status === 'active' && f.plane === me.plane && f.combatants.some((c) => c.status === 'up' && chebyshev(c.x, c.y, me.x, me.y) <= 10));
+  const full = me.hp !== null && me.maxHp !== null && me.hp >= me.maxHp && (sheet?.derived?.pool.left ?? 0) >= (sheet?.derived?.pool.max ?? 0);
+  const canPray = sheet?.calling === 'mystic' || sheet?.calling === 'paladin';
+  return (
+    <section className="side-section actions">
+      <RestBar store={store} send={send} />
+      <div className="action-grid">
+        <button type="button" className="button button-quiet" onClick={() => onPanel('sheet')}>
+          Sheet{sheet?.pending ? ' (level up!)' : ''}
+        </button>
+        {sheet?.settlement ? (
+          <button type="button" className="button button-quiet" onClick={() => onPanel('shop')}>
+            Shop and healer
+          </button>
+        ) : null}
+        {!sheet?.rest ? (
+          <>
+            <button type="button" className="button button-quiet" disabled={full} onClick={() => send({ t: 'rest', mode: 'plain' })}>
+              Rest
+            </button>
+            <button type="button" className="button button-quiet" disabled={full} onClick={() => send({ t: 'rest', mode: 'meditate' })}>
+              Meditate
+            </button>
+            {canPray ? (
+              <button type="button" className="button button-quiet" disabled={full} onClick={() => send({ t: 'rest', mode: 'pray' })}>
+                Pray
+              </button>
+            ) : null}
+          </>
+        ) : null}
+        {dungeonHere ? (
+          <button type="button" className="button" onClick={() => send({ t: 'enter' })}>
+            Enter {dungeonHere.name}
+          </button>
+        ) : null}
+        {atExit ? (
+          <button type="button" className="button" onClick={() => send({ t: 'leave' })}>
+            Climb out
+          </button>
+        ) : null}
+        {piles.map((p) => (
+          <button key={`p${p.id}`} type="button" className="button" onClick={() => send({ t: 'loot', kind: 'pile', id: p.id })}>
+            Pick up what you dropped ({p.gold} gold, {p.items} items)
+          </button>
+        ))}
+        {graves.map((g) => (
+          <button key={`g${g.id}`} type="button" className="button" onClick={() => send({ t: 'loot', kind: 'grave', id: g.id })}>
+            Search the body of {g.name}
+          </button>
+        ))}
+        {chests.map((c) => (
+          <button key={c.id} type="button" className="button" onClick={() => send({ t: 'chest', id: c.id })}>
+            Open the {c.boss ? 'great ' : ''}chest
+          </button>
+        ))}
+        {ground.map((g) => (
+          <button key={`i${g.id}`} type="button" className="button button-quiet" onClick={() => send({ t: 'pickup', item: g.id })}>
+            Pick up {g.name}
+          </button>
+        ))}
+        {traders.map((a) => (
+          <button key={`t${a.id}`} type="button" className="button button-quiet" onClick={() => send({ t: 'trade', a: 'open', with: a.id })}>
+            Trade with {a.name}
+          </button>
+        ))}
+        {fights.map((f) => (
+          <button key={`f${f.id}`} type="button" className="button button-danger" onClick={() => send({ t: 'join', fight: f.id })}>
+            Join the fight nearby
+          </button>
+        ))}
+      </div>
+    </section>
+  );
+}
+
 
 function CreateAdventurer({ store, onCreated, compact }: { store: WorldStore; onCreated: (id: number) => void; compact?: boolean }) {
   const [name, setName] = useState('');
@@ -252,7 +463,8 @@ function Others({ store, me }: { store: WorldStore; me: Adventurer | null }) {
               </span>
               <span className="muted small">
                 {a.online ? 'Online' : `Last here ${timeAgo(a.lastSeenAt, now)}`}
-                {me ? ` · ${distanceText(me, a)}` : ''}
+                {a.fightId !== null ? ' · fighting' : ''}
+                {me ? (a.plane !== me.plane ? (a.plane === WORLD ? ' · above ground' : ' · below ground') : ` · ${distanceText(me, a)}`) : ''}
               </span>
             </span>
           </li>
