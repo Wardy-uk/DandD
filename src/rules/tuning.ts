@@ -1,0 +1,133 @@
+// Every tunable number in the rules, in one place. Change balance here, then
+// run the balance simulation (src/rules/balance.test.ts) and record what it
+// measured next to the constant you changed.
+
+// ---------------------------------------------------------------------------
+// Characters.
+
+export const POINT_BUY_TOTAL = 6;
+export const START_STAT_MAX = 3;
+export const STAT_MAX = 6;
+export const SKILL_PICKS = 2;
+export const TRAINED_BONUS = 2;
+export const PROFICIENT_BONUS = 2;
+export const BASE_SPEED = 6;
+export const BASE_GUARD = 10;
+/** HP = HP_BASE + HP_PER_MIGHT x Might at level 1, then HP_PER_LEVEL + Might per level. */
+export const HP_BASE = 10;
+export const HP_PER_MIGHT = 2;
+export const HP_PER_LEVEL = 5;
+export const MAX_LEVEL = 10;
+/** Levels that also give a stat point. */
+export const STAT_POINT_LEVELS: readonly number[] = [3, 6, 9];
+
+export const DIFFICULTY = { easy: 8, normal: 12, hard: 16, heroic: 20 } as const;
+
+/**
+ * Total XP needed to reach each level (index = level). The spec's target is
+ * roughly one level per 3 to 5 sessions of 10 to 60 minutes early on, slower
+ * later. A session meets about 4 to 6 fights (ENCOUNTER_* below) worth about
+ * 25 to 40 XP each in the starting band, so level 2 lands in session 2 to 4.
+ * That is an estimate from the constants, not yet measured in real play.
+ */
+export const XP_FOR_LEVEL: readonly number[] = [0, 0, 400, 1000, 1900, 3200, 5000, 7500, 11000, 16000, 23000];
+
+/** First to discover a place earns this, plus DISCOVERY_XP_PER_DANGER x region danger. */
+export const DISCOVERY_XP: Record<string, number> = { settlement: 25, dungeon: 40, ruin: 30, landmark: 20 };
+export const DISCOVERY_XP_PER_DANGER = 5;
+/** Trained in Lore: discoveries are worth this much more. */
+export const LORE_DISCOVERY_MULT = 1.5;
+
+// ---------------------------------------------------------------------------
+// Fights.
+
+/** Tiles from the fight's centre that make up its battle map. */
+export const FIGHT_RADIUS = 14;
+/** A created adventurer this close (Chebyshev) to the start of a fight is in it, and can join it later. */
+export const JOIN_RANGE = 10;
+/** Cover from trees and walls. */
+export const COVER_GUARD = 2;
+export const BRACE_GUARD = 2;
+export const WARD_GUARD = 2;
+/** Movement cost per terrain class. Diagonal steps cost the same as straight ones. */
+export const MOVE_COST_DIFFICULT = 2;
+export const MOVE_COST_WATER = 3;
+/** Healing potions by rarity: dice + flat. Usable in a fight (takes your action) or out of one. */
+export const POTION_TIERS = {
+  common: { name: 'Healing potion', n: 2, d: 4, flat: 2 },
+  uncommon: { name: 'Greater healing potion', n: 4, d: 4, flat: 4 },
+  rare: { name: 'Superior healing potion', n: 6, d: 4, flat: 6 },
+  legendary: { name: 'Supreme healing potion', n: 10, d: 4, flat: 10 },
+} as const;
+/** After the last foe falls, standing allies get this many rounds to stabilise anyone still down. */
+export const AFTERMATH_ROUNDS = 2;
+/** A fleeing monster that ends its turn this far from every standing adventurer is gone. */
+export const MONSTER_ESCAPE_DISTANCE = 10;
+/** Pause between automated steps (monster turns, defend turns), so players can watch them. */
+export const AUTO_STEP_MS = 700;
+/** A player with no live connection for this long has left: their adventurer defends. */
+export const LEFT_AFTER_MS = 30_000;
+/** Round log kept in the fight state. */
+export const LOG_KEEP = 80;
+/** Monster HP grows by this fraction for each danger point above the bottom of its band. */
+export const MONSTER_HP_PER_DANGER = 0.12;
+
+// ---------------------------------------------------------------------------
+// Encounters while travelling (overworld).
+
+/**
+ * Chance of an encounter per tile walked: ENCOUNTER_BASE + ENCOUNTER_PER_DANGER x danger,
+ * times the terrain multiplier. At danger 1 on grass that is one fight per
+ * roughly 330 tiles after the grace (about 90 seconds of walking).
+ */
+export const ENCOUNTER_BASE = 0.0022;
+export const ENCOUNTER_PER_DANGER = 0.0008;
+/** No encounter in the first this-many tiles after a fight, a rest or a settlement. */
+export const ENCOUNTER_GRACE_STEPS = 30;
+/** Trained in Survival: fewer encounters. */
+export const SURVIVAL_ENCOUNTER_MULT = 0.75;
+/** Monsters appear between these distances (tiles) from the adventurer. */
+export const SPAWN_MIN = 5;
+export const SPAWN_MAX = 7;
+/** Dungeon monster groups notice an adventurer this close, with line of sight. */
+export const GROUP_SIGHT = 5;
+/** Cleared dungeon groups come back after this long (bosses after DUNGEON_BOSS_RESTOCK_MS). */
+export const DUNGEON_RESTOCK_MS = 24 * 3600_000;
+export const DUNGEON_BOSS_RESTOCK_MS = 72 * 3600_000;
+/** Dungeons are this much more dangerous than the region around them. */
+export const DUNGEON_DANGER_BONUS = 1;
+
+// ---------------------------------------------------------------------------
+// Rest and settlements.
+
+/**
+ * Rest heals over real time in proportion to missing HP: REST_MS_PER_HP per
+ * missing hit point, never longer than REST_MAX_MS (so a level 10 adventurer
+ * at 5 HP is not stuck for minutes; the rate rises instead).
+ */
+export const REST_MS_PER_HP = 2500;
+export const REST_MAX_MS = 90_000;
+/** Meditating (anyone) or praying (Mystics) on a passed Spirit check speeds a rest up by these factors. */
+export const MEDITATE_MULT = 1.5;
+export const PRAY_MULT = 2;
+/** The Spirit check for meditating or praying. */
+export const REST_CHECK_DC = 12;
+/**
+ * Chance a rest outside a settlement is interrupted, per full minute of rest
+ * (scaled by the rest's length): (REST_INTERRUPT_BASE + REST_INTERRUPT_PER_DANGER x danger) per minute.
+ */
+export const REST_INTERRUPT_BASE = 0.12;
+export const REST_INTERRUPT_PER_DANGER = 0.04;
+/** The healer heals you fully and safely, at once, for this fee. */
+export const HEALER_HEAL_PRICE = 5;
+/** Removing one scar. Steep on purpose: several sessions of gold. */
+export const SCAR_REMOVAL_PRICE = 250;
+/** Shops buy loot at this fraction of its value. */
+export const SELL_FRACTION = 0.4;
+/** Trained in Persuade: buy this much cheaper and sell this much dearer. */
+export const PERSUADE_DISCOUNT = 0.1;
+export const START_GOLD = 15;
+export const POTION_PRICE = 20;
+export const KIT_PRICE = 15;
+/** A shrine counts as visited from this close (tiles). */
+export const SHRINE_RANGE = 2;
