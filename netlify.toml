@@ -1,0 +1,6 @@
+# Quest v2 is served from pi-apps (Express serves the client under /quest).
+# The old Netlify site (quest-dandd, dandd.nickward.co.uk) only redirects there now.
+# No build: if Netlify ever builds this repo, it publishes the redirect folder as-is.
+[build]
+  command = "echo 'Quest v2 runs on pi-apps; this site only redirects'"
+  publish = "netlify-redirect"
