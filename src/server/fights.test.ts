@@ -27,6 +27,11 @@ describe('starting, joining and leaving fights', () => {
   const ada = hero(game, p1, 'Ada');
   const kes = hero(game, p2, 'Kes');
   const late = hero(game, p3, 'Lark');
+  // 3b: only adventurers being played (a live connection) are pulled into a fight.
+  for (const [p, a] of [[p1, ada], [p2, kes], [p3, late]] as const) {
+    game.playerConnection(p, 1);
+    game.attach(a.id, 1);
+  }
   const [wx, wy] = wildTile(game);
 
   test('a fight starts with every created adventurer in range; far ones are not in it', () => {
@@ -59,7 +64,11 @@ describe('starting, joining and leaving fights', () => {
     assert.ok(s.pending.includes(`h${late.id}`));
     assert.equal(s.order.includes(`h${late.id}`), false);
     const round = s.round;
-    // Everyone has been offline for longer than LEFT_AFTER_MS, so the engine plays it out.
+    // Everyone goes offline for longer than LEFT_AFTER_MS, so the engine plays it out.
+    for (const [p, a] of [[p1, ada], [p2, kes], [p3, late]] as const) {
+      game.attach(a.id, -1);
+      game.playerConnection(p, -1);
+    }
     env.clock.advance(LEFT_AFTER_MS);
     runUntil(env, game, () => s.round > round || s.status !== 'active');
     if (s.status === 'active') assert.ok(s.order.includes(`h${late.id}`));

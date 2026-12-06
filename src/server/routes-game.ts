@@ -120,7 +120,7 @@ export function gameRouter(ctx: Ctx, game: Game): express.Router {
       res.json(r);
       return;
     }
-    const status = r.error === 'in_fight' || r.error === 'already_created' || r.error === 'not_enough_gold' ? 409 : 400;
+    const status = r.error === 'in_fight' || r.error === 'already_created' || r.error === 'not_enough_gold' || r.error === 'duplicate_target' ? 409 : 400;
     res.status(status).json({ error: r.error, ...(r.message ? { message: r.message } : {}), ...(r.field ? { field: r.field } : {}) });
   };
 
@@ -147,7 +147,7 @@ export function gameRouter(ctx: Ctx, game: Game): express.Router {
       return;
     }
     // Seen by a player: worth rewording (in the background, when the budget allows).
-    if (news.source === 'template') game.naming.queueNews(town.id, town.name, news.day, news.lines);
+    if (news.source === 'template') game.naming.queueNews(town.id, town.name, news.day, news.stable);
     res.json({ place: { id: town.id, name: town.name, kind: town.kind }, day: news.day, lines: news.lines, source: news.source });
   }));
 

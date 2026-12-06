@@ -4,7 +4,14 @@
 // (gold, maybe an item, from the loot tables, capped by danger), a gallows or
 // a ring of stones a piece of lore and a lead to a real place nearby. Rules
 // only: no AI cost to generate. Caves, stones, gallows and wrecks may also
-// have a guardian on the day (life.ts).
+// have a guardian on the day (life.ts); a guarded cache pays only once that
+// day's guardian has been beaten. Every find is once per PLAYER, so a second
+// adventurer of the same player cannot farm it.
+/** A guardian beaten this close (tiles) to its site lets the winners at the cache at once. */
+const GUARD_NEAR = 4;
+import type { FightState } from '../rules/fight.ts';
+import { dayOf } from '../rules/jobs.ts';
+import { siteGuarded } from '../rules/life.ts';
 import { lootItem, makeItem, rollRarity } from '../rules/items.ts';
 import type { ItemSpec } from '../rules/items.ts';
 import { SITE_CACHE_GOLD_BASE, SITE_CACHE_GOLD_PER_DANGER, SITE_LORE_XP } from '../rules/tuning.ts';
@@ -31,14 +38,42 @@ const LORE: Record<string, readonly string[]> = {
 export class SiteManager {
   private game: Game;
 
+  /** Guardians beaten today ("siteId:day"). In memory, like the guardians themselves (a restart brings them back). */
+  private beaten = new Set<string>();
+
   constructor(game: Game) {
     this.game = game;
     game.hooks.arrive.push((a, placeId) => this.onArrive(a, placeId));
+    game.hooks.fightEnd.push((s) => this.onFightEnd(s));
   }
 
-  /** Whether this adventurer has already had this site's find. */
+  /** Whether any adventurer of this adventurer's player has already had this site's find. */
   found(advId: number, placeId: string): boolean {
-    return this.game.ctx.db.prepare('SELECT 1 FROM site_finds WHERE adventurer_id = ? AND place_id = ?').get(advId, placeId) !== undefined;
+    return (
+      this.game.ctx.db
+        .prepare('SELECT 1 FROM site_finds f JOIN adventurers a ON a.id = f.adventurer_id WHERE f.place_id = ? AND a.player_id = (SELECT player_id FROM adventurers WHERE id = ?)')
+        .get(placeId, advId) !== undefined
+    );
+  }
+
+  /** Whether the site has a guardian today that nobody has beaten yet. */
+  guarded(placeId: string): boolean {
+    const day = dayOf(this.game.ctx.clock().getTime());
+    return siteGuarded(this.game.seed, placeId, day) && !this.beaten.has(`${placeId}:${day}`);
+  }
+
+  /** A site's guardian beaten: noted for today, and winners standing by the cache get it now. */
+  private onFightEnd(s: FightState): void {
+    if (s.source.kind !== 'roam' || s.source.siteId === null || s.status !== 'won') return;
+    const siteId = s.source.siteId;
+    this.beaten.add(`${siteId}:${dayOf(this.game.ctx.clock().getTime())}`);
+    const p = this.game.placeInfo(siteId);
+    if (!p) return;
+    for (const c of s.combatants) {
+      if (c.side !== 'hero' || c.status !== 'up') continue;
+      const a = this.game.adv(c.advId as number);
+      if (a && a.plane === 'world' && Math.max(Math.abs(a.x - p.x), Math.abs(a.y - p.y)) <= GUARD_NEAR) this.onArrive(a, siteId);
+    }
   }
 
   /** @internal Arriving at a site: the find, once per adventurer. */
@@ -47,6 +82,10 @@ export class SiteManager {
     const p = this.game.placeInfo(placeId);
     if (!p || !['cave', 'wreck', 'gallows', 'stones'].includes(p.kind)) return;
     if (this.found(a.id, placeId)) return;
+    if ((p.kind === 'cave' || p.kind === 'wreck') && this.guarded(placeId)) {
+      this.game.dm.addLine([a], 'system', null, `Something guards ${p.name}. Whatever is hidden here stays hidden until it is dealt with.`, placeId);
+      return;
+    }
     const danger = regionDanger(regionOfTile(p.x), regionOfTile(p.y));
     const db = this.game.ctx.db;
     const nowIso = this.game.ctx.clock().toISOString();

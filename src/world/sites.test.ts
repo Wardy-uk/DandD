@@ -145,7 +145,7 @@ describe('sites keep the connectivity proof', () => {
     const t = c.terrain.slice();
     const r = patchSites(5, 0, 0, t, c.feature.slice());
     if (!anySite) {
-      assert.deepEqual(r, { ids: [], carved: 0 });
+      assert.deepEqual(r, { ids: [], carved: 0, skipped: [] });
       assert.deepEqual(t, c.terrain);
     }
     // Negative control for the proof the patch relies on.

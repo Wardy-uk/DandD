@@ -239,6 +239,28 @@ export class NpcManager {
     for (const r of rows) this.ensure(r.id);
   }
 
+  /** Whether any road folk gave this adventurer a reward since `sinceMs`. */
+  roadRewardSince(advId: number, sinceMs: number): boolean {
+    return (
+      this.game.ctx.db
+        .prepare('SELECT 1 FROM npc_relations r JOIN npcs n ON n.id = r.npc_id WHERE r.adventurer_id = ? AND n.place_id IS NULL AND r.reward_at IS NOT NULL AND r.reward_at > ? LIMIT 1')
+        .get(advId, new Date(sinceMs).toISOString()) !== undefined
+    );
+  }
+
+  /**
+   * Road folk rows nobody has a relation with (hailed and walked off without
+   * a word, a note or a reward) are removed once their roamer is gone; `npcId`
+   * null removes every such row (boot: roamers never survive a restart).
+   */
+  pruneRoadFolk(npcId: number | null = null): number {
+    const where = npcId === null ? '' : ' AND id = ?';
+    const r = this.game.ctx.db
+      .prepare(`DELETE FROM npcs WHERE place_id IS NULL${where} AND NOT EXISTS (SELECT 1 FROM npc_relations WHERE npc_id = npcs.id) AND NOT EXISTS (SELECT 1 FROM discounts WHERE npc_id = npcs.id)`)
+      .run(...(npcId === null ? [] : [npcId]));
+    return Number(r.changes);
+  }
+
   /** Road folk someone hailed (phase 3b): an NPC row with no place, standing where the roamer is. */
   makeRoadFolk(e: Entity, title: string): number {
     const h = strHash(`${this.game.seed}:road:${e.id}:${e.bornAt}`);

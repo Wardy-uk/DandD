@@ -8,6 +8,7 @@ import { bandBrief, flavourBand } from '../ai/bands.ts';
 import { NAMING_SYSTEM } from '../ai/prompts.ts';
 import { ITEM_SCHEMA, JOB_SCHEMA, NAMING_SCHEMA, NEWS_SCHEMA, cleanProse, parseJson, validName, validateNaming } from '../ai/validate.ts';
 import type { Job } from '../rules/jobs.ts';
+import { NEWS_REWORD_PER_DAY, QUEUE_KEEP_MS } from '../rules/tuning.ts';
 import { regionPlan } from '../world/regions.ts';
 import { regionOfTile } from '../world/tiles.ts';
 import { tx } from './db.ts';
@@ -177,6 +178,7 @@ export class Naming {
     const now = game.ctx.clock();
     if (now.getTime() - this.lastBackfill > 60_000) {
       this.lastBackfill = now.getTime();
+      this.pruneQueue();
       this.backfill();
     }
     if (game.ai.band() !== 'full') return false; // paused when lean or capped; resumes later by itself
@@ -339,9 +341,20 @@ export class Naming {
   }
 
   /** Queue the rewording of news a player has just read (bounded like everything in the queue). */
-  queueNews(placeId: string, placeName: string, day: number, lines: readonly string[]): void {
-    if (!lines.length || this.newsOverlay(placeId, day, lines)) return;
-    this.enqueue('news', `${placeId}:${day}:${linesHash(lines)}`, { placeId, placeName, day, lines });
+  queueNews(placeId: string, placeName: string, day: number, lines: readonly string[]): boolean {
+    if (!lines.length || this.newsOverlay(placeId, day, lines)) return false;
+    // At most NEWS_REWORD_PER_DAY news rewordings are queued a (local) day, for the whole world.
+    const midnight = this.game.ctx.clock();
+    midnight.setHours(0, 0, 0, 0);
+    const today = Number((this.game.ctx.db.prepare("SELECT COUNT(*) AS n FROM ai_queue WHERE kind = 'news' AND created_at >= ?").get(midnight.toISOString()) as { n: number }).n);
+    if (today >= NEWS_REWORD_PER_DAY) return false;
+    return this.enqueue('news', `${placeId}:${day}:${linesHash(lines)}`, { placeId, placeName, day, lines });
+  }
+
+  /** Finished queue rows (done or failed) older than QUEUE_KEEP_MS go: the table never grows without end. */
+  pruneQueue(): number {
+    const before = new Date(this.game.ctx.clock().getTime() - QUEUE_KEEP_MS).toISOString();
+    return Number(this.game.ctx.db.prepare("DELETE FROM ai_queue WHERE status IN ('done', 'failed') AND created_at < ?").run(before).changes);
   }
 
   private async rewordNews(target: string, payload: string | null): Promise<boolean> {

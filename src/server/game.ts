@@ -385,6 +385,18 @@ export class Game {
     const nowIso = this.ctx.clock().toISOString();
     let chunks = 0;
     let added = 0;
+    let skipped = 0;
+    // Never wall over a grave, a dropped pile or item, or where an adventurer was left standing.
+    const avoid = new Set<number>();
+    const marks = db
+      .prepare(
+        `SELECT x, y FROM graves WHERE plane = 'world'
+         UNION SELECT x, y FROM piles WHERE plane = 'world' AND taken_at IS NULL
+         UNION SELECT x, y FROM ground WHERE plane = 'world'
+         UNION SELECT x, y FROM adventurers WHERE plane = 'world'`,
+      )
+      .all() as Array<{ x: number; y: number }>;
+    for (const m of marks) avoid.add(tileKey(m.x, m.y));
     const started = Date.now();
     tx(db, () => {
       const ins = db.prepare(
@@ -400,7 +412,8 @@ export class Game {
               const row = db.prepare('SELECT terrain, feature FROM chunks WHERE cx = ? AND cy = ?').get(cx, cy) as { terrain: unknown; feature: unknown };
               const terrain = bytes(row.terrain);
               const feature = bytes(row.feature);
-              const res = patchSites(this.seed, cx, cy, terrain, feature);
+              const res = patchSites(this.seed, cx, cy, terrain, feature, (x, y) => avoid.has(tileKey(x, y)));
+              skipped += res?.skipped.length ?? 0;
               if (res) {
                 db.prepare('UPDATE chunks SET terrain = ?, feature = ?, sites = 1 WHERE cx = ? AND cy = ?').run(terrain, feature, cx, cy);
                 chunks++;
@@ -416,7 +429,7 @@ export class Game {
       }
       db.prepare('UPDATE chunks SET sites = 1 WHERE sites = 0').run();
     });
-    console.log(`[quest] phase 3b sites: ${added} added in ${regions.length} regions, ${chunks} stored chunks patched (${Date.now() - started} ms)`);
+    console.log(`[quest] phase 3b sites: ${added} added in ${regions.length} regions, ${chunks} stored chunks patched, ${skipped} left out (graves, things or adventurers in the way) (${Date.now() - started} ms)`);
   }
 
   /** Records where an adventurer already is, so nothing counts as an arrival. */
@@ -1285,6 +1298,10 @@ export class Game {
       const r = a.rest;
       if (!r || !a.char) continue;
       const elapsed = now - r.startedAt;
+      if (r.interruptAt !== null && now >= r.interruptAt && a.sockets === 0) {
+        // Nobody is playing them: nothing is pulled into a fight while their player is away.
+        r.interruptAt = null;
+      }
       if (r.interruptAt !== null && now >= r.interruptAt) {
         this.endRest(a, 'Something finds you while you rest.');
         if (!this.fights.startWildFight(a, { kind: 'rest' })) this.notice(a.playerId, 'It moved on.');

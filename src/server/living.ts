@@ -14,7 +14,7 @@ import { dayOf } from '../rules/jobs.ts';
 import type { Job } from '../rules/jobs.ts';
 import { SPECIES, groupsByKind, roamerFoes } from '../rules/life.ts';
 import type { EntityKind } from '../rules/life.ts';
-import { DAY_MS, bandFormsAt, bandFormsOn, bandName, bandPosition, buildNews, raidDead, travelMs } from '../rules/living.ts';
+import { DAY_MS, bandFormsAt, bandFormsOn, bandName, bandPosition, buildNewsItems, newsLine, raidDead, travelMs } from '../rules/living.ts';
 import { MONSTERS, bandFor } from '../rules/monsters.ts';
 import type { FoeSpec } from '../rules/monsters.ts';
 import {
@@ -126,6 +126,25 @@ export class Living {
     };
   }
 
+  /**
+   * How a place may be told to a client: its name once someone has found it,
+   * otherwise only what it is and which way ("a hamlet to the south-east").
+   * An undiscovered place is never named or located exactly.
+   */
+  placeWords(id: string | null, from: { x: number; y: number }): string {
+    const p = id ? this.game.placeInfo(id) : null;
+    if (!p) return 'somewhere';
+    if (p.discovered) return p.name;
+    const what = p.kind === 'hamlet' ? 'a hamlet' : (KIND_LABEL[p.kind] ?? 'a place');
+    const d = Math.hypot(p.x - from.x, p.y - from.y);
+    return d < 12 ? `${what} nearby` : `${what} to the ${dirName(p.x - from.x, p.y - from.y)}`;
+  }
+
+  /** Event text with {place:ID} tokens rendered for a reader standing at `from`. */
+  render(text: string, from: { x: number; y: number }): string {
+    return text.replace(/\{place:([^}]+)\}/g, (_, id: string) => this.placeWords(id, from));
+  }
+
   // -------------------------------------------------------------------------
   // World events.
 
@@ -140,11 +159,12 @@ export class Living {
     }
   }
 
-  /** Recent events near a region, newest first. */
-  eventsNear(rx: number, ry: number, now: number): Array<{ ts: string; kind: string; text: string }> {
-    return this.game.ctx.db
+  /** Recent events near a region, newest first, told to a reader at `from` (undiscovered places in words, never by name). */
+  eventsNear(rx: number, ry: number, now: number, from: { x: number; y: number } = { x: rx * 256, y: ry * 256 }): Array<{ ts: string; kind: string; text: string }> {
+    const rows = this.game.ctx.db
       .prepare('SELECT ts, kind, text FROM world_events WHERE rx BETWEEN ? AND ? AND ry BETWEEN ? AND ? AND ts >= ? ORDER BY ts DESC, id DESC LIMIT 20')
       .all(rx - 1, rx + 1, ry - 1, ry + 1, new Date(now - NEWS_DAYS * DAY_MS).toISOString()) as Array<{ ts: string; kind: string; text: string }>;
+    return rows.map((r) => ({ ...r, text: this.render(r.text, from) }));
   }
 
   // -------------------------------------------------------------------------
@@ -222,15 +242,22 @@ export class Living {
     );
     const b: BandRow = { id, rx, ry, name, species, foes, danger, ox, oy, originPlace: origin?.id ?? null, targetPlace: target.id, tx: target.x, ty: target.y, formedAt: at, arriveAt, status: 'roaming' };
     this.bands.set(id, b);
-    const where = origin ? `out of ${origin.name}` : `${dirName(ox - target.x, oy - target.y)} of ${target.name}`;
-    this.record('band', ox, oy, target.id, `${cap(name)} (${SPECIES[species].label}) gathered ${where} and are heading for ${target.name}.`, { band: id }, at);
+    const where = origin ? `out of {place:${origin.id}}` : `${dirName(ox - target.x, oy - target.y)} of {place:${target.id}}`;
+    this.record('band', ox, oy, target.id, `${cap(name)} (${SPECIES[species].label}) gathered ${where} and are heading for {place:${target.id}}.`, { band: id }, at);
     return b;
   }
 
-  /** Every roaming band whose time is up raids its target (in the order they arrive). */
+  /** Every roaming band whose time is up raids its target (in the order they arrive). A band in a fight finishes it first. */
   resolveDue(now: number): void {
-    const due = [...this.bands.values()].filter((b) => b.status === 'roaming' && b.arriveAt <= now).sort((a, b) => a.arriveAt - b.arriveAt);
+    const busy = this.game.fights?.activeBandIds() ?? new Set<number>();
+    const due = [...this.bands.values()].filter((b) => b.status === 'roaming' && b.arriveAt <= now && !busy.has(b.id)).sort((a, b) => a.arriveAt - b.arriveAt);
     for (const b of due) this.raid(b);
+  }
+
+  /** The band's status ('roaming', 'raided', 'killed'), or null if there is no such band. */
+  bandStatus(id: number): string | null {
+    const r = this.game.ctx.db.prepare('SELECT status FROM bands WHERE id = ?').get(id) as { status: string } | undefined;
+    return r?.status ?? null;
   }
 
   /**
@@ -245,7 +272,8 @@ export class Living {
     const pickRng = makeRng(strHash(`${this.game.seed}:raid:${b.id}`));
     const dead = raidDead(npcs.map((n) => n.id), () => pickRng.next());
     const target = this.game.placeInfo(b.targetPlace);
-    const placeName = target?.name ?? 'the hamlet';
+    // Lead text is stored: an unfound hamlet is never named in it.
+    const placeName = target?.discovered ? target.name : 'a burnt hamlet';
     tx(db, () => {
       for (const id of dead) db.prepare('UPDATE npcs SET alive = 0, died_at = ?, killed_by = NULL WHERE id = ? AND alive = 1').run(new Date(b.arriveAt).toISOString(), id);
       db.prepare('INSERT INTO raids (place_id, band_id, at, recovers_at, dead) VALUES (?, ?, ?, ?, ?)').run(b.targetPlace, b.id, new Date(b.arriveAt).toISOString(), new Date(b.arriveAt + RAID_RECOVER_MS).toISOString(), dead.length);
@@ -254,15 +282,16 @@ export class Living {
         const origin = this.game.placeInfo(b.originPlace);
         if (origin) {
           db.prepare("INSERT INTO leads (rx, ry, place_id, text, source, created_at) VALUES (?, ?, ?, ?, 'template', ?)").run(
-            b.rx, b.ry, origin.id, `Survivors of ${placeName} swear ${b.name} came out of ${origin.name}, and that more of them are still there.`, new Date(b.arriveAt).toISOString(),
+            b.rx, b.ry, origin.id, `Survivors of ${placeName} swear ${b.name} came out of ${this.placeWords(origin.id, { x: b.tx, y: b.ty })}, and that more of them are still there.`, new Date(b.arriveAt).toISOString(),
           );
         }
       }
     });
     b.status = 'raided';
     this.bands.delete(b.id);
+    this.game.life?.removeBand(b.id);
     const names = npcs.filter((n) => dead.includes(n.id)).map((n) => `${n.name} the ${npcLabel(n)}`);
-    this.record('raid', b.tx, b.ty, b.targetPlace, `${cap(b.name)} raided ${placeName}: ${dead.length} dead${names.length ? ` (${names.slice(0, 3).join(', ')})` : ''}, the houses burnt.`, { band: b.id, dead }, b.arriveAt);
+    this.record('raid', b.tx, b.ty, b.targetPlace, `${cap(b.name)} raided {place:${b.targetPlace}}: ${dead.length} dead${names.length ? ` (${names.slice(0, 3).join(', ')})` : ''}, the houses burnt.`, { band: b.id, dead }, b.arriveAt);
     this.game.emit({ to: 'all', msg: { t: 'npcs', placeId: b.targetPlace, npcs: this.game.npcs.publicAt(b.targetPlace) } });
   }
 
@@ -283,8 +312,9 @@ export class Living {
     this.game.ctx.db.prepare("UPDATE bands SET status = 'killed', resolved_at = ?, killed_by = ? WHERE id = ? AND status = 'roaming'").run(new Date(now).toISOString(), results[0]?.advId ?? null, b.id);
     b.status = 'killed';
     this.bands.delete(b.id);
+    this.game.life.removeBand(b.id);
     const target = this.game.placeInfo(b.targetPlace);
-    this.record('band_killed', s.cx, s.cy, b.targetPlace, `${names(results)} broke ${b.name} before they reached ${target?.name ?? 'their mark'}.`, { band: b.id });
+    this.record('band_killed', s.cx, s.cy, b.targetPlace, `${names(results)} broke ${b.name} before they reached ${target ? `{place:${b.targetPlace}}` : 'their mark'}.`, { band: b.id });
     this.broadcast(now, true);
   }
 
@@ -294,9 +324,10 @@ export class Living {
   /** Roaming bands near a point, where they are now (for the roamers on the map). */
   bandsNear(x: number, y: number, r: number): Array<{ id: number; name: string; x: number; y: number; foes: FoeSpec[]; danger: number }> {
     const now = this.now();
+    const busy = this.game.fights.activeBandIds();
     const out = [];
     for (const b of this.bands.values()) {
-      if (b.status !== 'roaming' || b.arriveAt <= now) continue;
+      if (b.status !== 'roaming' || b.arriveAt <= now || busy.has(b.id)) continue;
       const [bx, by] = bandPosition({ ox: b.ox, oy: b.oy, tx: b.tx, ty: b.ty, formedAt: b.formedAt, arriveAt: b.arriveAt }, now);
       if (Math.hypot(bx - x, by - y) <= r) out.push({ id: b.id, name: b.name, x: bx, y: by, foes: b.foes, danger: b.danger });
     }
@@ -337,14 +368,25 @@ export class Living {
       if (b.status !== 'roaming' || b.arriveAt <= now) continue;
       const target = this.game.placeInfo(b.targetPlace);
       const [x, y] = bandPosition({ ox: b.ox, oy: b.oy, tx: b.tx, ty: b.ty, formedAt: b.formedAt, arriveAt: b.arriveAt }, now);
-      // Known when someone has found its mark or the ground it is on.
+      // Known when someone has found its mark or the ground it is on. An unfound mark is told in words only.
       if (!target?.discovered && !this.game.isExplored(x, y)) continue;
-      bands.push({ id: b.id, name: b.name, label: SPECIES[b.species].label, x, y, targetId: b.targetPlace, targetName: target?.name ?? null, arriveAt: new Date(b.arriveAt).toISOString() });
+      bands.push({
+        id: b.id,
+        name: b.name,
+        label: SPECIES[b.species].label,
+        x,
+        y,
+        targetId: target?.discovered ? b.targetPlace : null,
+        targetName: target?.discovered ? target.name : null,
+        toward: this.placeWords(b.targetPlace, { x, y }),
+        arriveAt: new Date(b.arriveAt).toISOString(),
+      });
     }
-    const raided = this.activeRaids(now).map((r) => {
-      const p = this.game.placeInfo(r.placeId);
-      return { placeId: r.placeId, name: p?.name ?? null, x: p?.x ?? 0, y: p?.y ?? 0, at: new Date(r.at).toISOString(), recoversAt: new Date(r.recoversAt).toISOString() };
-    });
+    // A burnt hamlet is drawn only once someone has found it.
+    const raided = this.activeRaids(now)
+      .map((r) => ({ r, p: this.game.placeInfo(r.placeId) }))
+      .filter((x): x is { r: RaidRow; p: NonNullable<ReturnType<Game['placeInfo']>> } => x.p !== null && x.p.discovered)
+      .map(({ r, p }) => ({ placeId: r.placeId, name: p.name, x: p.x, y: p.y, at: new Date(r.at).toISOString(), recoversAt: new Date(r.recoversAt).toISOString() }));
     return { bands, raided };
   }
 
@@ -375,10 +417,10 @@ export class Living {
         boardName: settlement.name,
         day,
         title: `Break ${b.name}`,
-        text: `${cap(b.name)} are marching on ${target?.name ?? 'a hamlet'}. Break them before they get there and the reeve pays.`,
+        text: `${cap(b.name)} are marching on ${this.placeWords(b.targetPlace, settlement)}. Break them before they get there and the reeve pays.`,
         namedBy: 'template',
         danger: b.danger,
-        target: { bandId: b.id, bandName: b.name, dungeonName: b.name, destName: target?.name },
+        target: { bandId: b.id, bandName: b.name, dungeonName: b.name, ...(target?.discovered ? { destName: target.name } : {}) },
         reward: { gold: Math.round(JOB_GOLD.clear * m), xp: Math.round(JOB_XP.clear * m), item: true },
       });
     }
@@ -404,11 +446,11 @@ export class Living {
         board: settlement.id,
         boardName: settlement.name,
         day,
-        title: `Avenge ${p.name}`,
-        text: `The survivors of ${p.name} want blood for their dead: kill ${count} ${plural} in these parts.`,
+        title: p.discovered ? `Avenge ${p.name}` : 'Avenge the burnt hamlet',
+        text: `The survivors of ${this.placeWords(p.id, settlement)} want blood for their dead: kill ${count} ${plural} in these parts.`,
         namedBy: 'template',
         danger,
-        target: { kind, count, rx: regionOfTile(p.x), ry: regionOfTile(p.y) },
+        target: { kind, count, rx: regionOfTile(p.x), ry: regionOfTile(p.y), raidId: r.id },
         reward: { gold: Math.round(JOB_GOLD.bounty * m), xp: Math.round(JOB_XP.bounty * m), item: true },
       });
     }
@@ -419,7 +461,7 @@ export class Living {
   // News.
 
   /** Today's news and rumours at a settlement or hamlet (templates; see naming.ts for the AI rewording). */
-  newsAt(placeId: string, now: number = this.now()): { day: number; lines: string[]; source: string } | null {
+  newsAt(placeId: string, now: number = this.now()): { day: number; lines: string[]; stable: string[]; source: string } | null {
     const p = this.game.placeInfo(placeId);
     if (!p) return null;
     this.resolveDue(now);
@@ -430,18 +472,18 @@ export class Living {
       .filter((b) => Math.hypot(b.tx - p.x, b.ty - p.y) <= BAND_BOARD_RANGE || b.targetPlace === p.id)
       .map((b) => {
         const [bx, by] = bandPosition({ ox: b.ox, oy: b.oy, tx: b.tx, ty: b.ty, formedAt: b.formedAt, arriveAt: b.arriveAt }, now);
-        return { name: b.name, targetName: this.game.placeInfo(b.targetPlace)?.name ?? 'a hamlet', arriveAt: b.arriveAt, distance: Math.hypot(bx - p.x, by - p.y), dir: dirName(bx - p.x, by - p.y) };
+        return { name: b.name, targetName: this.placeWords(b.targetPlace, p), here: b.targetPlace === p.id, arriveAt: b.arriveAt, distance: Math.hypot(bx - p.x, by - p.y), dir: dirName(bx - p.x, by - p.y) };
       });
     const raids = (this.game.ctx.db.prepare('SELECT place_id, at, recovers_at FROM raids WHERE at >= ? ORDER BY at DESC LIMIT 4').all(new Date(now - RAID_RECOVER_MS - 3 * DAY_MS).toISOString()) as Array<{ place_id: string; at: string; recovers_at: string }>)
       .map((r) => ({ p: this.game.placeInfo(r.place_id), at: Date.parse(r.at), recoversAt: Date.parse(r.recovers_at) }))
       .filter((r) => r.p && Math.abs(regionOfTile(r.p.x) - rx) <= 1 && Math.abs(regionOfTile(r.p.y) - ry) <= 1)
-      .map((r) => ({ placeName: (r.p as { name: string }).name, at: r.at, recoversAt: r.recoversAt }));
-    const events = this.eventsNear(rx, ry, now).filter((e) => e.kind !== 'band' || !bands.length);
+      .map((r) => ({ placeName: this.placeWords((r.p as { id: string }).id, p), at: r.at, recoversAt: r.recoversAt }));
+    const events = this.eventsNear(rx, ry, now, p).filter((e) => e.kind !== 'band' || !bands.length);
     const people = this.game.npcs.ensure(placeId).filter((n) => n.alive).map((n) => `${n.name.split(' ')[0]} the ${npcLabel(n)}`);
     const unfoundRow = this.game.ctx.db.prepare('SELECT kind, x, y FROM places WHERE rx = ? AND ry = ? AND discovered_at IS NULL ORDER BY (x - ?) * (x - ?) + (y - ?) * (y - ?) LIMIT 1').get(rx, ry, p.x, p.x, p.y, p.y) as
       | { kind: string; x: number; y: number }
       | undefined;
-    const lines = buildNews({
+    const items = buildNewsItems({
       seed: this.game.seed,
       placeId,
       placeName: p.name,
@@ -454,8 +496,10 @@ export class Living {
       unfound: unfoundRow ? { kindLabel: KIND_LABEL[unfoundRow.kind] ?? 'something', dir: dirName(unfoundRow.x - p.x, unfoundRow.y - p.y), distance: Math.hypot(unfoundRow.x - p.x, unfoundRow.y - p.y) } : null,
       theme: regionTheme(this.game.seed, rx, ry),
     });
-    const reworded = this.game.naming.newsOverlay(placeId, day, lines);
-    return { day, lines: reworded ?? lines, source: reworded ? 'dm' : 'template' };
+    // Only the stable text is reworded (and keys the cache); relative times are added as it is read.
+    const stable = items.map((i) => i.text);
+    const reworded = this.game.naming.newsOverlay(placeId, day, stable);
+    return { day, lines: items.map((i, k) => newsLine(i, reworded?.[k] ?? i.text)), stable, source: reworded ? 'dm' : 'template' };
   }
 
   /** For the admin (NEURO later): bands with their target and ETA, burnt hamlets. */

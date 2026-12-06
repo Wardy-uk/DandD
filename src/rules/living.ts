@@ -99,7 +99,7 @@ export interface NewsInput {
   /** Real events near here (this region and its neighbours), newest first, already worded by the engine. */
   events: readonly NewsEvent[];
   /** A band on the way here or nearby: name, target name, and when it is due. */
-  bands: ReadonlyArray<{ name: string; targetName: string; arriveAt: number; distance: number; dir: string }>;
+  bands: ReadonlyArray<{ name: string; targetName: string; here?: boolean; arriveAt: number; distance: number; dir: string }>;
   /** Hamlets raided not long ago, and when they will be rebuilt. */
   raids: ReadonlyArray<{ placeName: string; at: number; recoversAt: number }>;
   /** Some of the people here (for gossip). */
@@ -141,31 +141,52 @@ const GOSSIP = [
 ];
 
 /**
+ * One line of news: `text` stays the same while the facts do (it is what the
+ * fast model rewords, so hourly changes never queue another rewording), and
+ * `when` is the relative time, worked out each time it is read.
+ */
+export interface NewsItem {
+  text: string;
+  when: string | null;
+}
+
+/** A news item as it is shown. */
+export function newsLine(i: NewsItem, text: string = i.text): string {
+  return i.when ? `${text} (${i.when})` : text;
+}
+
+/** Today's news as shown (see buildNewsItems). */
+export function buildNews(n: NewsInput): string[] {
+  return buildNewsItems(n).map((i) => newsLine(i));
+}
+
+/**
  * Today's news and rumours for one settlement or hamlet: the real events
  * first (bands, raids, deeds, deaths), then rules-made local colour that
  * changes daily. Deterministic from the inputs: the same day gives the same
  * news, the next day different colour.
  */
-export function buildNews(n: NewsInput): string[] {
-  const out: string[] = [];
+export function buildNewsItems(n: NewsInput): NewsItem[] {
+  const out: NewsItem[] = [];
   for (const b of n.bands) {
+    const due = `due ${untilText(b.arriveAt, n.now)}`;
     out.push(
-      b.targetName === n.placeName
-        ? `Word is ${b.name} are coming here, ${untilText(b.arriveAt, n.now)}. People are barring doors.`
-        : `${cap(b.name)} were seen about ${Math.round(b.distance / 10) * 10 || 10} tiles ${b.dir} of here, heading for ${b.targetName}, ${untilText(b.arriveAt, n.now)}.`,
+      (b.here ?? b.targetName === n.placeName)
+        ? { text: `Word is ${b.name} are coming here. People are barring doors.`, when: due }
+        : { text: `${cap(b.name)} were seen about ${Math.round(b.distance / 20) * 20 || 20} tiles ${b.dir} of here, heading for ${b.targetName}.`, when: due },
     );
   }
   for (const r of n.raids) {
-    out.push(r.recoversAt > n.now ? `${r.placeName} was raided ${agoText(r.at, n.now)}. They are burying their dead and rebuilding.` : `${r.placeName} has been rebuilt since the raid.`);
+    out.push(r.recoversAt > n.now ? { text: `${cap(r.placeName)} was raided. They are burying their dead and rebuilding.`, when: agoText(r.at, n.now) } : { text: `${cap(r.placeName)} has been rebuilt since the raid.`, when: null });
   }
-  for (const e of n.events.slice(0, 4)) out.push(`${e.text} (${agoText(Date.parse(e.ts), n.now)})`);
+  for (const e of n.events.slice(0, 4)) out.push({ text: e.text, when: agoText(Date.parse(e.ts), n.now) });
   // Local colour, by day.
   const h = mix(mix(n.seed, n.day), strHash(n.placeId));
   const weather = WEATHER[n.theme] ?? WEATHER.meadow;
-  out.push(weather[h % weather.length]);
-  if (n.people.length) out.push(GOSSIP[(h >>> 5) % GOSSIP.length].replace('{p}', n.people[(h >>> 9) % n.people.length]));
-  if (n.unfound) out.push(`Folk talk of ${n.unfound.kindLabel} somewhere ${n.unfound.dir}, maybe ${Math.max(20, Math.round(n.unfound.distance / 20) * 20)} tiles off. Nobody has been to look.`);
-  else out.push(PRICES[(h >>> 13) % PRICES.length]);
+  out.push({ text: weather[h % weather.length], when: null });
+  if (n.people.length) out.push({ text: GOSSIP[(h >>> 5) % GOSSIP.length].replace('{p}', n.people[(h >>> 9) % n.people.length]), when: null });
+  if (n.unfound) out.push({ text: `Folk talk of ${n.unfound.kindLabel} somewhere ${n.unfound.dir}, maybe ${Math.max(20, Math.round(n.unfound.distance / 20) * 20)} tiles off. Nobody has been to look.`, when: null });
+  else out.push({ text: PRICES[(h >>> 13) % PRICES.length], when: null });
   return out.slice(0, 8);
 }
 

@@ -571,6 +571,8 @@ export class DungeonMaster {
       }
       case 'reward': {
         if (!npc) return { ok: false, text: 'A reward needs an NPC.' };
+        // Road folk are many and come and go: one road-folk reward per adventurer per day, across all of them.
+        if (npc.placeId === null && this.game.npcs.roadRewardSince(a.id, this.game.ctx.clock().getTime() - TALK_REWARD_COOLDOWN_MS)) return { ok: false, text: 'Someone on the road already gave this adventurer something today.' };
         if (!this.game.npcs.claimReward(npc.id, a.id, TALK_REWARD_COOLDOWN_MS)) return { ok: false, text: `${npc.name} has already given this adventurer something recently.` };
         const gold = talkReward(a.char.level);
         a.gold += gold;
@@ -742,19 +744,16 @@ export class DungeonMaster {
       const dead = npcs.filter((x) => !x.alive);
       if (dead.length) out.push(`The dead, remembered here: ${dead.map((n) => `${n.name} the ${npcLabel(n)}`).join('; ')}.`);
     }
-    // Road folk beside the adventurer can be talked to (they get an NPC id the first time).
+    // Road folk beside the adventurer: the ones they hailed can be talked to (an NPC id is made only on a hail).
     if (a.plane === WORLD) {
       const folk = g.life.folkNear(a);
-      const listed: Npc[] = [];
-      for (const e of folk) {
-        if (e.npcId === null) e.npcId = g.npcs.makeRoadFolk(e, e.name.split(', ')[1] ?? 'traveller');
-        const n = g.npcs.get(e.npcId);
-        if (n && n.alive) listed.push(n);
-      }
+      const listed = this.roadFolkNpcs(a);
       if (listed.length) {
-        out.push('On the road beside them:');
+        out.push('On the road beside them (hailed):');
         people(listed);
       }
+      const unhailed = folk.filter((e) => e.npcId === null);
+      if (unhailed.length) out.push(`Also on the road nearby, not hailed (no id: they cannot speak until the player taps them): ${unhailed.map((e) => e.name).join('; ')}.`);
       const seen = g.life.visibleTo(a).entities.filter((e) => e.temper !== 'peaceful').slice(0, 6);
       if (seen.length) out.push(`In sight: ${seen.map((e) => `${e.band ? `${e.name} (a war band)` : e.label} about ${Math.max(Math.abs(e.x - a.x), Math.abs(e.y - a.y))} tiles ${dirName(e.x - a.x, e.y - a.y)}${e.hostile ? '' : ' (harmless)'}`).join('; ')}.`);
       const h = g.happenings.of(a.id);
@@ -965,12 +964,12 @@ export class DungeonMaster {
     }
   }
 
-  /** Road folk beside an adventurer, as NPCs (made on first need). */
+  /** Road folk beside an adventurer that someone has hailed (only a hail makes their NPC row). */
   private roadFolkNpcs(a: Adv): Npc[] {
     if (a.plane !== WORLD) return [];
     const out: Npc[] = [];
     for (const e of this.game.life.folkNear(a)) {
-      if (e.npcId === null) e.npcId = this.game.npcs.makeRoadFolk(e, e.name.split(', ')[1] ?? 'traveller');
+      if (e.npcId === null) continue;
       const n = this.game.npcs.get(e.npcId);
       if (n && n.alive) out.push(n);
     }
@@ -987,7 +986,9 @@ export class DungeonMaster {
     }
     const order: Record<string, number> = { shopkeeper: 0, board_keeper: 1, healer: 2, smith: 3, innkeeper: 4, guard: 6, local: 5 };
     const list = [...npcs].sort((x, y) => (order[x.role] ?? 9) - (order[y.role] ?? 9)).slice(0, 8);
-    return `${where ? `At ${where.name}: ` : 'Here: '}${list.map((n) => `${n.name} the ${npcLabel(n)}`).join(', ')}. Tap someone on the map (or the Talk button in the town panel) to speak to them.`;
+    const folk = a.plane === WORLD ? this.game.life.folkNear(a).filter((e) => e.npcId === null) : [];
+    const more = folk.length ? ` On the road: ${folk.slice(0, 3).map((e) => e.name).join(', ')} (tap to hail).` : '';
+    return `${where ? `At ${where.name}: ` : 'Here: '}${list.map((n) => `${n.name} the ${npcLabel(n)}`).join(', ')}. Tap someone on the map (or the Talk button in the town panel) to speak to them.${more}`;
   }
 
   /** "Where can I go?": known places nearby, nearest first. */

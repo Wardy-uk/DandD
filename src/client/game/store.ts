@@ -238,8 +238,10 @@ export interface BandView {
   label: string;
   x: number;
   y: number;
-  targetId: string;
+  targetId: string | null;
   targetName: string | null;
+  /** Where it is heading, in words ("a hamlet to the south-east" until someone finds it). */
+  toward?: string;
   arriveAt: string;
 }
 

@@ -327,3 +327,7 @@ export const NEWS_DAYS = 7;
 export const SITE_CACHE_GOLD_BASE = 4;
 export const SITE_CACHE_GOLD_PER_DANGER = 3;
 export const SITE_LORE_XP = 10;
+/** At most this many news rewordings are queued a day for the whole world (each is one fast-tier call, about 0.1 US cents). */
+export const NEWS_REWORD_PER_DAY = 30;
+/** Finished AI queue rows are kept this long, then pruned. */
+export const QUEUE_KEEP_MS = 7 * 86_400_000;

@@ -27,6 +27,8 @@ export interface JobTarget {
   /** Phase 3b: a Clear on a monster band (resolves for every holder when the band is broken). */
   bandId?: number;
   bandName?: string;
+  /** Phase 3b: revenge for this raid (one per player). */
+  raidId?: number;
 }
 
 export interface Job {

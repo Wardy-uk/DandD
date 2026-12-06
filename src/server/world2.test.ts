@@ -240,6 +240,8 @@ describe('rest and potions', () => {
   test('an interrupted rest keeps the partial healing and turns into a fight', () => {
     const [x, y] = wildTile(game, 40);
     teleport(game, a, x, y);
+    // 3b: someone is playing them (an offline adventurer's rest is never interrupted).
+    game.attach(a.id, 1);
     a.inTown = null;
     let interrupted = false;
     for (let i = 0; i < 40 && !interrupted; i++) {

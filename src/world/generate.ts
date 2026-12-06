@@ -405,14 +405,33 @@ export function generateChunk(seed: number, cx: number, cy: number, opts: { site
  * Returns the site ids stamped, or null when the patched chunk fails the proof
  * (then the arrays are left as they were and the sites are not added).
  */
-export function patchSites(seed: number, cx: number, cy: number, terrain: Uint8Array, feature: Uint8Array): { ids: string[]; carved: number } | null {
+export function patchSites(
+  seed: number,
+  cx: number,
+  cy: number,
+  terrain: Uint8Array,
+  feature: Uint8Array,
+  /** Tiles a site's walls and rocks must not cover (graves, dropped things, where adventurers stand): such a site is left out. */
+  avoid: (x: number, y: number) => boolean = () => false,
+): { ids: string[]; carved: number; skipped: string[] } | null {
   const x0 = cx * CHUNK;
   const y0 = cy * CHUNK;
-  const sites = regionSites(seed, regionOfTile(x0 + CHUNK / 2), regionOfTile(y0 + CHUNK / 2)).filter((p) => p.x >= x0 && p.x < x0 + CHUNK && p.y >= y0 && p.y < y0 + CHUNK);
-  if (sites.length === 0) return { ids: [], carved: 0 };
+  const inside = (x: number, y: number): boolean => x >= x0 && y >= y0 && x < x0 + CHUNK && y < y0 + CHUNK;
+  const all = regionSites(seed, regionOfTile(x0 + CHUNK / 2), regionOfTile(y0 + CHUNK / 2)).filter((p) => p.x >= x0 && p.x < x0 + CHUNK && p.y >= y0 && p.y < y0 + CHUNK);
+  // A dry run of each site: which tiles would it make solid?
+  const skipped: string[] = [];
+  const sites = all.filter((p) => {
+    let blocked = false;
+    const probe = (x: number, y: number, tt: number): void => {
+      if (inside(x, y) && !isWalkable(tt) && avoid(x, y)) blocked = true;
+    };
+    stampSite(seed, p, probe, (x, y) => (inside(x, y) ? terrain[(y - y0) * CHUNK + (x - x0)] : T.VOID));
+    if (blocked) skipped.push(p.id);
+    return !blocked;
+  });
+  if (sites.length === 0) return { ids: [], carved: 0, skipped };
   const t = terrain.slice();
   const f = feature.slice();
-  const inside = (x: number, y: number): boolean => x >= x0 && y >= y0 && x < x0 + CHUNK && y < y0 + CHUNK;
   const set = (x: number, y: number, tt: number, ff?: number): void => {
     if (!inside(x, y)) return;
     t[(y - y0) * CHUNK + (x - x0)] = tt;
@@ -445,5 +464,5 @@ export function patchSites(seed: number, cx: number, cy: number, terrain: Uint8A
   for (const e of entrances) if (after.labels[e] !== 1) return null;
   terrain.set(t);
   feature.set(f);
-  return { ids: sites.map((p) => p.id), carved };
+  return { ids: sites.map((p) => p.id), carved, skipped };
 }

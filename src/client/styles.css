@@ -1628,3 +1628,15 @@ input[aria-invalid='true'] {
   padding: 0.35rem 0;
   line-height: 1.35;
 }
+
+/* Phase 3b fix: on desktop in a fight the story box keeps at least 38% of the
+   side panel, but compact story lines were capped at 6.5rem, leaving an empty
+   band under the text box. The lines fill the box and the box sits at the bottom. */
+@media (min-width: 900px) {
+  .side .story-compact .story-lines {
+    max-height: none;
+  }
+  .side .story-form {
+    margin-top: auto;
+  }
+}

@@ -65,7 +65,7 @@ describe('news and rumours', () => {
   test('real events come first: bands on the way, raids, deeds; then local colour', () => {
     const lines = buildNews(base);
     assert.match(lines[0], /The Red Hand were seen about 60 tiles north-east of here, heading for Ashcote/);
-    assert.match(lines[1], /Fernend was raided 3 days ago/);
+    assert.match(lines[1], /Fernend was raided\. .*\(3 days ago\)$/);
     assert.match(lines[2], /Wren killed the master of The Drowned Barrow\. \(2 days ago\)/);
     assert.ok(lines.some((l) => /a cave somewhere south/.test(l)), 'a rumour that points somewhere real');
     assert.ok(lines.length <= 8);

@@ -58,6 +58,8 @@ export class LifeManager {
   constructor(game: Game) {
     this.game = game;
     this.sim = new LifeSim(game.rng);
+    // Roamers never survive a restart: road folk rows nobody has a history with go now.
+    game.npcs.pruneRoadFolk();
   }
 
   private world(): LifeWorld {
@@ -122,6 +124,8 @@ export class LifeManager {
       return rollCheck(this.game.rng, a.char, 'agility', 'stealth', difficultyOf(dc)).passed;
     });
     for (const ev of events) {
+      // Road folk walked off: their NPC row goes too, unless someone has a history with them.
+      if (ev.k === 'despawn' && ev.entity.npcId !== null) this.game.npcs.pruneRoadFolk(ev.entity.npcId);
       if (ev.k !== 'contact') continue;
       const a = this.game.adv(ev.advId);
       if (!a) continue;
@@ -143,6 +147,12 @@ export class LifeManager {
       this.sent.clear();
     }
     return ok;
+  }
+
+  /** A band broken or done raiding leaves the map for good. */
+  removeBand(bandId: number): void {
+    for (const e of [...this.sim.entities.values()]) if (e.bandId === bandId) this.sim.remove(e.id);
+    this.sent.clear();
   }
 
   /** The nearest hostile roamer an adventurer can see within `range` (the DM's start_fight on the road). */
@@ -182,9 +192,9 @@ export class LifeManager {
     if (a.fightId !== null) return { ok: false, error: 'in_fight' };
     if (typeof entityId !== 'number' || !Number.isInteger(entityId)) return { ok: false, error: 'invalid_entity' };
     const e = this.sim.entities.get(entityId);
-    if (!e || a.plane !== 'world') return { ok: false, error: 'gone', message: 'They have gone on their way.' };
+    // Range first, and the same answer for "too far" and "no such thing": nothing about it is revealed from afar.
+    if (!e || a.plane !== 'world' || Math.max(Math.abs(e.x - a.x), Math.abs(e.y - a.y)) > HAIL_RANGE) return { ok: false, error: 'too_far', message: 'Too far away to hail.' };
     if (SPECIES[e.kind].temper !== 'peaceful') return { ok: false, error: 'not_talkative', message: `${cap(SPECIES[e.kind].label)} will not talk.` };
-    if (Math.max(Math.abs(e.x - a.x), Math.abs(e.y - a.y)) > HAIL_RANGE) return { ok: false, error: 'too_far', message: 'Get closer to hail them.' };
     if (e.npcId === null) e.npcId = this.game.npcs.makeRoadFolk(e, FOLK_TITLE[e.kind] ?? 'traveller');
     e.pausedUntil = this.game.ctx.clock().getTime() + 30_000;
     const n = this.game.npcs.get(e.npcId);

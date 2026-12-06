@@ -69,9 +69,26 @@ export class FightManager {
     return { advId: a.id, name: a.name, x: a.x, y: a.y, hp: a.hp ?? 1, char: structuredClone(a.char as Character), deathMode: a.deathMode ?? 'normal' };
   }
 
-  /** Created, living adventurers on the plane within JOIN_RANGE who are free to fight. */
+  /**
+   * Who a fight pulls in besides the one it started on: created adventurers
+   * on the plane within JOIN_RANGE who are free, whose player is playing them
+   * right now (a live connection), and who are not inside a settlement's or
+   * hamlet's grounds. An offline adventurer is never pulled into a fight (they
+   * would fight on auto-play and could die for good); others can Join.
+   */
   private nearbyHeroes(a: Adv): Adv[] {
-    return this.game.allAdvs().filter((o) => o.char !== null && o.fightId === null && o.plane === a.plane && chebyshev(o.x, o.y, a.x, a.y) <= JOIN_RANGE);
+    return this.game.allAdvs().filter(
+      (o) =>
+        o.id === a.id ||
+        (o.char !== null && o.fightId === null && o.plane === a.plane && o.sockets > 0 && chebyshev(o.x, o.y, a.x, a.y) <= JOIN_RANGE && this.game.settlementAt(o) === null),
+    );
+  }
+
+  /** Monster bands whose fight is going on now (never met twice at once, even after a restart). */
+  activeBandIds(): Set<number> {
+    const out = new Set<number>();
+    for (const s of this.fights.values()) if (s.status === 'active' && s.source.kind === 'roam' && s.source.bandId !== null) out.add(s.source.bandId);
+    return out;
   }
 
   /** Trouble on the road (or during a rest): monsters appear in sight and the fight starts. */

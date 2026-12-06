@@ -112,7 +112,8 @@ describe('sites in play', () => {
   test('a cave holds a cache, once per adventurer; a stone circle a piece of lore and a lead', async () => {
     const t = setup();
     try {
-      const cave = t.game.ctx.db.prepare("SELECT id FROM places WHERE kind IN ('cave', 'wreck') LIMIT 1").get() as { id: string } | undefined;
+      // A cache with no guardian today (a guarded one waits for its guardian: review3b.test.ts).
+      const cave = (t.game.ctx.db.prepare("SELECT id FROM places WHERE kind IN ('cave', 'wreck')").all() as Array<{ id: string }>).find((c) => !t.game.sites.guarded(c.id));
       assert.ok(cave);
       const gold = t.a.goldUnbanked;
       t.game.sites.onArrive(t.a, cave.id);

@@ -101,6 +101,16 @@ export class JobManager {
       tx(db, () => {
         const active = (db.prepare('SELECT COUNT(*) AS n FROM jobs_taken WHERE adventurer_id = ? AND done_at IS NULL AND abandoned_at IS NULL').get(a.id) as { n: number }).n;
         if (Number(active) >= MAX_JOBS) throw new Error('too_many_jobs');
+        // Phase 3b: a band (or a raid's revenge) is posted on many boards and every day: one job per target per player.
+        if (job.target.bandId !== undefined || job.target.raidId !== undefined) {
+          const held = db
+            .prepare('SELECT t.spec FROM jobs_taken t JOIN adventurers x ON x.id = t.adventurer_id WHERE x.player_id = ? AND t.done_at IS NULL AND t.abandoned_at IS NULL')
+            .all(a.playerId) as Array<{ spec: string }>;
+          for (const h of held) {
+            const tg = (JSON.parse(h.spec) as Job).target;
+            if ((job.target.bandId !== undefined && tg.bandId === job.target.bandId) || (job.target.raidId !== undefined && tg.raidId === job.target.raidId)) throw new Error('duplicate_target');
+          }
+        }
         let itemId: number | null = null;
         if (job.type === 'delivery') {
           const parcel = insertItem(db, { base: 'questparcel', rarity: 'common', props: [], name: `Sealed parcel for ${job.target.destName}`, namedBy: 'base' }, 'adventurer', a.id, null, false, this.game.ctx.clock().toISOString());
@@ -117,6 +127,7 @@ export class JobManager {
     } catch (err) {
       const m = err instanceof Error ? err.message : '';
       if (m === 'too_many_jobs') return { ok: false, error: 'too_many_jobs', message: `You can carry ${MAX_JOBS} jobs at a time.` };
+      if (m === 'duplicate_target') return { ok: false, error: 'duplicate_target', message: 'You already hold a job on that.' };
       return { ok: false, error: 'already_taken' };
     }
   }
@@ -221,6 +232,8 @@ export class JobManager {
     // Phase 3b: a band is broken: every Clear on it resolves, for every holder.
     if (s.status === 'won' && s.source.kind === 'roam' && s.source.bandId !== null) {
       const bandId = s.source.bandId;
+      // Broken now (living.ts marks it killed right after): never one that already raided or was broken before.
+      if (this.game.living.bandStatus(bandId) !== 'roaming') return;
       const rows = db.prepare("SELECT * FROM jobs_taken WHERE type = 'clear' AND done_at IS NULL AND abandoned_at IS NULL AND resolved_at IS NULL").all() as unknown as Row[];
       for (const r of rows) {
         const t = this.fromRow(r);

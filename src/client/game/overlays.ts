@@ -110,7 +110,7 @@ export function drawOverlays(g: CanvasRenderingContext2D, store: WorldStore, ts:
       for (const r of store.raided) burnt(g, ...at(r.x, r.y), ts, dpr);
       for (const t of store.tracks) tracksMark(g, ...at(t.x, t.y), ts);
       const near = new Set([...store.roamers.values()].filter((e) => e.band).map((e) => e.name));
-      for (const b of store.bands) if (!near.has(b.name)) banner(g, ...at(b.x, b.y), ts, b.name, b.targetName, dpr);
+      for (const b of store.bands) if (!near.has(b.name)) banner(g, ...at(b.x, b.y), ts, b.name, b.targetName ?? b.toward ?? null, dpr);
     }
     for (const p of store.piles) if (p.plane === plane) sack(g, ...at(p.x, p.y), ts, '#c9a25a');
     for (const it of store.ground) if (it.plane === plane) sack(g, ...at(it.x, it.y), ts * 0.75, '#9fb7c9');
