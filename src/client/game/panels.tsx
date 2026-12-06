@@ -507,7 +507,9 @@ export function FightHud({ store, send, compact }: { store: WorldStore; send: Se
     : ui.mode === 'help' ? 'Tap a friend next to you.'
     : ui.mode === 'stabilise' ? 'Tap a downed friend next to you.'
     : ui.mode === 'item' ? 'Tap yourself or a friend next to you.'
-    : myTurn ? (acted ? 'Action used. Move if you like, then End turn.' : 'Tap a lit tile to move, or attack.') : '';
+    : myTurn ? (acted ? 'Your action is used. You can still move, then End turn.' : 'One action per turn, and you can move before or after it.') : '';
+  const moveLeft = fight.turn?.move ?? 0;
+  const d = (text: string) => <span className="act-desc">{text}</span>;
   return (
     <div className={`fight-hud${compact ? ' is-compact' : ''}`}>
       <div className="turn-strip" aria-label="Turn order">
@@ -529,7 +531,11 @@ export function FightHud({ store, send, compact }: { store: WorldStore; send: Se
       <p className="turn-line" aria-live="polite">
         Round {fight.round} ·{' '}
         {myTurn ? (
-          <strong>Your turn: {fight.turn?.move ?? 0} movement left, {acted ? 'action used' : 'action ready'}</strong>
+          <strong className="turn-budget">
+            <span className={moveLeft > 0 ? 'budget-on' : 'budget-off'}>Move: {moveLeft > 0 ? `tap a lit tile (${moveLeft} left)` : 'none left'}</span>
+            {' · '}
+            <span className={acted ? 'budget-off' : 'budget-on'}>Action: {acted ? 'used' : 'ready'}</span>
+          </strong>
         ) : me?.status === 'down' ? (
           <strong className="danger">You are down. An ally can stabilise you.</strong>
         ) : me?.status === 'fled' ? (
@@ -546,11 +552,13 @@ export function FightHud({ store, send, compact }: { store: WorldStore; send: Se
               reachable.map((t) => (
                 <button key={t.id} type="button" className="act act-primary" onClick={() => attackOne(t)}>
                   Attack {t.name}
+                  {d('uses your action')}
                 </button>
               ))
             ) : (
               <button type="button" className="act" disabled title={acted ? 'Action used this turn' : 'Nothing in reach: move closer first'}>
-                {acted ? 'Attack' : 'Attack (move closer)'}
+                {acted ? 'Attack' : 'Attack'}
+                {d(acted ? 'action already used' : 'nobody in reach: move closer')}
               </button>
             )}
             {abilities.map((a) => (
@@ -565,7 +573,10 @@ export function FightHud({ store, send, compact }: { store: WorldStore; send: Se
                   else setUi(ui.mode === 'ability' && ui.ability === a.id ? { mode: 'move' } : { mode: 'ability', ability: a.id, target: a.target });
                 }}
               >
-                {a.name} <span className="act-uses">{me?.uses?.[a.id as keyof typeof me.uses] ?? 0}</span>
+                <span>
+                  {a.name} <span className="act-uses">{me?.uses?.[a.id as keyof typeof me.uses] ?? 0}</span>
+                </span>
+                {d(`uses your action: ${a.text}`)}
               </button>
             ))}
             {items.map((i) => (
@@ -577,25 +588,32 @@ export function FightHud({ store, send, compact }: { store: WorldStore; send: Se
                 onClick={() => (i.base === 'potion' ? setUi(ui.mode === 'item' && ui.item === i.id ? { mode: 'move' } : { mode: 'item', item: i.id }) : send({ t: 'fight', a: 'item', item: i.id }))}
               >
                 {i.base === 'potion' ? i.name.replace(' healing potion', '').replace('Healing potion', 'Potion') : `Draw ${i.name}`}
+                {d(i.base === 'potion' ? 'uses your action: drink, or give to a friend' : 'uses your action: swap weapons')}
               </button>
             ))}
             <button type="button" className="act" disabled={acted} onClick={() => send({ t: 'fight', a: 'dash' })}>
               Dash
+              {d(`uses your action to move further (+${store.sheet?.derived?.speed ?? 6})`)}
             </button>
             <button type="button" className="act" disabled={acted} onClick={() => send({ t: 'fight', a: 'hide' })}>
               Hide
+              {d('uses your action: if it works, your next attack has advantage')}
             </button>
             <button type="button" className="act" disabled={acted} onClick={() => send({ t: 'fight', a: 'brace' })}>
               Brace
+              {d('uses your action: +2 Guard until your next turn')}
             </button>
             <button type="button" className={`act${ui.mode === 'help' ? ' is-on' : ''}`} disabled={acted} onClick={() => setUi(ui.mode === 'help' ? { mode: 'move' } : { mode: 'help' })}>
               Help
+              {d('uses your action: a friend next to you attacks with advantage')}
             </button>
             <button type="button" className={`act${ui.mode === 'stabilise' ? ' is-on' : ''}`} disabled={acted || !fight.combatants.some((c) => c.side === 'hero' && c.status === 'down')} onClick={() => setUi(ui.mode === 'stabilise' ? { mode: 'move' } : { mode: 'stabilise' })}>
               Stabilise
+              {d('uses your action: get a downed friend back up')}
             </button>
             <button type="button" className="act act-warn" disabled={acted} onClick={() => send({ t: 'fight', a: 'flee' })}>
               Flee
+              {d('uses your action: run (a check if foes are close)')}
             </button>
             <button
               type="button"

@@ -283,17 +283,15 @@ export function GameScreen({ player, onSignedOut }: { player: Player; onSignedOu
               if (p === 'shop') setShopTab('buy');
               setPanel(p);
             }} /> : null}
-            <Adventurers store={store} me={me} onPlay={play} />
-            <Others store={store} me={me} />
-            <Places
+            <MoreLists
               store={store}
               me={me}
+              onPlay={play}
               onTravel={(p) => {
                 conn.send({ t: 'travel', placeId: p.id });
                 setSheetOpen(false);
               }}
             />
-            <LeadsList leads={store.leads} />
               </>
             )}
           </div>
@@ -301,6 +299,75 @@ export function GameScreen({ player, onSignedOut }: { player: Player; onSignedOu
         </aside>
       </div>
     </div>
+  );
+}
+
+type MoreTab = 'places' | 'leads' | 'adventurers' | 'world';
+const MORE_KEY = 'quest.more';
+
+/**
+ * The secondary lists (places, leads, your adventurers, who else is in the
+ * world), folded away under one heading so the story gets the room. Open or
+ * closed, and which tab, is remembered per viewer.
+ */
+function MoreLists({ store, me, onPlay, onTravel }: { store: WorldStore; me: Adventurer | null; onPlay: (id: number) => void; onTravel: (p: Place) => void }) {
+  const saved = (() => {
+    try {
+      return JSON.parse(window.localStorage.getItem(MORE_KEY) ?? 'null') as { open: boolean; tab: MoreTab } | null;
+    } catch {
+      return null;
+    }
+  })();
+  const [open, setOpen] = useState(saved?.open ?? false);
+  const [tab, setTab] = useState<MoreTab>(saved?.tab ?? 'places');
+  const keep = (o: boolean, t: MoreTab) => {
+    try {
+      window.localStorage.setItem(MORE_KEY, JSON.stringify({ open: o, tab: t }));
+    } catch {
+      // per-viewer convenience only
+    }
+  };
+  const labels: Record<MoreTab, string> = { places: 'Places', leads: `Leads${store.leads.length ? ` (${store.leads.length})` : ''}`, adventurers: 'Adventurers', world: 'In the world' };
+  return (
+    <section className={`side-more${open ? ' is-open' : ''}`}>
+      <button
+        type="button"
+        className="side-more-toggle"
+        aria-expanded={open}
+        onClick={() => {
+          setOpen(!open);
+          keep(!open, tab);
+        }}
+      >
+        <span>Places, leads and adventurers</span>
+        <span aria-hidden="true">{open ? '▾' : '▸'}</span>
+      </button>
+      {open ? (
+        <>
+          <div className="tabs side-more-tabs" role="tablist">
+            {(Object.keys(labels) as MoreTab[]).map((t) => (
+              <button
+                key={t}
+                type="button"
+                role="tab"
+                aria-selected={tab === t}
+                className={tab === t ? 'is-on' : ''}
+                onClick={() => {
+                  setTab(t);
+                  keep(true, t);
+                }}
+              >
+                {labels[t]}
+              </button>
+            ))}
+          </div>
+          {tab === 'places' ? <Places store={store} me={me} onTravel={onTravel} /> : null}
+          {tab === 'leads' ? <LeadsList leads={store.leads} /> : null}
+          {tab === 'adventurers' ? <Adventurers store={store} me={me} onPlay={onPlay} /> : null}
+          {tab === 'world' ? <Others store={store} me={me} /> : null}
+        </>
+      ) : null}
+    </section>
   );
 }
 

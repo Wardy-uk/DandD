@@ -1457,13 +1457,16 @@ input[aria-invalid='true'] {
     max-height: none;
     border-top: 1px solid var(--border);
   }
+  .side {
+    max-height: 72%;
+  }
   .side .story-lines {
     min-height: 0;
-    max-height: 18vh;
+    max-height: 30vh;
     padding: 6px 14px 4px;
   }
   .side.is-open .story-lines {
-    max-height: 14vh;
+    max-height: 18vh;
   }
   .side.is-full .story-lines,
   .side.in-fight .story-lines {
@@ -1494,4 +1497,102 @@ input[aria-invalid='true'] {
   background: var(--accent);
   color: var(--accent-ink);
   font-weight: 600;
+}
+
+/* The story is the main thing on desktop: at least 55% of the side panel, growing;
+   the readout, actions and folded lists sit above it and scroll on their own. */
+@media (min-width: 900px) {
+  .side .side-content {
+    flex: 0 1 auto;
+    max-height: 45%;
+  }
+  .side .story {
+    flex: 1 1 auto;
+    min-height: 55%;
+    max-height: none;
+  }
+  .side.is-full .side-content {
+    flex: 1 1 auto;
+    max-height: none;
+  }
+  .side.is-full .story {
+    flex: 0 0 auto;
+    min-height: 0;
+    height: 34%;
+  }
+  .side.in-fight .side-content {
+    max-height: 62%;
+  }
+  .side.in-fight .story {
+    min-height: 38%;
+  }
+}
+.side-more {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.side-more-toggle {
+  width: 100%;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 0.75rem;
+  font: inherit;
+  font-weight: 600;
+  color: var(--text);
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+.side-more.is-open {
+  padding: 0 0.75rem 0.75rem;
+}
+.side-more.is-open .side-more-toggle {
+  padding: 0;
+}
+.side-more-tabs {
+  margin-bottom: 0.5rem;
+}
+.side-more .side-section h2 {
+  display: none;
+}
+
+/* Fight turn clarity: what is left this turn, and what each button costs. */
+.turn-budget .budget-on {
+  color: #a6e3a0;
+}
+.turn-budget .budget-off {
+  color: var(--muted);
+  font-weight: 500;
+}
+.action-bar .act {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  text-align: left;
+  padding: 0.3rem 0.6rem;
+  max-width: 100%;
+}
+.act-desc {
+  display: block;
+  max-width: 15rem;
+  font-size: 0.7rem;
+  font-weight: 500;
+  line-height: 1.2;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.act.act-primary .act-desc,
+.act.is-on .act-desc {
+  color: inherit;
+  opacity: 0.8;
+}
+@media (max-width: 899px) {
+  .act-desc {
+    max-width: 44vw;
+  }
 }

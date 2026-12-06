@@ -321,6 +321,8 @@ export class Game {
     this.fights.resume();
     // Standing in a settlement (or a region, or at a place) at boot is not entering it.
     for (const a of this.advs.values()) this.settleWhere(a);
+    // Settlements found before NPCs existed (or before this boot) get theirs now.
+    this.npcs.ensureDiscovered();
   }
 
   /** Records where an adventurer already is, so nothing counts as an arrival. */
@@ -519,6 +521,8 @@ export class Game {
     p.discovered_at = this.ctx.clock().toISOString();
     this.ctx.db.prepare('UPDATE places SET discovered_at = ?, discovered_by = ? WHERE id = ? AND discovered_at IS NULL').run(p.discovered_at, a.id, p.id);
     this.emit({ to: 'all', msg: { t: 'place', place: this.publicPlace(p) } });
+    // A settlement is peopled as soon as anyone sees it, not when the DM first needs them.
+    if (p.kind === 'settlement') this.npcs.ensure(p.id);
     // First to find it: XP (created adventurers only).
     if (a.char) {
       const danger = regionDanger(regionOfTile(p.x), regionOfTile(p.y));
