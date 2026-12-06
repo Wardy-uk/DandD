@@ -1,0 +1,190 @@
+# Quest v2: design spec and build plan
+
+Status: **draft for Nick's review** (6 Dec 2026). Nothing is built yet. Quest v1 is stopped and its data wiped (archive on pi5: `/mnt/data/backups/quest-before-wipe-20261206.db`).
+
+Map mockups: https://claude.ai/artifact/TRGcbKLbqRPyXhEfMFsKtH (B is the default, C is the chart view).
+
+---
+
+## 1. Why v2, and what v1 got wrong
+
+Nick's verdict on v1: shallow gameplay, poor map building, and a small area he could not find his way out of.
+
+What the v1 code shows:
+
+- **There was no world, only rooms.** The world was a graph of scenes (`scenes.connections`), some connections hidden until a check found them (`revealHiddenConnection`). A scene with no visible connection told the player "No exits are obvious." Nothing guaranteed a way on, and there was no continuous land to walk out into. That is the trap.
+- **Depth was bolted on as text.** The later handoffs (map intel pills, room markers, expedition summaries) decorated the same room graph rather than adding places to go or reasons to go there.
+- **AI was a background job with no ceiling.** 1,989 nightly-growth jobs were queued when it was stopped, with no budget.
+
+v2 is a fresh codebase. v1's rules tables and spell lists are not carried over (v2 uses lighter house rules); anything worth reusing is lifted deliberately, not inherited.
+
+## 2. Locked decisions
+
+| Area | Decision |
+|---|---|
+| Play | Three layers: AI-DM story scenes, a big explorable world, tactical fights |
+| World | One shared world, generated only as players near its edge. What anyone discovers is there for everyone |
+| Players | Nick + family/friends, each with their own adventurers. No turns: anyone plays on alone |
+| Map | Top-down tiles by default (also the battle map). Hand-inked chart view on demand, drawn from the same data. No scene pictures in v1 of v2 |
+| Rules | Light house rules inspired by 5e |
+| Devices | Phone and desktop equally, two proper layouts |
+| Depth | Levels and loot, story arcs the DM remembers, a living world that moves while you are away. Not a home base |
+| Tone | Fully adult. Limit: Anthropic's usage policy (no sexually explicit content) |
+| Death | Per adventurer, chosen at creation: hardcore (permadeath) or normal (return at a price) |
+| AI budget | £30/month ceiling to start, configurable from the admin |
+| Admin | In NEURO: players, AI spend + cap, world controls |
+| Accounts | Invite-only (assumed; no public sign-up) |
+| Hosting | pi-apps, same `/quest` address (assumed) |
+
+## 3. The core loop
+
+```
+explore the world  ->  find a place / meet trouble  ->  scene (DM) or fight (rules)
+      ^                                                        |
+      |                                                        v
+  level up, better gear, arc advances  <-  loot, XP, story consequences
+```
+
+- **Session shape:** open the game, see where your adventurer is and what changed since you left (a short "while you were away" from the living world), pick a direction or a lead from your arc, play 10 to 60 minutes, stop anywhere. Nothing waits on another player.
+- **Reasons to go somewhere** (the fix for "shallow"): every region has a handful of places with something in them (a settlement with people who want things, a dungeon with a reward worth the risk, a landmark that advances an arc), and the DM hands out leads that point at them. Rumours on the map show where the leads go.
+- **Together when you want:** if two adventurers are near each other, they see each other live on the map, can travel as a group, and share a fight.
+
+## 4. House rules (v1 of the rules)
+
+Small enough to learn in five minutes, deep enough to build a character. All mechanics live in a **pure rules engine** (no AI, no database), fully unit-tested. The AI never decides a mechanical outcome.
+
+### 4.1 Characters
+- **Four stats:** Might, Agility, Wits, Spirit. Start values from a point buy (total 6, each 0 to 3); max 6.
+- **Checks:** d20 + stat + skill (0 or +2 if trained) against a difficulty: Easy 8, Normal 12, Hard 16, Heroic 20. Advantage/disadvantage: roll 2d20, take the better/worse.
+- **Health:** HP = 10 + 2 x Might at level 1, +5 + Might per level. **Guard** (armour) is the number an attack must reach.
+- **Callings (classes), five to start:** Warrior (Might, takes hits, controls the front), Ranger (Agility, range, tracking, beasts), Rogue (Agility/Wits, hiding, locks, big single hits), Mystic (Spirit, healing, wards, talking to the dead), Arcanist (Wits, area spells, utility magic).
+- **Levels 1 to 10.** Each level: more HP, and a choice of one of two talents from the calling's list (so two Rangers at level 5 can differ). Levels 3, 6 and 9 add a stat point.
+- **Skills:** a short list (Athletics, Stealth, Survival, Lore, Persuade, Notice, Craft). Pick two at creation; talents add more.
+
+### 4.2 Fights (on the tile map)
+- **Initiative:** d20 + Agility, once per fight; turns go in that order.
+- **A turn:** move up to your speed (6 tiles; difficult ground costs 2) **and** one action: attack, use a talent or spell, use an item, dash (move again), hide, or help.
+- **Attack:** d20 + stat (+2 if proficient) against Guard; hit = weapon die + stat. 20 = critical (double dice).
+- **Cover and terrain matter:** trees and walls give cover (+2 Guard), water slows, high ground gives advantage at range. This is where the tile map earns its keep.
+- **Enemies are run by the rules engine**, not the AI: each monster type has simple tactics (charge the nearest, flank, keep range, flee when hurt). The AI writes one or two lines of colour per round, not the decisions.
+- **Shared fights:** anyone within range when a fight starts is in it; a player who arrives later can join at the next round. A player who leaves mid-fight has their adventurer **defend** (hold position, attack anything adjacent) until the fight ends.
+
+### 4.3 Death
+- **0 HP = down.** Allies can stabilise you (Mystic heals, or a Normal Wits check with a kit).
+- **Normal adventurers:** if not stabilised by the end of the fight, wake at the last shrine or settlement visited with: half HP, **unbanked loot lost** (dropped where you fell, recoverable), and **one scar** (a permanent -1 to a random stat until a quest or a costly healer removes it).
+- **Hardcore adventurers:** dead is dead. A grave appears on the map where they fell, their deeds go into the world chronicle, and their gear stays on the body for anyone to find. Make a new adventurer.
+
+### 4.4 Loot and levels
+- **Rarity:** common, uncommon, rare, legendary. An item = a base (sword, cloak, ring) + 0 to 3 properties drawn from tables scaled by area danger. Rare and legendary items get an AI-written name and one-line history.
+- **XP** from fights, discoveries (first to find a place) and arc beats. Levelling is roughly one level per 3 to 5 sessions early on, slower later.
+- **Gold** buys gear, healing, and information (leads) in settlements.
+
+## 5. The world
+
+### 5.1 Model: one tile grid, built in chunks
+- The world is an **unbounded grid of tiles**. One tile is roughly 3 m: small enough to be a fight square, so the same map is both the world and the battle map (style B).
+- It is stored in **chunks of 32 x 32 tiles**. A chunk is generated the first time any adventurer comes within **2 chunks** of it, and never before. That is "built only as needed".
+- Each tile: terrain (grass, forest, water, shallows, sand, rock, road, floor, wall, ...), height band, and an optional feature id (door, chest, grave, shrine, campfire).
+- **Regions** are 8 x 8 chunks. A region has a theme (marsh, highlands, old forest, coast...), a danger level that rises with distance from the start, and a faction or two. A region's identity is decided once, when its first chunk is made.
+
+### 5.2 Generation pipeline (deterministic first, AI second)
+1. **Terrain** from seeded noise (height, moisture) so neighbouring chunks always match at their borders, with no seams.
+2. **Rivers** run downhill across chunk borders; every river has fords or bridges at least every 2 chunks.
+3. **Places** are placed by rules per region: 1 to 2 settlements, 2 to 4 dungeons or ruins, a few landmarks. **Roads** connect settlements to each other and to neighbouring regions.
+4. **Connectivity check (the fix for being trapped):** after a chunk is made, a flood-fill proves that walkable tiles reach **every edge** of the chunk that borders walkable land, and that every place's entrance is reachable. If not, the generator carves a path (a ford, a pass, a gap in a wall) and checks again. This invariant is **property-tested over thousands of seeds**, and a chunk that fails it is never saved.
+5. **AI pass (once per region, cheap):** names the region and its places, writes 3 to 5 lines of history, and seeds 2 to 3 leads (things people want, rumours). Output is structured JSON, checked against the rules, then stored. If the AI is unavailable or over budget, template names and leads are used and the region is marked for an AI pass later.
+6. **Dungeon interiors** are generated when first entered: rooms and corridors on the same tile grid, with the same connectivity proof. A dungeon always has a way back out.
+
+### 5.3 Exploration, shared
+- **Explored:** world-level, per tile chunk: once anyone has seen it, it is mapped for everyone (the chart inks it in).
+- **Seen by me:** per adventurer, for "you have not been here yourself" hints.
+- **Presence:** live positions of adventurers who are online, over a WebSocket. Offline adventurers stay where they stopped (shown greyed with "last here 2 days ago").
+- **Never lost:** the map always shows the way back to the last settlement, and "Travel to" works along known roads to any place someone has discovered (time passes, encounters can interrupt).
+
+### 5.4 The two map views
+- **Tiles (default):** a 2D canvas renderer that draws visible chunks with a tile set. Phone: map full screen, scene and actions in a bottom sheet. Desktop: map plus side panel, like the mockup.
+- **Chart (on demand, a "Chart" button):** an SVG renderer over the **same chunk data**: coastlines and rivers traced along land and water edges, forest and mountain symbols placed over those areas, routes from travel history, labels from places, inked where explored and faint pencil beyond, with the generation edge as the amber line. No extra storage, no AI. It can never disagree with the tile map.
+- **Tile art:** a free-licensed tile set (licence checked and recorded in the repo) or a small drawn set in one consistent style. Decided in phase 1.
+
+## 6. The AI DM
+
+### 6.1 What the AI does, and what it never does
+| The AI does | The rules engine does |
+|---|---|
+| Narrates scenes and outcomes | Every dice roll, hit, damage, HP change |
+| Plays NPCs in conversation | Loot drops, item stats, XP, gold |
+| Plans story arcs and their beats | Monster tactics in fights |
+| Names places, rare items, characters | What exists on the map and where |
+| Writes the living world's news | Whether a world change is allowed |
+
+The AI proposes; the engine validates and applies. Anything the AI returns that is not valid (an item that does not exist, a move that breaks a rule) is dropped and logged. This is what stops the DM inventing nonsense and keeps the game a game.
+
+### 6.2 Memory: the chronicle
+- A structured **chronicle** of facts: who did what, where, to whom, and what was promised. Each fact is tagged with places, people and adventurers.
+- Each AI call gets only the facts relevant to the scene (by place, NPC and adventurer), plus the adventurer's current arc. Stable parts of the prompt (world rules, tone, the adventurer sheet) are **prompt-cached**.
+- An NPC remembers each adventurer they have met.
+
+### 6.3 Story arcs
+- An **arc** is a stored structure: a goal, 3 to 6 beats, the places and NPCs involved, clues, and what success and failure change in the world.
+- Arcs are offered from leads (anyone can take one). An adventurer can carry up to 3. A group in the same place can share one.
+- Arcs advance on real events (reaching a place, a fight's outcome, a conversation), detected by the engine, narrated by the AI. Abandoned arcs resolve themselves in the living world (someone else got there first).
+
+### 6.4 The living world
+- A **world tick** runs once a night (and on demand from the admin). It reads the chronicle and region states, then proposes changes: a faction takes a village, a road becomes dangerous, a dungeon's boss moves, prices change, an NPC dies of old wounds.
+- Changes are structured diffs, validated by the engine, applied, and summarised as **news** (in settlements, as rumours) and as each player's "while you were away".
+- Every tick takes a **region snapshot** first, so a bad tick can be rolled back from the admin.
+- Other players' actions ripple through it: Wren clearing a dungeon shows up in Kestrel's news and changes that region's danger.
+
+### 6.5 Models and budget
+- **Fast model** (the newest Haiku) for routine narration, NPC lines and naming. **Strong model** (Sonnet or Opus) for arc planning and the nightly world tick. Both configurable.
+- **Every call goes through one ledger:** feature, adventurer, model, tokens and cost, priced from the API's own usage figures.
+- **Ceiling:** £30 a month to start, set in the admin. The game paces itself: a daily allowance = what is left this month / days left.
+  - Under allowance: full narration.
+  - Over allowance for the day: shorter narration, templates for routine lines; arcs and ticks still run.
+  - At the monthly ceiling: **play never stops**. Templates for everything, arcs and the world tick pause, and the admin shows "cap reached". Raising the cap resumes them.
+- What the money buys is **measured in phase 3** from the ledger and written into this doc. No guessed per-session cost here.
+- **Tone:** fully adult (the system prompt sets it). Limit: Anthropic's usage policy. A refused generation falls back to a template line, never an error on screen.
+
+## 7. Accounts
+
+- **Invite-only.** Nick creates an invite in the NEURO admin; it yields a one-time link (expires in 7 days). The invitee sets a username and password.
+- Passwords hashed (argon2id). Sessions: an httpOnly cookie, signed with a secret that only lives in pi-apps' `.env` (production refuses to start without it, as v1's fix did).
+- Each player can have up to 3 adventurers.
+
+## 8. The NEURO admin
+
+- **How it connects:** NEURO (pi5) calls Quest's admin API on pi-apps over the tailnet (`http://100.83.97.46:3002/admin/...`) with an admin token held in both `.env` files. pi5 calls pi-apps, never the reverse; pi-apps still holds no key to pi5. The admin API listens on the tailnet only, never through Funnel.
+- **In NEURO:** a Quest page (NEURO-side route + view; a new authority-matrix row for the machine call, per NEURO's governance rule). Three tabs:
+  - **Players:** create/revoke invites, remove a player, reset a password (sends a new one-time link), last played, adventurers and levels.
+  - **AI spend:** this month against the cap, by player and by feature, daily trend, and the cap itself (raise or lower).
+  - **World:** the whole map made so far (the chart renderer, zoomable), pause/resume the living world, run a tick now, roll a region back to a snapshot, or regenerate a region nobody has entered yet.
+- NEURO's watchdog gets one check: Quest unreachable or the ledger past 90% of the cap.
+
+## 9. Tech
+
+- **Server:** Node 22 + TypeScript, Express, `ws` for live presence and fights, better-sqlite3 (WAL).
+- **Client:** React + Vite; Canvas 2D for tiles; SVG for the chart; one codebase, two layouts (phone and desktop).
+- **Served from pi-apps** (Express serves the built client under `/quest`), dropping the Netlify front end: one deploy, no build minutes, no cross-site API calls.
+- **Structure:** `rules/` (pure engine), `world/` (generation + chunks), `ai/` (DM, ledger, prompts), `server/`, `client/`, `admin/` (API for NEURO).
+- **Tests:** the rules engine and world generation are pure and fully unit-tested; connectivity is property-tested across seeds; the budget pacing has tests pinning each band; the admin API has route tests. A test that pins a date pins every call it makes.
+- **Backups:** unchanged. pi5 pulls `quest.db` nightly; the watchdog alarm already covers it.
+
+## 10. Build plan
+
+Each phase ends playable and deployed. Nick plays it before the next starts.
+
+| Phase | Delivers | Done when |
+|---|---|---|
+| **0. Skeleton** | New repo layout, accounts and invites, admin API (players only), NEURO Quest page with the Players tab, deploy to pi-apps | Nick invites a test player from NEURO and they can log in |
+| **1. Walk the world** | Chunk generation with the connectivity proof, tile renderer (phone + desktop), movement, live presence, shared exploration, the Chart view, travel along known roads | Two players can walk away from the start in any direction, for as long as they like, see each other, and never get trapped |
+| **2. Fight and grow** | Character creation (callings, stats, skills, death mode), the rules engine, fights on the map with monster tactics, loot, XP and levels, death and graves | A full fight on a phone and on a desktop; a normal death returns you at a price; a hardcore death leaves a grave |
+| **3. The DM** | Scenes at places, NPC conversation, region naming and leads, the ledger, budget pacing, AI spend tab in NEURO | Narrated play end to end; spend visible in NEURO; hitting a test cap degrades to templates without stopping play |
+| **4. Arcs and a living world** | Chronicle memory, arcs, the nightly world tick with snapshots, news and "while you were away", World tab in NEURO | An arc started one evening carries on the next; another player's action shows up in your news; a tick can be rolled back |
+| **5. Polish** | Tile art, sound (optional), balance pass from real play | Nick's call |
+
+## 11. Open questions (for later phases, not blocking phase 0)
+
+1. **Setting flavour:** a name and feel for the world (grim and muddy, high fantasy, something stranger)? Phase 3 needs it for the DM's voice.
+2. **Tile art:** a free-licensed set or a drawn set? Phase 1.
+3. **Adventurers per player:** 3 assumed.
+4. **Repo:** v2 in this repo (v1 moved to a `v1/` folder or a tag) or a new repo? Assumed: this repo, v1 kept at a git tag `v1-final`, `main` replaced.
