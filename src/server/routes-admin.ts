@@ -2,6 +2,7 @@ import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
 import { safeEqual } from './auth.ts';
 import type { Ctx } from './db.ts';
+import type { Game } from './game.ts';
 import { checkBody, errorHandler, jsonOnly, parseId, sendBodyError } from './http.ts';
 import {
   countActivePlayers,
@@ -21,7 +22,7 @@ export const FUNNEL_HEADER = 'tailscale-funnel-request';
  * is never mounted on the public one. Every request needs the admin token;
  * anything that came through Tailscale Funnel is refused outright.
  */
-export function createAdminApp(ctx: Ctx): express.Express {
+export function createAdminApp(ctx: Ctx, game?: Game): express.Express {
   const app = express();
   app.disable('x-powered-by');
 
@@ -112,7 +113,34 @@ export function createAdminApp(ctx: Ctx): express.Express {
     const result = removePlayer(ctx, id);
     if (result === 'not_found') res.status(404).json({ error: 'not_found' });
     else if (result === 'already_removed') res.status(409).json({ error: 'already_removed' });
-    else res.json({ ok: true });
+    else {
+      game?.removePlayer(id);
+      res.json({ ok: true });
+    }
+  });
+
+  app.get('/admin/world', (_req, res) => {
+    if (!game) {
+      res.status(404).json({ error: 'not_found' });
+      return;
+    }
+    const createdAt = game.worldCreatedAt;
+    res.json({
+      seed: game.seed,
+      createdAt,
+      ageDays: Math.floor((ctx.clock().getTime() - Date.parse(createdAt)) / 86_400_000),
+      chunksGenerated: game.generatedChunks().length,
+      regions: game.regions().map((r) => ({ rx: r.rx, ry: r.ry, name: r.name, theme: r.theme, danger: r.danger })),
+      adventurers: game.adventurers().map((a) => ({
+        id: a.id,
+        name: a.name,
+        player: a.player,
+        x: a.x,
+        y: a.y,
+        online: a.online,
+        lastSeenAt: a.lastSeenAt,
+      })),
+    });
   });
 
   app.use((_req, res) => {

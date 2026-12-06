@@ -53,6 +53,76 @@ export const MIGRATIONS: Migration[] = [
       CREATE INDEX sessions_player ON sessions(player_id);
     `,
   },
+  {
+    // Phase 1: the world, adventurers and exploration.
+    version: 2,
+    sql: `
+      CREATE TABLE world (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        seed INTEGER NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE TABLE regions (
+        rx INTEGER NOT NULL,
+        ry INTEGER NOT NULL,
+        name TEXT NOT NULL,
+        theme TEXT NOT NULL,
+        danger INTEGER NOT NULL,
+        named_by TEXT NOT NULL CHECK (named_by IN ('template', 'dm')),
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (rx, ry)
+      );
+      CREATE TABLE chunks (
+        cx INTEGER NOT NULL,
+        cy INTEGER NOT NULL,
+        terrain BLOB NOT NULL,
+        feature BLOB NOT NULL,
+        height BLOB NOT NULL,
+        explored BLOB NOT NULL,
+        generated_at TEXT NOT NULL,
+        PRIMARY KEY (cx, cy)
+      );
+      CREATE TABLE adventurers (
+        id INTEGER PRIMARY KEY,
+        player_id INTEGER NOT NULL REFERENCES players(id),
+        name TEXT NOT NULL,
+        x INTEGER NOT NULL,
+        y INTEGER NOT NULL,
+        created_at TEXT NOT NULL,
+        last_seen_at TEXT NOT NULL
+      );
+      CREATE INDEX adventurers_player ON adventurers(player_id);
+      CREATE TABLE places (
+        id TEXT PRIMARY KEY,
+        rx INTEGER NOT NULL,
+        ry INTEGER NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('settlement', 'dungeon', 'ruin', 'landmark')),
+        name TEXT NOT NULL,
+        named_by TEXT NOT NULL CHECK (named_by IN ('template', 'dm')),
+        x INTEGER NOT NULL,
+        y INTEGER NOT NULL,
+        is_start INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        discovered_at TEXT,
+        discovered_by INTEGER REFERENCES adventurers(id)
+      );
+      CREATE TABLE adventurer_seen (
+        adventurer_id INTEGER NOT NULL REFERENCES adventurers(id),
+        cx INTEGER NOT NULL,
+        cy INTEGER NOT NULL,
+        bits BLOB NOT NULL,
+        PRIMARY KEY (adventurer_id, cx, cy)
+      );
+      CREATE TABLE adventurer_trail (
+        id INTEGER PRIMARY KEY,
+        adventurer_id INTEGER NOT NULL REFERENCES adventurers(id),
+        x INTEGER NOT NULL,
+        y INTEGER NOT NULL,
+        at TEXT NOT NULL
+      );
+      CREATE INDEX adventurer_trail_adv ON adventurer_trail(adventurer_id, id);
+    `,
+  },
 ];
 
 export function openDb(path: string): DatabaseSync {

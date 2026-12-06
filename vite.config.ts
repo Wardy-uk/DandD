@@ -14,6 +14,6 @@ export default defineConfig({
   },
   server: {
     // The server strips /quest itself, so both forms can go straight through.
-    proxy: { '/api': api, '/quest/api': api },
+    proxy: { '/api': api, '/quest/api': api, '/quest/ws': { target: 'ws://localhost:3002', ws: true } },
   },
 });

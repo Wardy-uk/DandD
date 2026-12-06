@@ -15,7 +15,9 @@ import {
   passwordLength,
 } from './auth.ts';
 import type { Ctx } from './db.ts';
-import { checkBody, errorHandler, jsonOnly, sendBodyError } from './http.ts';
+import { checkBody, errorHandler, jsonOnly, readCookie, sendBodyError } from './http.ts';
+import type { Game } from './game.ts';
+import { gameRouter } from './routes-game.ts';
 import { acceptInvite, peekInvite } from './invites.ts';
 
 export const PREFIX = '/quest';
@@ -33,24 +35,6 @@ export function stripPrefix(req: Request, _res: Response, next: NextFunction): v
   next();
 }
 
-export function readCookie(req: Request, name: string): string | null {
-  const header = req.headers.cookie;
-  if (!header) return null;
-  for (const part of header.split(';')) {
-    const eq = part.indexOf('=');
-    if (eq === -1) continue;
-    if (part.slice(0, eq).trim() === name) {
-      const value = part.slice(eq + 1).trim();
-      try {
-        return decodeURIComponent(value);
-      } catch {
-        return null;
-      }
-    }
-  }
-  return null;
-}
-
 const TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
 const USERNAME_MESSAGE = 'Username must be 3 to 20 characters: letters, numbers, _ or -.';
 const PASSWORD_MESSAGE = 'Password must be 10 to 200 characters.';
@@ -59,7 +43,11 @@ export interface PublicAppOptions {
   /** Folder holding the built client (dist/client). Omit to serve the API only. */
   clientDir?: string;
   limiter?: LoginLimiter;
+  /** The live world. Omit for an accounts-only app (phase 0 tests). */
+  game?: Game;
 }
+
+export { readCookie };
 
 export function createPublicApp(ctx: Ctx, options: PublicAppOptions = {}): express.Express {
   const app = express();
@@ -194,6 +182,8 @@ export function createPublicApp(ctx: Ctx, options: PublicAppOptions = {}): expre
     if (session.refreshed) setSessionCookie(res, token);
     res.json({ player: session.player });
   });
+
+  if (options.game) app.use('/api', gameRouter(ctx, options.game));
 
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'not_found' });

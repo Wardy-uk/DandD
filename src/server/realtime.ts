@@ -1,0 +1,198 @@
+// Live presence and movement over a WebSocket on the public server.
+// Same session cookie as HTTP; the same /quest prefix rule as HTTP.
+import type { IncomingMessage, Server } from 'node:http';
+import type { Duplex } from 'node:stream';
+import { WebSocket, WebSocketServer } from 'ws';
+import type { RawData } from 'ws';
+import { SESSION_COOKIE, lookupSession } from './auth.ts';
+import type { Ctx } from './db.ts';
+import type { Game, GameEvent } from './game.ts';
+import { PREFIX } from './routes-public.ts';
+
+export const WS_PATH = '/ws';
+const MAX_MESSAGE_BYTES = 4096;
+const MAX_MESSAGES_PER_SECOND = 20;
+const PING_MS = 30_000;
+
+interface Client {
+  ws: WebSocket;
+  playerId: number;
+  token: string;
+  advId: number | null;
+  windowStart: number;
+  windowCount: number;
+  alive: boolean;
+}
+
+function cookieFrom(req: IncomingMessage, name: string): string | null {
+  for (const part of (req.headers.cookie ?? '').split(';')) {
+    const eq = part.indexOf('=');
+    if (eq !== -1 && part.slice(0, eq).trim() === name) {
+      try {
+        return decodeURIComponent(part.slice(eq + 1).trim());
+      } catch {
+        return null;
+      }
+    }
+  }
+  return null;
+}
+
+/** The path of an upgrade request after the same /quest strip the HTTP side does. */
+export function upgradePath(url: string | undefined): string {
+  let path = (url ?? '/').split('?')[0];
+  if (path === PREFIX || path.startsWith(`${PREFIX}/`)) path = path.slice(PREFIX.length) || '/';
+  return path;
+}
+
+function refuse(socket: Duplex, status: number, text: string): void {
+  socket.write(`HTTP/1.1 ${status} ${text}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+  socket.destroy();
+}
+
+export function attachRealtime(server: Server, ctx: Ctx, game: Game): { close(): void } {
+  const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_MESSAGE_BYTES });
+  const clients = new Set<Client>();
+
+  server.on('upgrade', (req: IncomingMessage, socket: Duplex, head: Buffer) => {
+    if (upgradePath(req.url) !== WS_PATH) {
+      refuse(socket, 404, 'Not Found');
+      return;
+    }
+    const token = cookieFrom(req, SESSION_COOKIE);
+    const session = token ? lookupSession(ctx, token) : null;
+    if (!session || !token) {
+      refuse(socket, 401, 'Unauthorized');
+      return;
+    }
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      const client: Client = { ws, playerId: session.player.id, token, advId: null, windowStart: 0, windowCount: 0, alive: true };
+      clients.add(client);
+      send(client, { t: 'hello', player: session.player });
+      ws.on('message', (data: RawData) => onMessage(client, data));
+      ws.on('pong', () => {
+        client.alive = true;
+      });
+      ws.on('close', () => {
+        clients.delete(client);
+        if (client.advId !== null) game.attach(client.advId, -1);
+        client.advId = null;
+      });
+    });
+  });
+
+  function send(client: Client, msg: unknown): void {
+    if (client.ws.readyState === WebSocket.OPEN) client.ws.send(JSON.stringify(msg));
+  }
+
+  const unsubscribe = game.onEvent((e: GameEvent) => {
+    if (e.to === 'kick') {
+      for (const c of clients) if (c.playerId === e.playerId) c.ws.close(4001, 'signed out');
+      return;
+    }
+    const text = JSON.stringify(e.msg);
+    for (const c of clients) {
+      if (e.to === 'player' && c.playerId !== e.playerId) continue;
+      if (c.ws.readyState === WebSocket.OPEN) c.ws.send(text);
+    }
+  });
+
+  function onMessage(client: Client, data: RawData): void {
+    // The session must still be good (logout, reset and removal all end it).
+    const session = lookupSession(ctx, client.token);
+    if (!session || session.player.id !== client.playerId) {
+      client.ws.close(4001, 'signed out');
+      return;
+    }
+    const now = ctx.clock().getTime();
+    if (now - client.windowStart >= 1000) {
+      client.windowStart = now;
+      client.windowCount = 0;
+    }
+    if (++client.windowCount > MAX_MESSAGES_PER_SECOND) {
+      send(client, { t: 'error', error: 'too_fast' });
+      return;
+    }
+    let msg: unknown;
+    try {
+      msg = JSON.parse(data.toString());
+    } catch {
+      send(client, { t: 'error', error: 'invalid_json' });
+      return;
+    }
+    if (msg === null || typeof msg !== 'object' || Array.isArray(msg)) {
+      send(client, { t: 'error', error: 'invalid_message' });
+      return;
+    }
+    const m = msg as Record<string, unknown>;
+    switch (m.t) {
+      case 'play': {
+        const id = m.id;
+        if (typeof id !== 'number' || !Number.isInteger(id) || !game.ownedBy(id, client.playerId)) {
+          send(client, { t: 'error', error: 'not_yours' });
+          return;
+        }
+        if (client.advId !== id) {
+          if (client.advId !== null) game.attach(client.advId, -1);
+          client.advId = id;
+          game.attach(id, 1);
+        }
+        send(client, { t: 'playing', id });
+        return;
+      }
+      case 'move': {
+        if (client.advId === null) {
+          send(client, { t: 'error', error: 'not_playing' });
+          return;
+        }
+        if (typeof m.x !== 'number' || typeof m.y !== 'number') {
+          send(client, { t: 'error', error: 'invalid_target' });
+          return;
+        }
+        const r = game.requestMove(client.advId, m.x, m.y);
+        if (!r.ok) send(client, { t: 'error', error: r.error });
+        return;
+      }
+      case 'travel': {
+        if (client.advId === null) {
+          send(client, { t: 'error', error: 'not_playing' });
+          return;
+        }
+        if (typeof m.placeId !== 'string' || m.placeId.length > 64) {
+          send(client, { t: 'error', error: 'unknown_place' });
+          return;
+        }
+        const r = game.requestTravel(client.advId, m.placeId);
+        if (!r.ok) send(client, { t: 'error', error: r.error });
+        return;
+      }
+      case 'stop': {
+        if (client.advId !== null) game.stop(client.advId);
+        return;
+      }
+      default:
+        send(client, { t: 'error', error: 'unknown_message' });
+    }
+  }
+
+  const ping = setInterval(() => {
+    for (const c of clients) {
+      if (!c.alive) {
+        c.ws.terminate();
+        continue;
+      }
+      c.alive = false;
+      c.ws.ping();
+    }
+  }, PING_MS);
+  ping.unref();
+
+  return {
+    close() {
+      clearInterval(ping);
+      unsubscribe();
+      for (const c of clients) c.ws.terminate();
+      wss.close();
+    },
+  };
+}

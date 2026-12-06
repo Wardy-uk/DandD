@@ -3,6 +3,8 @@ import { ConfigError, loadConfig } from './config.ts';
 import type { Config } from './config.ts';
 import { migrate, openDb, systemClock } from './db.ts';
 import type { Ctx } from './db.ts';
+import { Game } from './game.ts';
+import { attachRealtime } from './realtime.ts';
 import { createAdminApp } from './routes-admin.ts';
 import { createPublicApp } from './routes-public.ts';
 
@@ -21,11 +23,22 @@ const db = openDb(config.dbPath);
 const version = migrate(db, systemClock);
 const ctx: Ctx = { db, clock: systemClock, config };
 
+const game = new Game(ctx);
+const TICK_MS = 100;
+const ticker = setInterval(() => {
+  try {
+    game.tick();
+  } catch (err) {
+    console.error('[quest] tick failed:', err);
+  }
+}, TICK_MS);
+
 const clientDir = fileURLToPath(new URL('../../dist/client', import.meta.url));
-const publicServer = createPublicApp(ctx, { clientDir }).listen(config.port, () => {
+const publicServer = createPublicApp(ctx, { clientDir, game }).listen(config.port, () => {
   console.log(`[quest] v${config.version} public on :${config.port} (schema ${version}, ${config.production ? 'production' : 'development'})`);
 });
-const adminApp = createAdminApp(ctx);
+const realtime = attachRealtime(publicServer, ctx, game);
+const adminApp = createAdminApp(ctx, game);
 const adminServer = config.adminHost === '' ? adminApp.listen(config.adminPort, onAdminListening) : adminApp.listen(config.adminPort, config.adminHost, onAdminListening);
 function onAdminListening(): void {
   console.log(`[quest] admin API on ${config.adminHost || '*'}:${config.adminPort}${config.adminToken === '' ? ' (disabled: no QUEST_ADMIN_TOKEN)' : ''}`);
@@ -40,6 +53,8 @@ for (const server of [publicServer, adminServer]) {
 
 function shutdown(signal: string): void {
   console.log(`[quest] ${signal}: shutting down`);
+  clearInterval(ticker);
+  realtime.close();
   let open = 2;
   const done = (): void => {
     open -= 1;

@@ -1,6 +1,7 @@
-import { useEffect, useId, useState } from 'react';
+import { useCallback, useEffect, useId, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { BASE, OFFLINE_MESSAGE, api } from './api.ts';
+import { GameScreen } from './game/GameScreen.tsx';
 import type { Player } from './api.ts';
 
 const USERNAME_RE = /^[A-Za-z0-9_-]{3,20}$/;
@@ -34,6 +35,8 @@ export function App() {
     void loadMe();
   }, []);
 
+  const signedOut = useCallback(() => setMe('signed_out'), []);
+
   const goHome = (player: Player) => {
     window.history.replaceState(null, '', BASE);
     setPath(BASE);
@@ -65,7 +68,7 @@ export function App() {
     );
   }
   if (me === 'signed_out') return <LoginPage onSignedIn={setMe} />;
-  return <HomePage player={me} onSignedOut={() => setMe('signed_out')} />;
+  return <GameScreen player={me} onSignedOut={signedOut} />;
 }
 
 function Wordmark({ size = 'large' }: { size?: 'large' | 'small' }) {
@@ -318,40 +321,5 @@ function InviteForm(props: { token: string; info: InviteInfo; onDone: (p: Player
         </button>
       </form>
     </AuthLayout>
-  );
-}
-
-function HomePage({ player, onSignedOut }: { player: Player; onSignedOut: () => void }) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  const signOut = async () => {
-    setBusy(true);
-    setError(null);
-    const r = await api<{ ok: boolean }>('POST', 'logout');
-    setBusy(false);
-    if (r.status === 200) onSignedOut();
-    else setError(r.status === 0 ? OFFLINE_MESSAGE : 'Could not sign out. Try again.');
-  };
-
-  return (
-    <div className="app">
-      <header className="topbar">
-        <Wordmark size="small" />
-        <div className="topbar-right">
-          <span className="username">{player.username}</span>
-          <button type="button" className="button button-quiet" onClick={() => void signOut()} disabled={busy}>
-            Sign out
-          </button>
-        </div>
-      </header>
-      <main className="home">
-        <ErrorText message={error} />
-        <section className="panel welcome">
-          <h1>Welcome, {player.username}.</h1>
-          <p className="muted">The world is being built. Phase 1 (walking the world) is next.</p>
-        </section>
-      </main>
-    </div>
   );
 }
