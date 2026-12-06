@@ -223,6 +223,21 @@ export const MIGRATIONS: Migration[] = [
       );
       CREATE INDEX parcels_to ON parcels(to_id);
       CREATE INDEX parcels_from ON parcels(from_id);
+      CREATE TABLE jobs_taken (
+        id INTEGER PRIMARY KEY,
+        adventurer_id INTEGER NOT NULL REFERENCES adventurers(id),
+        job_id TEXT NOT NULL,
+        type TEXT NOT NULL CHECK (type IN ('bounty', 'clear', 'delivery', 'gather')),
+        spec TEXT NOT NULL,
+        progress INTEGER NOT NULL DEFAULT 0,
+        share REAL NOT NULL DEFAULT 1,
+        item_id INTEGER,
+        taken_at TEXT NOT NULL,
+        resolved_at TEXT,
+        done_at TEXT,
+        abandoned_at TEXT
+      );
+      CREATE UNIQUE INDEX jobs_taken_once ON jobs_taken(adventurer_id, job_id);
       CREATE TABLE ground (
         item_id INTEGER PRIMARY KEY REFERENCES items(id),
         plane TEXT NOT NULL,

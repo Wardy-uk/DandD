@@ -57,6 +57,8 @@ import { Dungeons, PLACE_ID_RE, dungeonPlane, placeOfPlane } from './dungeons.ts
 import { FightManager } from './fights.ts';
 import { TradeManager } from './trades.ts';
 import { Forge } from './forge.ts';
+import { JobManager } from './jobs.ts';
+import { isQuestItem } from '../rules/items.ts';
 
 export const MAX_ADVENTURERS = 3;
 /** Walking pace and "Travel to" pace, in tiles per second. */
@@ -230,6 +232,7 @@ export class Game {
   fights: FightManager;
   trades: TradeManager;
   forge: Forge;
+  jobs: JobManager;
   private generated = new Set<string>();
   private chunks = new Map<string, ChunkState>();
   private advs = new Map<number, Adv>();
@@ -279,6 +282,7 @@ export class Game {
     this.fights = new FightManager(this);
     this.trades = new TradeManager(this);
     this.forge = new Forge(this);
+    this.jobs = new JobManager(this);
     this.fights.resume();
     // Standing in a settlement at boot is not entering it.
     for (const a of this.advs.values()) a.inTown = this.settlementAt(a)?.id ?? null;
@@ -697,6 +701,7 @@ export class Game {
       settlement: settlement ? { id: settlement.id, name: settlement.name } : null,
       safePlace: a.safePlace ? (this.places.get(a.safePlace)?.name ?? null) : null,
       abilities: d.abilities.map((ab) => ({ ...ab, target: ABILITIES[ab.id].target, range: ABILITIES[ab.id].range })),
+      jobs: this.jobs.list(a.id),
     };
   }
 
@@ -1190,6 +1195,7 @@ export class Game {
     const item = t.char.items.find((i) => i.id === itemId);
     if (!item) return { ok: false, error: 'not_your_item' };
     if (item.slot !== null) return { ok: false, error: 'equipped', message: 'Take it off first.' };
+    if (isQuestItem(item.base)) return { ok: false, error: 'quest_item', message: 'That belongs to a job.' };
     const price = this.sellPrice(item, t.char);
     tx(this.ctx.db, () => {
       t.char.items = t.char.items.filter((i) => i.id !== item.id);
@@ -1434,13 +1440,14 @@ export class Game {
     const scarable = STATS.filter((s) => st[s] > 0);
     const scar = scarable.length ? pick(this.rng, scarable) : null;
     if (scar) c.scars.push(scar);
-    const unbanked = c.items.filter((i) => !i.banked);
+    // Unbanked loot, and any job parcel (it never stays with a fallen carrier).
+    const unbanked = c.items.filter((i) => !i.banked || isQuestItem(i.base));
     let pileNote = '';
     if (unbanked.length > 0 || a.goldUnbanked > 0) {
       const nowIso = this.ctx.clock().toISOString();
       const r = db.prepare('INSERT INTO piles (owner_id, plane, x, y, gold, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(a.id, fellAt.plane, fellAt.x, fellAt.y, a.goldUnbanked, nowIso);
       moveItems(db, unbanked.map((i) => i.id), 'pile', Number(r.lastInsertRowid), false);
-      c.items = c.items.filter((i) => i.banked);
+      c.items = c.items.filter((i) => i.banked && !isQuestItem(i.base));
       pileNote = ` Dropped where you fell: ${a.goldUnbanked} gold and ${unbanked.length} item${unbanked.length === 1 ? '' : 's'}.`;
       a.goldUnbanked = 0;
     }

@@ -55,7 +55,7 @@ export class Forge {
   }
 
   /** Takes materials from the adventurer's stacks; throws if the database does not hold enough. */
-  private takeMaterials(a: Adv, cost: Cost): void {
+  takeMaterials(a: Adv, cost: Cost): void {
     const db = this.game.ctx.db;
     for (const [m, need] of Object.entries(cost) as Array<[MaterialId, number]>) {
       let left = need;

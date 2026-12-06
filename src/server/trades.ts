@@ -4,7 +4,7 @@
 // only offer what you own, every move of an item is one SQLite transaction
 // that re-checks ownership first, so nothing can be duplicated by any route.
 import { chebyshev } from '../rules/battlemap.ts';
-import { itemValue } from '../rules/items.ts';
+import { isQuestItem, itemValue } from '../rules/items.ts';
 import { COURIER_FEE_MIN, COURIER_FEE_RATE, TRADE_MAX_ITEMS } from '../rules/tuning.ts';
 import type { Item } from '../rules/types.ts';
 import { loadItems, moveItems } from './characters.ts';
@@ -141,6 +141,7 @@ export class TradeManager {
       const item = owned.get(id);
       if (!item) return { ok: false, error: 'not_your_item' };
       if (item.slot !== null) return { ok: false, error: 'equipped', message: 'Take it off before you trade it.' };
+      if (isQuestItem(item.base)) return { ok: false, error: 'quest_item', message: 'A job’s parcel stays with you.' };
     }
     if (parsed.gold > a.gold + a.goldUnbanked) return { ok: false, error: 'not_enough_gold' };
     t.offers[advId] = parsed;
@@ -285,6 +286,7 @@ export class TradeManager {
       const item = owned.get(id);
       if (!item) return { ok: false, error: 'not_your_item' };
       if (item.slot !== null) return { ok: false, error: 'equipped' };
+      if (isQuestItem(item.base)) return { ok: false, error: 'quest_item' };
       if (inTrade.has(id)) return { ok: false, error: 'in_trade', message: 'That is on offer in a trade.' };
       sending.push(item);
     }
@@ -384,6 +386,7 @@ export class TradeManager {
     const item = A.char?.items.find((i) => i.id === itemId);
     if (!item) return { ok: false, error: 'not_your_item' };
     if (item.slot !== null) return { ok: false, error: 'equipped' };
+    if (isQuestItem(item.base)) return { ok: false, error: 'quest_item' };
     if (this.offered(A.id).has(item.id)) return { ok: false, error: 'in_trade' };
     const db = this.game.ctx.db;
     tx(db, () => {

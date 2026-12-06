@@ -158,6 +158,26 @@ export function gameRouter(ctx: Ctx, game: Game): express.Router {
     }
     reply(res, game.forge.craft(id, b.op, b.item, b.other, b.prop));
   }));
+  router.get('/adventurers/:id/board', auth, mine([], (id, _b, res) => {
+    const a = game.adv(id);
+    const board = a ? game.jobs.boardAt(a) : null;
+    if (!board) {
+      res.status(400).json({ error: 'not_in_settlement', message: 'Quest boards are in the settlements.' });
+      return;
+    }
+    res.json({ ...board, taken: game.jobs.takenToday(id), active: game.jobs.list(id) });
+  }));
+  router.post('/adventurers/:id/jobs', auth, mine(['job'], (id, b, res) => reply(res, game.jobs.take(id, b.job))));
+  router.post('/adventurers/:id/jobs/:jid/:what', auth, (req: Authed, res, next) => {
+    const jid = parseId(req.params.jid);
+    const what = req.params.what;
+    if (jid === null || (what !== 'turnin' && what !== 'abandon')) {
+      res.status(404).json({ error: 'not_found' });
+      return;
+    }
+    mine([], (id, _b, r2) => reply(r2, what === 'turnin' ? game.jobs.turnIn(id, jid) : game.jobs.abandon(id, jid)))(req, res);
+    void next;
+  });
   router.post('/adventurers/:id/courier', auth, mine(['to', 'items', 'gold'], (id, b, res) => reply(res, game.trades.send(id, b.to, b.items, b.gold))));
 
   /** Everyone a parcel can go to: living, created adventurers of active players. */

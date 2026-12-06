@@ -318,6 +318,7 @@ export class FightManager {
       if (d && s.status === 'won') game.dungeons.setCleared(d, s.source.group, nowIso);
       game.emit({ to: 'all', msg: { t: 'dungeon', placeId } });
     }
+    game.jobs.onFightEnd(s);
     db.prepare('UPDATE fights SET status = ?, state = ?, updated_at = ? WHERE id = ?').run(s.status, JSON.stringify(s), nowIso, s.id);
     game.flush();
     game.emit({ to: 'all', msg: { t: 'fightEnd', id: s.id, status: s.status, results } });

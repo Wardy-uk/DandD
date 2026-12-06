@@ -150,5 +150,26 @@ export const CRAFT_DC = { common: 8, uncommon: 12, rare: 16, legendary: 20 } as 
 /** Gold per operation, times the target rarity tier (common 1 .. legendary 4). */
 export const CRAFT_GOLD = { combine: 10, upgrade: 20, reforge: 8 } as const;
 
+// ---------------------------------------------------------------------------
+// The quest board.
+
+/**
+ * Job rewards before scaling. Rewards grow by JOB_DANGER_STEP per danger point
+ * above 1, and deliveries by distance. Against the levelling curve: a level 1
+ * session meets 4 to 6 fights at 25 to 40 XP each (about 150 to 200 XP); a
+ * bounty for 4 goblins adds about 40 XP and the fights for it about 70, so
+ * jobs help (roughly a quarter of a level per session) without making the
+ * fights themselves pointless. An estimate from the constants, not measured.
+ */
+export const JOB_XP = { bounty: 40, clear: 150, delivery: 25, gather: 25 } as const;
+export const JOB_GOLD = { bounty: 15, clear: 80, delivery: 10, gather: 15 } as const;
+export const JOB_PER_TILE = { xp: 0.12, gold: 0.08 } as const;
+export const JOB_DANGER_STEP = 0.25;
+export const JOB_ITEM_CHANCE = { bounty: 0.25 } as const;
+/** Most jobs an adventurer can carry. */
+export const MAX_JOBS = 3;
+/** A shared Clear finished by someone else pays holders who were not in the fight this fraction. */
+export const JOB_FIRST_SHARE = 0.25;
+
 /** A shrine counts as visited from this close (tiles). */
 export const SHRINE_RANGE = 2;

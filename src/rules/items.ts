@@ -52,7 +52,7 @@ export interface MaterialBase {
 }
 
 export interface ConsumableBase {
-  kind: 'potion' | 'kit';
+  kind: 'potion' | 'kit' | 'quest';
   name: string;
   price: number;
 }
@@ -94,7 +94,14 @@ export const BASES: Record<string, Base> = {
   ess_rare: { kind: 'material', name: 'Radiant essence', price: 15 },
   ess_legendary: { kind: 'material', name: 'Mythic essence', price: 40 },
   bossheart: { kind: 'material', name: 'Boss heart', price: 60 },
+  // A job's parcel: cannot be traded, couriered, dropped, sold or salvaged.
+  questparcel: { kind: 'quest', name: 'Sealed parcel', price: 0 },
 };
+
+/** Quest items stay with their carrier (until death drops them). */
+export function isQuestItem(base: string): boolean {
+  return BASES[base]?.kind === 'quest';
+}
 
 export function slotFor(base: string): Slot | null {
   const b = BASES[base];
