@@ -20,6 +20,7 @@ import {
   STAT_POINT_LEVELS,
   TRAINED_BONUS,
   XP_FOR_LEVEL,
+  LAY_ON_HANDS_PER_LEVEL,
 } from './tuning.ts';
 import { CALLINGS, SKILLS, STATS } from './types.ts';
 import type { CallingId, Character, DeathMode, Item, Prop, PropId, Skill, Slot, Stat, Stats } from './types.ts';
@@ -254,7 +255,7 @@ export interface AttackProfile {
   /** Lowest natural roll that is a critical. */
   critMin: number;
   /** Extra damage that only applies in some situations. */
-  conditional: Array<{ when: 'wounded' | 'advantage'; dice: Dice[]; flat: number }>;
+  conditional: Array<{ when: 'wounded' | 'advantage' | 'boss'; dice: Dice[]; flat: number }>;
 }
 
 function matches(w: With, cat: 'melee' | 'ranged', spell: boolean): boolean {
@@ -325,11 +326,38 @@ export function mainAttack(c: Character): AttackProfile {
   return weaponAttack(c, equipped(c, 'weapon'));
 }
 
-/** Abilities known and their uses per fight. */
+/** Lay on Hands pool size: 5 HP per level plus talents (Paladins only). */
+export function layPoolMax(c: Character): number {
+  if (c.calling !== 'paladin') return 0;
+  let n = LAY_ON_HANDS_PER_LEVEL * c.level;
+  for (const e of talentEffects(c)) if (e.k === 'pool') n += e.n;
+  return n;
+}
+
+export function layPoolLeft(c: Character): number {
+  return Math.max(0, layPoolMax(c) - (c.pool ?? 0));
+}
+
+/** Allies next to you get this much Guard (0 = no aura). */
+export function auraOf(c: Character): number {
+  let n = 0;
+  for (const e of talentEffects(c)) if (e.k === 'aura') n += e.n;
+  return n;
+}
+
+export function intercepts(c: Character): boolean {
+  return talentEffects(c).some((e) => e.k === 'intercept');
+}
+
+/**
+ * Abilities known and their uses per fight. Lay on Hands counts HP left in
+ * its pool instead of uses.
+ */
 export function abilityUses(c: Character): Partial<Record<AbilityId, number>> {
   const own = CALLING_DEFS[c.calling].ability;
   const out: Partial<Record<AbilityId, number>> = { [own]: BASE_USES[own] };
   for (const e of talentEffects(c)) if (e.k === 'uses') out[e.ability] = (out[e.ability] ?? 0) + e.n;
+  if (c.calling === 'paladin') out.lay_on_hands = layPoolLeft(c);
   return out;
 }
 
@@ -355,6 +383,11 @@ export interface Derived {
   heal: number;
   save: number;
   dc: number;
+  /** Guard your aura gives allies next to you. */
+  aura: number;
+  intercept: boolean;
+  /** Lay on Hands pool: most HP, and HP left. */
+  pool: { max: number; left: number };
   skills: Skill[];
   checks: { hide: number; flee: number; stabilise: number };
   attack: AttackProfile;
@@ -374,6 +407,9 @@ export function derive(c: Character): Derived {
     heal: healBonus(c),
     save: saveBonus(c),
     dc: spellDc(c),
+    aura: auraOf(c),
+    intercept: intercepts(c),
+    pool: { max: layPoolMax(c), left: layPoolLeft(c) },
     skills: trainedSkills(c),
     checks: { hide: checkBonus(c, 'stealth', 'agility'), flee: checkBonus(c, 'athletics', 'agility'), stabilise: checkBonus(c, 'craft', 'wits') },
     attack: mainAttack(c),

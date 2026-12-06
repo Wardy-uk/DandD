@@ -101,6 +101,7 @@ export const PROFICIENCY: Record<CallingId, readonly string[]> = {
   rogue: ['dagger', 'shortsword', 'sling', 'shortbow'],
   mystic: ['dagger', 'mace', 'sling', 'rod'],
   arcanist: ['dagger', 'wand', 'sling'],
+  paladin: ['dagger', 'shortsword', 'longsword', 'greataxe', 'spear', 'mace', 'sling'],
 };
 
 // ---------------------------------------------------------------------------

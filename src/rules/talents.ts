@@ -12,7 +12,7 @@ export type Effect =
   | { k: 'guard'; n: number; when?: 'shield' | 'light' | 'in_forest' }
   | { k: 'hit'; n: number; with: With }
   | { k: 'damage'; n: number; with: With; when?: 'wounded' }
-  | { k: 'damage_die'; d: number; with: With; when: 'wounded' | 'advantage' }
+  | { k: 'damage_die'; d: number; with: With; when: 'wounded' | 'advantage' | 'boss' }
   | { k: 'speed'; n: number }
   | { k: 'initiative'; n: number }
   | { k: 'crit'; n: number; with: With }
@@ -28,14 +28,21 @@ export type Effect =
   | { k: 'dc'; n: number }
   | { k: 'range'; n: number }
   /** A passed prayer during a rest heals this much faster (added to the x2). */
-  | { k: 'prayer'; n: number };
+  | { k: 'prayer'; n: number }
+  /** Allies next to you get +n Guard (the best aura counts; auras from two Paladins do not stack). */
+  | { k: 'aura'; n: number }
+  /** Once a round, take a melee hit meant for an ally next to you. */
+  | { k: 'intercept' }
+  /** More HP in the Lay on Hands pool. */
+  | { k: 'pool'; n: number };
 
 export type AbilityId =
   | 'challenge' | 'cleave' | 'second_wind'
   | 'aimed_shot' | 'volley' | 'pin_down'
   | 'backstab' | 'vanish' | 'dirty_trick'
   | 'mend' | 'ward' | 'smite'
-  | 'burst' | 'frost_snare' | 'blink';
+  | 'burst' | 'frost_snare' | 'blink'
+  | 'lay_on_hands' | 'holy_strike';
 
 export interface AbilityDef {
   id: AbilityId;
@@ -63,6 +70,8 @@ export const ABILITIES: Record<AbilityId, AbilityDef> = {
   burst: { id: 'burst', name: 'Burst', target: 'tile', range: 6, text: 'Everything in a 3 x 3 area within 6 tiles takes 2d4 + Wits, friend or foe; half on a save against 12 + Wits.' },
   frost_snare: { id: 'frost_snare', name: 'Frost Snare', target: 'foe', range: 8, text: 'A spell attack (Wits) for 1d6 + Wits; on a hit the foe cannot move on its next turn.' },
   blink: { id: 'blink', name: 'Blink', target: 'tile', range: 5, text: 'Step through nothing to an empty tile you can see within 5 tiles.' },
+  lay_on_hands: { id: 'lay_on_hands', name: 'Lay on Hands', target: 'ally', range: 1, text: 'Touch yourself or an ally next to you and heal them from your pool (5 HP per level, refilled by a full rest). Brings a downed ally back to their feet.' },
+  holy_strike: { id: 'holy_strike', name: 'Holy Strike', target: 'foe', range: 1, text: 'A melee attack with +2d8 holy damage, and another +1d8 against a boss.' },
 };
 
 /** Uses per fight of an ability when first learned (a calling's own ability, or one granted by a talent). */
@@ -72,6 +81,8 @@ export const BASE_USES: Record<AbilityId, number> = {
   backstab: 3, vanish: 1, dirty_trick: 1,
   mend: 2, ward: 1, smite: 1,
   burst: 2, frost_snare: 1, blink: 1,
+  // Lay on Hands is limited by its pool of HP, not by uses (character.ts).
+  lay_on_hands: 0, holy_strike: 1,
 };
 
 export interface CallingDef {
@@ -134,6 +145,15 @@ export const CALLING_DEFS: Record<CallingId, CallingDef> = {
     gear: ['wand', 'dagger', 'padded', 'potion'],
     suggested: { might: 0, agility: 2, wits: 3, spirit: 1 },
   },
+  paladin: {
+    id: 'paladin',
+    name: 'Paladin',
+    blurb: 'A holy warrior in heavy armour: protects allies, heals by touch and hits the big ones hard.',
+    primary: ['might', 'spirit'],
+    ability: 'lay_on_hands',
+    gear: ['longsword', 'shield', 'brigandine', 'potion'],
+    suggested: { might: 2, agility: 1, wits: 0, spirit: 3 },
+  },
 };
 
 export interface TalentDef {
@@ -150,6 +170,18 @@ type Row = [string, string, string, Effect[]];
 
 /** Ten levels, two choices each, per calling. Row: [id, name, text, effects]. */
 const TABLE: Record<CallingId, Array<[Row, Row]>> = {
+  paladin: [
+    [['devotion', 'Devotion', '+5 HP in your Lay on Hands pool.', [{ k: 'pool', n: 5 }]], ['protector', 'Aura of Protection', 'Allies next to you get +1 Guard.', [{ k: 'aura', n: 1 }]]],
+    [['holy_strike', 'Holy Strike', 'Learn Holy Strike: +2d8 on a melee hit, +1d8 more against a boss.', [{ k: 'uses', ability: 'holy_strike', n: 1 }]], ['intercept', 'Intercept', 'Once a round, take a melee hit meant for an ally next to you.', [{ k: 'intercept' }]]],
+    [['zeal', 'Zeal', '+1 to hit with melee weapons.', [{ k: 'hit', n: 1, with: 'melee' }]], ['bulwark_of_faith', 'Bulwark of Faith', '+1 Guard while you carry a shield.', [{ k: 'guard', n: 1, when: 'shield' }]]],
+    [['healing_hands', 'Healing Hands', '+2 to every heal you give.', [{ k: 'heal', n: 2 }]], ['martial_oath', 'Martial Oath', '+1 damage with melee weapons.', [{ k: 'damage', n: 1, with: 'melee' }]]],
+    [['fervour', 'Fervour', 'One more Holy Strike per fight (learn it if you have not).', [{ k: 'uses', ability: 'holy_strike', n: 1 }]], ['stalwart', 'Stalwart', 'Take 1 less damage from each hit.', [{ k: 'soak', n: 1 }]]],
+    [['faithful', 'Faithful', '+8 max HP.', [{ k: 'hp', n: 8 }]], ['courage', 'Aura of Courage', 'Your aura grows: allies next to you get another +1 Guard.', [{ k: 'aura', n: 1 }]]],
+    [['bane', 'Bane of the Mighty', '+1d8 melee damage against a boss.', [{ k: 'damage_die', d: 8, with: 'melee', when: 'boss' }]], ['deep_well', 'Deep Well', '+10 HP in your Lay on Hands pool.', [{ k: 'pool', n: 10 }]]],
+    [['radiant_armour', 'Radiant Armour', '+1 Guard.', [{ k: 'guard', n: 1 }]], ['vow', 'Vow of Endurance', '+1 max HP per level.', [{ k: 'hp_per_level', n: 1 }]]],
+    [['oath_vengeance', 'Oath of Vengeance', '+1 to hit and melee criticals on 19 or 20.', [{ k: 'hit', n: 1, with: 'melee' }, { k: 'crit', n: 1, with: 'melee' }]], ['oath_devotion', 'Oath of Devotion', 'Your aura grows by +1 Guard and you take 1 less damage from each hit.', [{ k: 'aura', n: 1 }, { k: 'soak', n: 1 }]]],
+    [['oath_redemption', 'Oath of Redemption', '+15 HP in your Lay on Hands pool and +3 to every heal you give.', [{ k: 'pool', n: 15 }, { k: 'heal', n: 3 }]], ['avenging_angel', 'Avenging Angel', 'Two more Holy Strikes per fight, each +1d8.', [{ k: 'uses', ability: 'holy_strike', n: 2 }, { k: 'power', ability: 'holy_strike', n: 0, d: 8 }]]],
+  ],
   warrior: [
     [['iron_hide', 'Iron Hide', '+4 max HP.', [{ k: 'hp', n: 4 }]], ['shield_wall', 'Shield Wall', '+1 Guard while you carry a shield.', [{ k: 'guard', n: 1, when: 'shield' }]]],
     [['cleave', 'Cleave', 'Learn Cleave: attack every foe next to you.', [{ k: 'uses', ability: 'cleave', n: 1 }]], ['second_wind', 'Second Wind', 'Learn Second Wind: heal yourself 1d10 + level.', [{ k: 'uses', ability: 'second_wind', n: 1 }]]],
@@ -213,7 +245,7 @@ const TABLE: Record<CallingId, Array<[Row, Row]>> = {
 };
 
 export const TALENTS: Record<string, TalentDef> = {};
-export const TALENT_CHOICES: Record<CallingId, Array<[string, string]>> = { warrior: [], ranger: [], rogue: [], mystic: [], arcanist: [] };
+export const TALENT_CHOICES: Record<CallingId, Array<[string, string]>> = { warrior: [], ranger: [], rogue: [], mystic: [], arcanist: [], paladin: [] };
 
 for (const calling of Object.keys(TABLE) as CallingId[]) {
   TABLE[calling].forEach((pair, i) => {

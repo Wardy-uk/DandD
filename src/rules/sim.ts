@@ -19,6 +19,7 @@ export const SIM_SKILLS: Record<CallingId, Skill[]> = {
   rogue: ['stealth', 'athletics'],
   mystic: ['craft', 'lore'],
   arcanist: ['lore', 'notice'],
+  paladin: ['athletics', 'craft'],
 };
 
 /** A level 1 character with its calling's suggested stats and starting gear. */
@@ -125,6 +126,8 @@ export function playHeroTurn(s: FightState, id: string, map: BattleMap): void {
   if (me.hp < me.maxHp * 0.35 && potion && tryAct(s, id, { a: 'item', item: potion.id }, map)) return void (turnOf() && tryAct(s, id, { a: 'end' }, map));
   if (char.calling === 'mystic' && me.hp < me.maxHp * 0.5 && tryAct(s, id, { a: 'ability', ability: 'mend' }, map)) {
     /* healed */
+  } else if (char.calling === 'paladin' && me.hp < me.maxHp * 0.45 && (me.uses.lay_on_hands ?? 0) > 0 && tryAct(s, id, { a: 'ability', ability: 'lay_on_hands' }, map)) {
+    /* healed */
   } else if (char.calling === 'warrior' && me.hp < me.maxHp * 0.4 && (me.uses.second_wind ?? 0) > 0) {
     tryAct(s, id, { a: 'ability', ability: 'second_wind' }, map);
   }
@@ -165,7 +168,8 @@ export function playHeroTurn(s: FightState, id: string, map: BattleMap): void {
       if (best) done = tryAct(s, id, { a: 'ability', ability: 'burst', x: best.x, y: best.y }, map);
     }
     if (!done && t) {
-      if (own !== 'burst' && own !== 'mend' && (me.uses[own] ?? 0) > 0) done = tryAct(s, id, { a: 'ability', ability: own, target: t.id }, map);
+      if (own !== 'burst' && own !== 'mend' && own !== 'lay_on_hands' && (me.uses[own] ?? 0) > 0) done = tryAct(s, id, { a: 'ability', ability: own, target: t.id }, map);
+      if (!done && (me.uses.holy_strike ?? 0) > 0) done = tryAct(s, id, { a: 'ability', ability: 'holy_strike', target: t.id }, map);
       if (!done) done = tryAct(s, id, { a: 'attack', target: t.id }, map);
     }
     if (!done && turnOf() && !s.turn?.acted) tryAct(s, id, { a: 'dash' }, map);

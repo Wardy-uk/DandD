@@ -48,7 +48,7 @@ describe('talent tables', () => {
         assert.equal(TALENTS[a].calling, calling);
       }
     }
-    assert.equal(Object.keys(TALENTS).length, 100);
+    assert.equal(Object.keys(TALENTS).length, 120);
   });
 
   test('every talent changes something the engine works out (no placeholders)', () => {

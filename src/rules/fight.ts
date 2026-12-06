@@ -58,6 +58,8 @@ export interface Combatant {
   joinedRound: number;
   kills: number;
   downedBy?: string;
+  /** The round this combatant last used its reaction (Intercept). */
+  reacted?: number;
   advId?: number;
   char?: Character;
   deathMode?: DeathMode;
@@ -281,7 +283,7 @@ export function moveOptions(s: FightState, id: string, map: BattleMap): { reach:
   return { reach, stops: stopTiles(reach, me.x, me.y, blocked) };
 }
 
-function guardOf(_s: FightState, map: BattleMap, target: Combatant, attacker: Combatant, ranged: boolean): { guard: number; cover: boolean } {
+function guardOf(s: FightState, map: BattleMap, target: Combatant, attacker: Combatant, ranged: boolean): { guard: number; cover: boolean } {
   let g: number;
   if (target.side === 'hero') {
     const parts = derived(target.char as Character).guard;
@@ -291,9 +293,29 @@ function guardOf(_s: FightState, map: BattleMap, target: Combatant, attacker: Co
   }
   if (has(target, 'braced')) g += BRACE_GUARD;
   if (has(target, 'warded')) g += WARD_GUARD;
+  if (target.side === 'hero') g += auraFor(s, target);
   const cover = ranged && hasCover(map, attacker.x, attacker.y, target.x, target.y);
   if (cover) g += COVER_GUARD;
   return { guard: g, cover };
+}
+
+/** The best aura from a standing Paladin ally next to `target` (not their own). */
+function auraFor(s: FightState, target: Combatant): number {
+  let best = 0;
+  for (const o of s.combatants) {
+    if (o.side !== 'hero' || o.id === target.id || o.status !== 'up' || chebyshev(o.x, o.y, target.x, target.y) !== 1) continue;
+    best = Math.max(best, derived(o.char as Character).aura);
+  }
+  return best;
+}
+
+/** A standing ally next to `target` who can still Intercept this round. */
+function interceptor(s: FightState, target: Combatant): Combatant | null {
+  return (
+    s.combatants.find(
+      (o) => o.side === 'hero' && o.id !== target.id && o.status === 'up' && o.reacted !== s.round && chebyshev(o.x, o.y, target.x, target.y) === 1 && derived(o.char as Character).intercept,
+    ) ?? null
+  );
 }
 
 /** The attack profile a monster uses. */
@@ -323,6 +345,8 @@ interface AttackExtras {
   dice?: Dice[];
   flat?: number;
   advantage?: number;
+  /** Holy Strike: extra dice against a boss. */
+  bossDice?: Dice[];
   /** Backstab: extra dice that depend on advantage or a flanking ally. */
   backstab?: { strong: Dice[]; weak: Dice[] };
 }
@@ -425,7 +449,8 @@ function resolveAttack(s: FightState, map: BattleMap, rng: Rng, attacker: Combat
   let flat = profile.damage + (extra.flat ?? 0);
   const wounded = target.hp < target.maxHp / 2;
   for (const c of profile.conditional) {
-    if ((c.when === 'wounded' && wounded) || (c.when === 'advantage' && mode === 'advantage')) {
+    const boss = target.side === 'foe' && monster(target).boss;
+    if ((c.when === 'wounded' && wounded) || (c.when === 'advantage' && mode === 'advantage') || (c.when === 'boss' && boss)) {
       dice.push(...c.dice);
       flat += c.flat;
     }
@@ -434,12 +459,23 @@ function resolveAttack(s: FightState, map: BattleMap, rng: Rng, attacker: Combat
     const allyNear = s.combatants.some((o) => o.side === attacker.side && o.id !== attacker.id && o.status === 'up' && chebyshev(o.x, o.y, target.x, target.y) === 1);
     dice.push(...(mode === 'advantage' || allyNear ? extra.backstab.strong : extra.backstab.weak));
   }
+  if (extra.bossDice && target.side === 'foe' && monster(target).boss) dice.push(...extra.bossDice);
   const dmg = rollDamage(rng, dice, flat, crit);
+  // Intercept: a Paladin next to a hero takes a melee hit meant for them, once a round.
+  let victim = target;
+  if (target.side === 'hero' && profile.cat === 'melee') {
+    const guard = interceptor(s, target);
+    if (guard) {
+      guard.reacted = s.round;
+      victim = guard;
+      log(s, 'info', `${guard.name} steps in and takes the blow meant for ${target.name}.`);
+    }
+  }
   let amount = dmg.total;
-  if (target.side === 'hero') amount = Math.max(1, amount - derived(target.char as Character).soak);
+  if (victim.side === 'hero') amount = Math.max(1, amount - derived(victim.char as Character).soak);
   const dmgShow: DiceShow = { label: diceText(crit ? dice.map((x) => ({ n: x.n * 2, d: x.d })) : dice, flat), rolls: dmg.rolls, bonus: flat, total: amount };
   log(s, 'action', `${what}. ${crit ? 'Critical! ' : ''}${total} against Guard ${guard}: hit for ${amount}.`, [rollShow, dmgShow]);
-  applyDamage(s, target, amount, attacker);
+  applyDamage(s, victim, amount, attacker);
   return true;
 }
 
@@ -997,6 +1033,31 @@ function ability(s: FightState, me: Combatant, action: Extract<Action, { a: 'abi
         log(s, 'action', `${c.name} ${saved ? 'saves' : 'fails to save'}: ${amount} damage.`, [{ label: 'd20', rolls: sv.rolls, bonus, total: sv.kept + bonus, vs: d.dc, result: saved ? 'pass' : 'fail' }]);
         if (amount > 0) applyDamage(s, c, amount, me);
       }
+      return ok;
+    }
+    case 'lay_on_hands': {
+      const t = action.target ? combatant(s, action.target) : me;
+      if (!t || t.side !== 'hero' || (t.status !== 'up' && t.status !== 'down')) return { ok: false, error: 'invalid_target' };
+      if (chebyshev(me.x, me.y, t.x, t.y) > 1) return { ok: false, error: 'not_adjacent' };
+      if (t.hp >= t.maxHp) return { ok: false, error: 'already_full' };
+      const pool = me.uses.lay_on_hands ?? 0;
+      // The pool pays for the healing; a heal bonus is a free extra on top.
+      const spent = Math.min(pool, t.maxHp - t.hp);
+      turn.acted = true;
+      me.uses.lay_on_hands = pool - spent;
+      char.pool = (char.pool ?? 0) + spent;
+      const healed = heal(s, t, spent + d.heal);
+      log(s, 'action', `${me.name} lays hands on ${t === me ? 'themself' : t.name}: ${healed} HP back (${me.uses.lay_on_hands} left in the pool).`);
+      return ok;
+    }
+    case 'holy_strike': {
+      const t = foeTarget();
+      if (!t) return { ok: false, error: 'invalid_target' };
+      const profile = weaponAttack(char, weapon);
+      if (profile.cat !== 'melee') return { ok: false, error: 'needs_melee_weapon' };
+      if (!canReach(s, map, me, t, profile)) return { ok: false, error: 'not_adjacent' };
+      spend();
+      resolveAttack(s, map, rng, me, t, profile, { label: 'Holy Strike', dice: [{ n: 2, d: 8 }, ...power.dice], flat: power.flat, bossDice: [{ n: 1, d: 8 }] });
       return ok;
     }
     case 'blink': {

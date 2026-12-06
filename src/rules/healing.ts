@@ -3,7 +3,7 @@
 import { effectiveStats, talentEffects } from './character.ts';
 import type { Rng } from './dice.ts';
 import { d20, rollDamage } from './dice.ts';
-import { MEDITATE_MULT, PRAY_MULT, REST_CHECK_DC, REST_MAX_MS, REST_MS_PER_HP, POTION_TIERS } from './tuning.ts';
+import { MEDITATE_MULT, PALADIN_PRAY_MULT, PRAY_MULT, REST_CHECK_DC, REST_MAX_MS, REST_MS_PER_HP, POTION_TIERS } from './tuning.ts';
 import type { Character, Rarity } from './types.ts';
 
 export type RestMode = 'plain' | 'meditate' | 'pray';
@@ -17,16 +17,16 @@ export interface RestPlan {
   mult: number;
 }
 
-/** Only Mystics pray; anyone can meditate or simply rest. */
+/** Only Mystics and Paladins pray; anyone can meditate or simply rest. */
 export function canRestMode(c: Pick<Character, 'calling'>, mode: RestMode): boolean {
-  return mode !== 'pray' || c.calling === 'mystic';
+  return mode !== 'pray' || c.calling === 'mystic' || c.calling === 'paladin';
 }
 
-/** The speed-up a passed Spirit check gives: meditate x1.5, a Mystic's prayer x2 plus talents. */
+/** The speed-up a passed Spirit check gives: meditate x1.5, a Paladin's prayer x1.75, a Mystic's x2 plus talents. */
 export function restMultiplier(c: Pick<Character, 'calling' | 'talents'>, mode: RestMode, passed: boolean): number {
   if (mode === 'plain' || !passed) return 1;
   if (mode === 'meditate') return MEDITATE_MULT;
-  let m = PRAY_MULT;
+  let m = c.calling === 'paladin' ? PALADIN_PRAY_MULT : PRAY_MULT;
   for (const e of talentEffects(c)) if (e.k === 'prayer') m += e.n;
   return m;
 }

@@ -110,6 +110,10 @@ export const REST_MAX_MS = 90_000;
 /** Meditating (anyone) or praying (Mystics) on a passed Spirit check speeds a rest up by these factors. */
 export const MEDITATE_MULT = 1.5;
 export const PRAY_MULT = 2;
+/** A Paladin's prayer: stronger than meditating, weaker than a Mystic's. */
+export const PALADIN_PRAY_MULT = 1.75;
+/** Lay on Hands pool: this many HP per level, refilled by a full rest or the healer. */
+export const LAY_ON_HANDS_PER_LEVEL = 5;
 /** The Spirit check for meditating or praying. */
 export const REST_CHECK_DC = 12;
 /**

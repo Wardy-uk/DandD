@@ -27,8 +27,8 @@ export const SKILL_USES: Record<Skill, string> = {
   craft: 'Stabilising with a healer’s kit',
 };
 
-export type CallingId = 'warrior' | 'ranger' | 'rogue' | 'mystic' | 'arcanist';
-export const CALLINGS: readonly CallingId[] = ['warrior', 'ranger', 'rogue', 'mystic', 'arcanist'];
+export type CallingId = 'warrior' | 'ranger' | 'rogue' | 'mystic' | 'arcanist' | 'paladin';
+export const CALLINGS: readonly CallingId[] = ['warrior', 'ranger', 'rogue', 'mystic', 'arcanist', 'paladin'];
 
 export type DeathMode = 'normal' | 'hardcore';
 export type Rarity = 'common' | 'uncommon' | 'rare' | 'legendary';
@@ -68,4 +68,6 @@ export interface Character {
   talents: string[];
   level: number;
   items: Item[];
+  /** Paladins: HP spent from the Lay on Hands pool since the last full rest. */
+  pool?: number;
 }

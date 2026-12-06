@@ -130,3 +130,13 @@ describe('flavour', () => {
     assert.ok([...lines].every((l) => !l.includes('{')));
   });
 });
+
+describe('Paladin prayer', () => {
+  test('stronger than meditating, weaker than a Mystic', () => {
+    const paladin = simCharacter('paladin');
+    const pal = restPlan(10, paladin, 'pray', true).ms;
+    assert.ok(pal < restPlan(10, paladin, 'meditate', true).ms);
+    assert.ok(pal > restPlan(10, mystic, 'pray', true).ms);
+    assert.equal(canRestMode(paladin, 'pray'), true);
+  });
+});

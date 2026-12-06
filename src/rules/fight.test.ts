@@ -375,3 +375,77 @@ describe('shared fights and leaving', () => {
     assert.ok(a.status !== 'active');
   });
 });
+
+describe('the Paladin', () => {
+  const paladin = (talents: string[] = ['paladin.devotion']): Character => ({ ...simCharacter('paladin'), talents });
+
+  test('Lay on Hands heals by touch from a pool, revives a downed ally, and the pool runs dry', () => {
+    const p = paladin();
+    const s = fight([hero(1, 10, 10, p), hero(2, 11, 10)], [{ kind: 'goblin', x: 18, y: 18, maxHp: 99 }]);
+    const me = combatant(s, 'h1') as Combatant;
+    assert.equal(me.uses.lay_on_hands, 10, '5 per level + 5 from Devotion');
+    const ally = combatant(s, 'h2') as Combatant;
+    ally.hp = 0;
+    ally.status = 'down';
+    turnOf(s, 'h1');
+    assert.ok(act(s, 'h1', { a: 'ability', ability: 'lay_on_hands', target: 'h2' }, OPEN).ok);
+    assert.equal(ally.status, 'up');
+    assert.equal(ally.hp, 10);
+    assert.equal(me.uses.lay_on_hands, 0);
+    assert.equal(p.pool, 10, 'the spend is recorded on the character, refilled by a rest');
+    ally.hp = 1;
+    turnOf(s, 'h1');
+    assert.deepEqual(act(s, 'h1', { a: 'ability', ability: 'lay_on_hands', target: 'h2' }, OPEN), { ok: false, error: 'no_uses_left' }, 'an empty pool is refused');
+    assert.equal(ally.hp, 1);
+    // Out of reach: two tiles away.
+    const far = fight([hero(1, 10, 10, paladin()), hero(2, 12, 10, simCharacter('warrior'), 3)], [{ kind: 'goblin', x: 18, y: 18 }]);
+    turnOf(far, 'h1');
+    assert.deepEqual(act(far, 'h1', { a: 'ability', ability: 'lay_on_hands', target: 'h2' }, OPEN), { ok: false, error: 'not_adjacent' });
+  });
+
+  test('an aura gives allies next to the Paladin more Guard, but not the Paladin', () => {
+    const s = fight([hero(1, 10, 10, paladin(['paladin.protector'])), hero(2, 11, 10)], [{ kind: 'slinger', x: 16, y: 10, maxHp: 99 }]);
+    turnOf(s, 'm1', 0);
+    autoStep(s, OPEN, 'monster');
+    autoStep(s, OPEN, 'monster');
+    const shot = s.log.filter((l) => l.dice).pop()?.text ?? '';
+    const base = derive(simCharacter('warrior')).guard.total;
+    assert.match(shot, new RegExp(`Guard ${base + 1}`), shot);
+  });
+
+  test('Intercept: the Paladin takes a melee hit meant for an ally next to them, once a round', () => {
+    let tested = false;
+    for (let seed = 1; seed < 80 && !tested; seed++) {
+      const s = fight([hero(1, 10, 10, paladin(['paladin.devotion', 'paladin.intercept'])), hero(2, 11, 10)], [{ kind: 'goblin', x: 12, y: 10, maxHp: 99 }], seed);
+      const ally = combatant(s, 'h2') as Combatant;
+      const me = combatant(s, 'h1') as Combatant;
+      const round = s.round;
+      turnOf(s, 'm1', 0);
+      autoStep(s, OPEN, 'monster');
+      autoStep(s, OPEN, 'monster');
+      if (s.log.some((l) => /steps in and takes/.test(l.text))) {
+        assert.equal(ally.hp, ally.maxHp);
+        assert.ok(me.hp < me.maxHp);
+        assert.equal(me.reacted, round);
+        tested = true;
+      }
+    }
+    assert.ok(tested, 'some seed lands a hit');
+  });
+
+  test('Holy Strike adds 2d8, and more against a boss', () => {
+    const p = paladin(['paladin.devotion', 'paladin.holy_strike']);
+    let found = false;
+    for (let seed = 1; seed < 60 && !found; seed++) {
+      const s = fight([hero(1, 10, 10, p)], [{ kind: 'warchief', x: 11, y: 10, maxHp: 999 }], seed);
+      turnOf(s, 'h1');
+      assert.ok(act(s, 'h1', { a: 'ability', ability: 'holy_strike', target: 'm1' }, OPEN).ok);
+      const e = s.log.filter((l) => l.dice).pop();
+      if (e?.dice?.[0].result === 'hit') {
+        assert.equal(e.dice[1].rolls.length, 4, 'd8 longsword + 2d8 + 1d8 against the boss');
+        found = true;
+      }
+    }
+    assert.ok(found);
+  });
+});
