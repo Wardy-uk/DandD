@@ -179,6 +179,14 @@ export function GameScreen({ player, onSignedOut }: { player: Player; onSignedOu
           </button>
         </div>
       </header>
+      {store.updateAvailable ? (
+        <div className="update-banner" role="status">
+          Quest has been updated.
+          <button type="button" className="button" onClick={() => window.location.reload()}>
+            Reload
+          </button>
+        </div>
+      ) : null}
       <div className="game-body">
         <main className={`map-area view-${view}`}>
           {view === 'tiles' ? <MapView store={store} onTap={onTap} /> : <ChartView store={store} version={version} />}

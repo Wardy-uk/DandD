@@ -239,6 +239,8 @@ export class WorldStore {
   myPath: Array<[number, number]> = [];
   connected = false;
   notice: string | null = null;
+  /** The server is serving a newer client than this page: ask for a reload. */
+  updateAvailable = false;
   version = 0;
   private listeners = new Set<() => void>();
   private drawListeners = new Set<() => void>();
@@ -457,6 +459,14 @@ export class WorldStore {
 
   handle(msg: Record<string, any>, now: number): void {
     switch (msg.t) {
+      case 'hello': {
+        // This page's own bundle, e.g. "index-DJaHGd2a.js" (Vite names the entry by content hash).
+        const mine = new URL(import.meta.url).pathname.split('/').pop() ?? '';
+        const served = typeof msg.build === 'string' ? msg.build : '';
+        this.updateAvailable = served !== '' && /^index-.*\.js$/.test(mine) && mine !== served;
+        this.changed();
+        break;
+      }
       case 'chunk':
         this.worldGenerated.add(chunkKey(msg.cx, msg.cy));
         if (this.plane === WORLD) this.generated.add(chunkKey(msg.cx, msg.cy));

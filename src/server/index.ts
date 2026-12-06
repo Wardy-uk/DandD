@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ConfigError, loadConfig } from './config.ts';
 import type { Config } from './config.ts';
@@ -37,7 +39,14 @@ const clientDir = fileURLToPath(new URL('../../dist/client', import.meta.url));
 const publicServer = createPublicApp(ctx, { clientDir, game }).listen(config.port, () => {
   console.log(`[quest] v${config.version} public on :${config.port} (schema ${version}, ${config.production ? 'production' : 'development'})`);
 });
-const realtime = attachRealtime(publicServer, ctx, game);
+// The client bundle being served, e.g. "index-DJaHGd2a.js": a page running an older one is told to reload.
+let clientBuild = '';
+try {
+  clientBuild = /assets\/(index-[A-Za-z0-9_-]+\.js)/.exec(readFileSync(join(clientDir, 'index.html'), 'utf8'))?.[1] ?? '';
+} catch {
+  clientBuild = '';
+}
+const realtime = attachRealtime(publicServer, ctx, game, clientBuild);
 const adminApp = createAdminApp(ctx, game);
 const adminServer = config.adminHost === '' ? adminApp.listen(config.adminPort, onAdminListening) : adminApp.listen(config.adminPort, config.adminHost, onAdminListening);
 function onAdminListening(): void {
