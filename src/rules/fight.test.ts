@@ -449,3 +449,18 @@ describe('the Paladin', () => {
     assert.ok(found);
   });
 });
+
+describe('ending a turn (hotfix 6 Dec 2026)', () => {
+  test('ending a turn with the action unused is said in the log; after acting it is not', () => {
+    const s = fight([hero(1, 10, 10)], [{ kind: 'goblin', x: 16, y: 10 }]);
+    turnOf(s, 'h1');
+    assert.equal(act(s, 'h1', { a: 'end' }, OPEN).ok, true);
+    assert.ok(s.log.some((l) => l.text === 'Hero 1 holds back and does nothing this turn.'));
+    const t = fight([hero(1, 10, 10)], [{ kind: 'goblin', x: 16, y: 10 }]);
+    turnOf(t, 'h1');
+    assert.equal(act(t, 'h1', { a: 'brace' }, OPEN).ok, true);
+    const before = t.log.length;
+    act(t, 'h1', { a: 'end' }, OPEN);
+    assert.ok(!t.log.slice(before).some((l) => l.text.includes('holds back')));
+  });
+});
