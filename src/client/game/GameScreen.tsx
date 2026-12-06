@@ -146,8 +146,22 @@ export function GameScreen({ player, onSignedOut }: { player: Player; onSignedOu
       const npc = me.plane === WORLD ? store.npcs.find((n) => n.x === x && n.y === y) : undefined;
       if (npc) {
         store.talkTo = npc;
-        store.notice = `${npc.name}, the ${ROLE_NAMES[npc.role] ?? npc.role}. Type to talk.`;
+        store.notice = `${npc.name}, the ${npc.title ?? ROLE_NAMES[npc.role] ?? npc.role}. Type to talk.`;
         store.changed();
+      }
+      // Phase 3b: tapping a roamer names it; road folk close enough are hailed (talk to them next).
+      const r = !npc && me.plane === WORLD ? store.roamerAt(x, y) : null;
+      if (r) {
+        const d = Math.max(Math.abs(r.x - me.x), Math.abs(r.y - me.y));
+        if (r.temper === 'peaceful' && d <= 3) conn.send({ t: 'hail', entity: r.id });
+        else {
+          const what = r.band ? `${r.name}, a war band (${r.count} strong)` : r.temper === 'peaceful' ? `${r.name}. Walk closer and tap to hail them.` : `${r.label[0].toUpperCase()}${r.label.slice(1)}${r.count > 1 ? ` (${r.count})` : ''}`;
+          const mood: Record<string, string> = { chase: 'They hunt anything they spot.', guard: 'They guard this spot.', ignore: 'Leave it be and it will likely leave you be.', flee: 'Skittish: they bolt if you come close.' };
+          store.notice = `${what}${r.temper !== 'peaceful' ? `. ${mood[r.temper] ?? ''}` : ''}`;
+        }
+        store.changed();
+        if (r.temper !== 'peaceful' || d > 3) conn.send({ t: 'move', x, y });
+        return;
       }
       conn.send({ t: 'move', x, y });
       return;
@@ -463,6 +477,10 @@ function Actions({ store, me, send, onPanel }: { store: WorldStore; me: Adventur
   const fights = [...store.fights.values()].filter((f) => f.status === 'active' && f.plane === me.plane && f.combatants.some((c) => c.status === 'up' && chebyshev(c.x, c.y, me.x, me.y) <= 10));
   const full = me.hp !== null && me.maxHp !== null && me.hp >= me.maxHp && (sheet?.derived?.pool.left ?? 0) >= (sheet?.derived?.pool.max ?? 0);
   const canPray = sheet?.calling === 'mystic' || sheet?.calling === 'paladin';
+  // The Town button only in a settlement or hamlet that offers something, and only while you are in its grounds (3a gap).
+  const s = sheet?.settlement ?? null;
+  const town = s && (s.services?.length ?? 0) > 0 && me.plane === WORLD && (s.x === undefined || s.y === undefined || Math.hypot(me.x - s.x, me.y - s.y) <= (s.r ?? 14) + 0.5) ? { name: s.name, kind: s.kind ?? 'settlement' } : null;
+  const happening = store.happening && me.plane === WORLD && chebyshev(store.happening.x, store.happening.y, me.x, me.y) <= 2 ? store.happening : null;
   return (
     <section className="side-section actions">
       <RestBar store={store} send={send} />
@@ -470,11 +488,18 @@ function Actions({ store, me, send, onPanel }: { store: WorldStore; me: Adventur
         <button type="button" className="button button-quiet" onClick={() => onPanel('sheet')}>
           Sheet{sheet?.pending ? ' (level up!)' : ''}
         </button>
-        {sheet?.settlement ? (
+        {town ? (
           <button type="button" className="button button-quiet" onClick={() => onPanel('shop')}>
-            Town: shop, forge, quest board
+            {town.kind === 'hamlet' ? `${town.name}: trader, notices, news` : `${town.name}: shop, forge, board, news`}
           </button>
         ) : null}
+        {happening && happening.reached
+          ? happening.options.map((o) => (
+              <button key={`h${o.id}`} type="button" className={o.id === 'leave' ? 'button button-quiet' : 'button'} onClick={() => send({ t: 'happening', id: happening.id, choice: o.id })}>
+                {o.label}
+              </button>
+            ))
+          : null}
         {!sheet?.rest ? (
           <>
             <button type="button" className="button button-quiet" disabled={full} onClick={() => send({ t: 'rest', mode: 'plain' })}>
@@ -603,7 +628,22 @@ function Others({ store, me }: { store: WorldStore; me: Adventurer | null }) {
   );
 }
 
-const KIND_LABEL: Record<string, string> = { settlement: 'Settlement', dungeon: 'Dungeon', ruin: 'Ruin', landmark: 'Landmark' };
+const KIND_LABEL: Record<string, string> = {
+  settlement: 'Settlement',
+  dungeon: 'Dungeon',
+  ruin: 'Ruin',
+  landmark: 'Landmark',
+  hamlet: 'Hamlet',
+  farmstead: 'Farmstead',
+  mill: 'Mill',
+  camp: 'Camp',
+  shrine: 'Shrine',
+  watchtower: 'Watchtower',
+  cave: 'Cave',
+  wreck: 'Wreck',
+  gallows: 'Gallows',
+  stones: 'Standing stones',
+};
 
 function Places({ store, me, onTravel }: { store: WorldStore; me: Adventurer | null; onTravel: (p: Place) => void }) {
   const places = [...store.places.values()];

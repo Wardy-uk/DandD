@@ -679,7 +679,7 @@ export function FightEndCard({ store }: { store: WorldStore }) {
 // ---------------------------------------------------------------------------
 // Shop, healer and courier.
 
-export type ShopTab = 'buy' | 'sell' | 'healer' | 'forge' | 'board' | 'courier';
+export type ShopTab = 'buy' | 'sell' | 'healer' | 'forge' | 'board' | 'courier' | 'news';
 
 interface CounterNpc {
   id: number;
@@ -689,6 +689,9 @@ interface CounterNpc {
 
 interface ShopData {
   settlement: string;
+  /** Phase 3b: what kind of place, and the services it offers (empty while burnt out). */
+  kind?: string;
+  services?: string[];
   gold: number;
   stock: Array<{ base: string; name: string; kind: string; price: number }>;
   sell: Array<{ id: number; name: string; rarity: string; price: number }>;
@@ -698,7 +701,32 @@ interface ShopData {
   discounts?: { shop: number; healer: number; forge: number };
 }
 
-const TAB_COUNTER: Record<ShopTab, 'shop' | 'healer' | 'forge' | 'board' | null> = { buy: 'shop', sell: 'shop', healer: 'healer', forge: 'forge', board: 'board', courier: null };
+const TAB_COUNTER: Record<ShopTab, 'shop' | 'healer' | 'forge' | 'board' | null> = { buy: 'shop', sell: 'shop', healer: 'healer', forge: 'forge', board: 'board', courier: null, news: null };
+/** Which service each tab needs (news needs none). */
+const TAB_SERVICE: Record<ShopTab, string | null> = { buy: 'shop', sell: 'shop', healer: 'healer', forge: 'forge', board: 'board', courier: 'courier', news: null };
+
+/** Phase 3b: today's news and rumours where you stand. */
+function NewsView({ advId }: { advId: number }) {
+  const [news, setNews] = useState<{ lines: string[]; place: { name: string } } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    void api<{ lines: string[]; place: { name: string } }>('GET', `adventurers/${advId}/news`).then((r) => {
+      if (r.status === 200 && r.data) setNews(r.data);
+      else setError(r.data?.message ?? 'No news here.');
+    });
+  }, [advId]);
+  if (error) return <p className="muted small">{error}</p>;
+  if (!news) return <p className="muted small">Listening for news...</p>;
+  return (
+    <ul className="list news-list">
+      {news.lines.map((l, i) => (
+        <li key={i} className="news-line">
+          {l}
+        </li>
+      ))}
+    </ul>
+  );
+}
 
 /** The person behind a counter, with a Talk button; or why it is shut. */
 function Counter({ shop, tab, onTalk }: { shop: ShopData; tab: ShopTab; onTalk?: (npc: CounterNpc) => void }) {
@@ -748,6 +776,11 @@ export function ShopView({ store, onClose, initialTab, onTalk }: { store: WorldS
   useEffect(() => {
     if (tab === 'courier' && !recipients) void api<{ recipients: Array<{ id: number; name: string; player: string }> }>('GET', 'recipients').then((r) => setRecipients(r.data?.recipients ?? []));
   }, [tab, recipients]);
+  // Phase 3b: a tab for a service this place does not offer (or a burnt hamlet) falls back to the News.
+  useEffect(() => {
+    const need = TAB_SERVICE[tab];
+    if (shop?.services && need !== null && !shop.services.includes(need)) setTab('news');
+  }, [shop, tab]);
   const post = async (path: string, body: Record<string, unknown>) => {
     const r = await api('POST', `adventurers/${id}/${path}`, body);
     setError(r.status === 200 ? null : (r.data?.message ?? errorText(r.data?.error ?? '')));
@@ -779,12 +812,16 @@ export function ShopView({ store, onClose, initialTab, onTalk }: { store: WorldS
       </div>
       <p className="small muted">You have {shop.gold} gold.</p>
       <div className="tabs" role="tablist">
-        {(['buy', 'sell', 'healer', 'forge', 'board', 'courier'] as const).map((t) => (
-          <button key={t} type="button" role="tab" aria-selected={tab === t} className={tab === t ? 'is-on' : ''} onClick={() => setTab(t)}>
-            {{ buy: 'Buy', sell: 'Sell', healer: 'Healer', forge: 'Forge', board: 'Quest board', courier: 'Courier' }[t]}
-          </button>
-        ))}
+        {(['buy', 'sell', 'healer', 'forge', 'board', 'courier', 'news'] as const)
+          .filter((t) => TAB_SERVICE[t] === null || !shop.services || shop.services.includes(TAB_SERVICE[t] as string))
+          .map((t) => (
+            <button key={t} type="button" role="tab" aria-selected={tab === t} className={tab === t ? 'is-on' : ''} onClick={() => setTab(t)}>
+              {{ buy: 'Buy', sell: 'Sell', healer: 'Healer', forge: 'Forge', board: shop.kind === 'hamlet' ? 'Notices' : 'Quest board', courier: 'Courier', news: 'News' }[t]}
+            </button>
+          ))}
       </div>
+      {shop.services && shop.services.length === 0 ? <p className="counter counter-shut">{shop.counters?.shop?.message ?? 'Nobody is trading here just now.'}</p> : null}
+      {tab === 'news' && id ? <NewsView advId={id} /> : null}
       <Counter shop={shop} tab={tab} onTalk={onTalk} />
       {tab === 'buy' ? (
         <ul className="list">

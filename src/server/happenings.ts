@@ -130,8 +130,10 @@ export class HappeningManager {
     const rng = this.game.rng;
     const facts = makeHappening(rng, danger, npcName(strHash(`${this.game.seed}:happening:${this.nextId}:${a.id}`)), (want) => {
       const kinds = [...groupsByKind(danger).keys()];
-      const kind: EntityKind = want === 'dead' ? (kinds.includes('undead') ? 'undead' : 'vermin') : pick(rng, kinds.filter((k) => SPECIES[k].temper === 'chase').length ? kinds.filter((k) => SPECIES[k].temper === 'chase') : kinds);
-      return { foes: roamerFoes(rng, kind, danger), label: want === 'dead' && kind === 'vermin' ? 'rats' : SPECIES[kind].label };
+      const hunters = kinds.filter((k) => SPECIES[k].temper === 'chase');
+      // The dead rise where there are dead at this danger; else whatever nests in a corpse (rats), else what hunts here.
+      const kind: EntityKind = want === 'dead' ? ((['undead', 'vermin'] as EntityKind[]).find((k) => kinds.includes(k)) ?? pick(rng, hunters.length ? hunters : kinds)) : pick(rng, hunters.length ? hunters : kinds);
+      return { foes: roamerFoes(rng, kind, danger), label: kind === 'vermin' ? 'rats' : SPECIES[kind].label };
     });
     const h: Happening = { id: this.nextId++, advId: a.id, x, y, facts, createdAt: this.game.ctx.clock().getTime(), reached: false, done: false };
     this.open.set(h.id, h);
