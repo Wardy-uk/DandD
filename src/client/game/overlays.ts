@@ -98,12 +98,25 @@ export function drawOverlays(g: CanvasRenderingContext2D, store: WorldStore, ts:
     }
     for (const gr of store.graves) if (gr.plane === plane) grave(g, ...at(gr.x, gr.y), ts, gr.name, dpr);
     if (plane === 'world') for (const [x, y, label] of jobTargets(store)) jobMarker(g, ...at(x, y), ts, label, dpr);
+    // Phase 3: rumour markers where my leads point.
+    if (plane === 'world') for (const l of store.leads) rumourMarker(g, ...at(l.x, l.y), ts, l.placeName ?? 'Rumour', dpr);
     for (const p of store.piles) if (p.plane === plane) sack(g, ...at(p.x, p.y), ts, '#c9a25a');
     for (const it of store.ground) if (it.plane === plane) sack(g, ...at(it.x, it.y), ts * 0.75, '#9fb7c9');
     if (store.dungeon && plane === `d:${store.dungeon.placeId}`) {
       for (const c of store.dungeon.chests) chest(g, ...at(c.x, c.y), ts, c.opened);
     }
     return;
+  }
+
+  // Phase 3: settlement folk, with names when zoomed in.
+  if (plane === 'world') {
+    const busy = new Set<string>();
+    for (const f of store.fights.values()) if (f.status === 'active') for (const c of f.combatants) if (c.npcId !== undefined) busy.add(String(c.npcId));
+    for (const n of store.npcs) {
+      if (busy.has(String(n.id))) continue;
+      const [sx, sy] = at(n.x, n.y);
+      npcToken(g, sx + ts / 2, sy + ts / 2, ts, n.role, n.name, store.talkTo?.id === n.id, dpr);
+    }
   }
 
   // Over: dungeon groups waiting, monsters and target rings.
@@ -295,4 +308,71 @@ function chest(g: CanvasRenderingContext2D, sx: number, sy: number, ts: number, 
   g.strokeRect(x, y, w, h);
   g.fillStyle = opened ? '#3a2d1f' : '#d8b25a';
   g.fillRect(x + w / 2 - ts * 0.05, y + h * 0.3, ts * 0.1, h * 0.35);
+}
+
+const ROLE_COLOUR: Record<string, string> = {
+  smith: '#b07a4a',
+  healer: '#6fae7a',
+  shopkeeper: '#c9a25a',
+  board_keeper: '#8aa6d6',
+  innkeeper: '#c98a6a',
+  local: '#a39d90',
+  guard: '#7d8b99',
+};
+
+/** A settlement NPC: a small round token (adventurers are larger, monsters are diamonds), named when zoomed in. */
+function npcToken(g: CanvasRenderingContext2D, x: number, y: number, ts: number, role: string, name: string, selected: boolean, dpr: number): void {
+  const r = Math.max(3.5 * dpr, ts * 0.24);
+  g.fillStyle = 'rgba(0,0,0,0.3)';
+  g.beginPath();
+  g.ellipse(x + r * 0.15, y + r * 0.5, r, r * 0.5, 0, 0, Math.PI * 2);
+  g.fill();
+  g.fillStyle = ROLE_COLOUR[role] ?? '#a39d90';
+  g.strokeStyle = selected ? '#ffd27a' : '#1d1a15';
+  g.lineWidth = selected ? Math.max(2, 2 * dpr) : Math.max(1, r * 0.25);
+  g.beginPath();
+  g.arc(x, y, r, 0, Math.PI * 2);
+  g.fill();
+  g.stroke();
+  if (ts >= 22 || selected) {
+    const label = selected ? name : name.split(' ')[0];
+    g.font = `600 ${Math.round(10.5 * dpr)}px Inter, system-ui, sans-serif`;
+    g.textAlign = 'center';
+    g.textBaseline = 'top';
+    g.lineWidth = 3 * dpr;
+    g.strokeStyle = 'rgba(17,19,24,0.85)';
+    g.strokeText(label, x, y + r + 2);
+    g.fillStyle = selected ? '#ffd27a' : '#e9e6df';
+    g.fillText(label, x, y + r + 2);
+  }
+}
+
+/** Where a lead points: a "?" on a parchment disc. */
+function rumourMarker(g: CanvasRenderingContext2D, sx: number, sy: number, ts: number, label: string, dpr: number): void {
+  const x = sx + ts / 2;
+  const y = sy - ts * 0.6;
+  const r = Math.max(7 * dpr, ts * 0.32);
+  g.fillStyle = '#e8dcbc';
+  g.strokeStyle = '#5a4630';
+  g.lineWidth = Math.max(2, dpr * 1.5);
+  g.setLineDash([3 * dpr, 2 * dpr]);
+  g.beginPath();
+  g.arc(x, y, r, 0, Math.PI * 2);
+  g.fill();
+  g.stroke();
+  g.setLineDash([]);
+  g.fillStyle = '#5a4630';
+  g.font = `800 ${Math.round(r * 1.3)}px Georgia, serif`;
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  g.fillText('?', x, y + r * 0.05);
+  if (ts >= 18) {
+    g.font = `italic 600 ${Math.round(11 * dpr)}px "Cormorant Garamond", Georgia, serif`;
+    g.textBaseline = 'bottom';
+    g.lineWidth = 3 * dpr;
+    g.strokeStyle = 'rgba(17,19,24,0.9)';
+    g.strokeText(label, x, y - r - 2);
+    g.fillStyle = '#e8dcbc';
+    g.fillText(label, x, y - r - 2);
+  }
 }

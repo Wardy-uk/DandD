@@ -10,6 +10,15 @@ import type { Item } from '../../rules/types.ts';
 import type { WorldStore } from './store.ts';
 import { errorText } from './store.ts';
 
+export interface Wanted {
+  id: number;
+  placeId: string;
+  placeName: string | null;
+  bounty: number;
+  since: string;
+  clearsAt: string;
+}
+
 export interface TakenJob {
   id: number;
   job: Job;
@@ -61,10 +70,10 @@ export function JobsList({ jobs }: { jobs: TakenJob[] }) {
 }
 
 export function BoardTab({ store, advId, onChanged }: { store: WorldStore; advId: number; onChanged: () => void }) {
-  const [board, setBoard] = useState<{ settlement: { name: string }; jobs: Job[]; taken: string[]; active: TakenJob[] } | null>(null);
+  const [board, setBoard] = useState<{ settlement: { name: string }; jobs: Job[]; taken: string[]; active: TakenJob[]; wanted?: Wanted[] } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const load = async () => {
-    const r = await api<{ settlement: { name: string }; jobs: Job[]; taken: string[]; active: TakenJob[] }>('GET', `adventurers/${advId}/board`);
+    const r = await api<{ settlement: { name: string }; jobs: Job[]; taken: string[]; active: TakenJob[]; wanted?: Wanted[] }>('GET', `adventurers/${advId}/board`);
     if (r.status === 200 && r.data) setBoard(r.data);
     else setError(r.data?.message ?? errorText(r.data?.error ?? ''));
   };
@@ -106,6 +115,26 @@ export function BoardTab({ store, advId, onChanged }: { store: WorldStore; advId
           );
         })}
       </ul>
+      {board.wanted && board.wanted.length ? (
+        <>
+          <h3>Bounties on you</h3>
+          <ul className="list">
+            {board.wanted.map((w) => (
+              <li key={w.id}>
+                <span className="list-main">
+                  <span className="list-title">Wanted in {w.placeName ?? 'another settlement'}</span>
+                  <span className="small muted">
+                    {w.bounty} gold, or wait until {new Date(w.clearsAt).toLocaleDateString()}
+                  </span>
+                </span>
+                <button type="button" className="button button-quiet" onClick={() => void post('bounty', { wanted: w.id })}>
+                  Pay {w.bounty} g
+                </button>
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : null}
       <h3>Your jobs</h3>
       {board.active.length === 0 ? <p className="small muted">None yet.</p> : null}
       <ul className="list">

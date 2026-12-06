@@ -6,11 +6,15 @@ import { regionOfTile } from '../../world/tiles.ts';
 import { ChartView } from './ChartView.tsx';
 import { MapView } from './MapView.tsx';
 import { Connection } from './net.ts';
-import { WORLD, WorldStore, direction, timeAgo } from './store.ts';
+import { ROLE_NAMES, WORLD, WorldStore, direction, timeAgo } from './store.ts';
 import type { Adventurer, Place } from './store.ts';
 import { CreateCharacter, FightEndCard, FightHud, HpBar, RestBar, RestMini, SheetView, ShopView, TradeView } from './panels.tsx';
 import { combatantAt, fightView } from './overlays.ts';
 import { chebyshev } from '../../rules/battlemap.ts';
+import { LeadsList, StoryPanel } from './story.tsx';
+import type { ShopTab } from './panels.tsx';
+
+const SERVICE_TAB: Record<string, ShopTab> = { shop: 'buy', healer: 'healer', forge: 'forge', board: 'board', courier: 'courier' };
 
 const NAME_RE = /^[\p{L} '’-]+$/u;
 const STORAGE_KEY = 'quest.adventurer';
@@ -48,6 +52,7 @@ export function GameScreen({ player, onSignedOut }: { player: Player; onSignedOu
   const [sheetOpen, setSheetOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [panel, setPanel] = useState<'main' | 'sheet' | 'shop'>('main');
+  const [shopTab, setShopTab] = useState<ShopTab>('buy');
 
   const signedOutRef = useRef(onSignedOut);
   signedOutRef.current = onSignedOut;
@@ -66,9 +71,33 @@ export function GameScreen({ player, onSignedOut }: { player: Player; onSignedOu
     conn.send({ t: 'play', id });
     store.refetchAll();
     store.sheet = null;
+    store.story = [];
+    store.storyFor = null;
+    store.talkTo = null;
+    store.dmThinking = false;
     void store.loadSheet();
+    void store.loadStory();
+    void store.loadLeads();
     store.changed();
   };
+
+  // The story and leads follow the adventurer being played (and reload after a reconnect).
+  useEffect(() => {
+    if (store.myAdvId !== null && store.storyFor !== store.myAdvId) {
+      store.storyFor = store.myAdvId;
+      void store.loadStory();
+      void store.loadLeads();
+    }
+  }, [version]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // The DM opened a service: show the town panel on that tab.
+  useEffect(() => {
+    if (!store.openTab) return;
+    setShopTab(SERVICE_TAB[store.openTab] ?? 'buy');
+    store.openTab = null;
+    setPanel('shop');
+    setSheetOpen(true);
+  }, [store.openTab, store]);
 
   // The sheet follows the adventurer being played (and reloads after a reconnect).
   useEffect(() => {
@@ -110,6 +139,13 @@ export function GameScreen({ player, onSignedOut }: { player: Player; onSignedOu
     if (!me) return;
     const fv = fightView(store);
     if (!fv) {
+      // Tapping someone in a settlement: walk over, and address the next line to them.
+      const npc = me.plane === WORLD ? store.npcs.find((n) => n.x === x && n.y === y) : undefined;
+      if (npc) {
+        store.talkTo = npc;
+        store.notice = `${npc.name}, the ${ROLE_NAMES[npc.role] ?? npc.role}. Type to talk.`;
+        store.changed();
+      }
       conn.send({ t: 'move', x, y });
       return;
     }
@@ -213,7 +249,17 @@ export function GameScreen({ player, onSignedOut }: { player: Player; onSignedOu
             {panel === 'sheet' ? (
               <SheetView store={store} send={send} onClose={() => setPanel('main')} />
             ) : panel === 'shop' ? (
-              <ShopView store={store} onClose={() => setPanel('main')} />
+              <ShopView
+                key={shopTab}
+                store={store}
+                initialTab={shopTab}
+                onClose={() => setPanel('main')}
+                onTalk={(npc) => {
+                  store.talkTo = { ...npc, placeId: null, x: 0, y: 0, ...(store.npcs.find((n) => n.id === npc.id) ?? {}) };
+                  setPanel('main');
+                  store.changed();
+                }}
+              />
             ) : inFight ? (
               <>
                 <Readout me={me} store={store} wide />
@@ -225,7 +271,10 @@ export function GameScreen({ player, onSignedOut }: { player: Player; onSignedOu
             ) : (
               <>
             <Readout me={me} store={store} wide />
-            {me?.created ? <Actions store={store} me={me} send={send} onPanel={(p) => setPanel(p)} /> : null}
+            {me?.created ? <Actions store={store} me={me} send={send} onPanel={(p) => {
+              if (p === 'shop') setShopTab('buy');
+              setPanel(p);
+            }} /> : null}
             <Adventurers store={store} me={me} onPlay={play} />
             <Others store={store} me={me} />
             <Places
@@ -236,9 +285,11 @@ export function GameScreen({ player, onSignedOut }: { player: Player; onSignedOu
                 setSheetOpen(false);
               }}
             />
+            <LeadsList leads={store.leads} />
               </>
             )}
           </div>
+          {me ? <StoryPanel store={store} compact={inFight} /> : null}
         </aside>
       </div>
     </div>

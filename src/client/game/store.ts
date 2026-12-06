@@ -182,6 +182,40 @@ export interface DungeonInfo {
   chests: Array<{ id: string; x: number; y: number; boss: boolean; opened: boolean }>;
 }
 
+/** Phase 3: one line of the story panel. */
+export interface StoryLine {
+  id: number;
+  advId: number;
+  ts: string;
+  kind: 'player' | 'dm' | 'npc' | 'roll' | 'system';
+  speaker: string | null;
+  text: string;
+  placeId: string | null;
+}
+
+/** A settlement NPC as anyone can see them on the map. */
+export interface Npc {
+  id: number;
+  placeId: string | null;
+  name: string;
+  role: string;
+  x: number;
+  y: number;
+}
+
+/** A lead my adventurer has heard: where it points is a rumour marker. */
+export interface Lead {
+  id: number;
+  text: string;
+  placeId: string;
+  placeName: string | null;
+  x: number;
+  y: number;
+  heardAt: string;
+}
+
+export const ROLE_NAMES: Record<string, string> = { smith: 'smith', healer: 'healer', shopkeeper: 'shopkeeper', board_keeper: 'board-keeper', innkeeper: 'innkeeper', local: 'local', guard: 'guard' };
+
 /** What a tap on the map means during my fight turn. */
 export interface FightUi {
   mode: 'move' | 'attack' | 'ability' | 'help' | 'stabilise' | 'item';
@@ -235,6 +269,17 @@ export class WorldStore {
   fightUi: FightUi = { mode: 'move' };
   /** The last fight's results, until dismissed. */
   fightEnd: { id: number; status: string; results: Array<{ advId: number; name: string; text: string }> } | null = null;
+  /** Phase 3: the story panel for the adventurer being played. */
+  story: StoryLine[] = [];
+  storyMore = false;
+  storyFor: number | null = null;
+  dmThinking = false;
+  npcs: Npc[] = [];
+  leads: Lead[] = [];
+  /** The NPC the next typed line is addressed to (a Talk button or a tap on them). */
+  talkTo: Npc | null = null;
+  /** A service the DM opened on screen, waiting for the game screen to show it. */
+  openTab: string | null = null;
   myAdvId: number | null = null;
   myPath: Array<[number, number]> = [];
   connected = false;
@@ -281,6 +326,7 @@ export class WorldStore {
       piles: Pile[];
       ground: GroundItem[];
       fallen: Fallen[];
+      npcs?: Npc[];
     }>('GET', 'world');
     if (r.status !== 200 || !r.data) return false;
     this.me = r.data.you;
@@ -295,6 +341,7 @@ export class WorldStore {
     this.piles = r.data.piles;
     this.ground = r.data.ground;
     this.fallen = r.data.fallen;
+    this.npcs = r.data.npcs ?? [];
     if (this.myAdvId !== null && !this.advs.has(this.myAdvId)) this.myAdvId = null;
     const me = this.myAdventurer();
     if (me && me.plane !== this.plane) void this.setPlane(me.plane);
@@ -313,6 +360,30 @@ export class WorldStore {
     if (r.status === 200 && r.data && this.myAdvId === id) {
       this.sheet = r.data.sheet;
       this.trade = r.data.trade;
+      this.changed();
+    }
+  }
+
+  /** The latest page of my adventurer's story (or an older page with `older`). */
+  async loadStory(older = false): Promise<void> {
+    const id = this.myAdvId;
+    if (id === null) return;
+    const before = older && this.storyFor === id && this.story.length ? `&before=${this.story[0].id}` : '';
+    const r = await api<{ lines: StoryLine[]; more: boolean }>('GET', `adventurers/${id}/story?limit=40${before}`);
+    if (r.status !== 200 || !r.data || this.myAdvId !== id) return;
+    if (older && this.storyFor === id) this.story = [...r.data.lines, ...this.story];
+    else this.story = r.data.lines;
+    this.storyMore = r.data.more;
+    this.storyFor = id;
+    this.changed();
+  }
+
+  async loadLeads(): Promise<void> {
+    const id = this.myAdvId;
+    if (id === null) return;
+    const r = await api<{ leads: Lead[] }>('GET', `adventurers/${id}/leads`);
+    if (r.status === 200 && r.data && this.myAdvId === id) {
+      this.leads = r.data.leads;
       this.changed();
     }
   }
@@ -592,6 +663,44 @@ export class WorldStore {
         this.notice = msg.text;
         this.changed();
         break;
+      case 'story':
+        if (msg.line && msg.line.advId === this.myAdvId && this.storyFor === this.myAdvId && !this.story.some((l) => l.id === msg.line.id)) {
+          this.story = [...this.story, msg.line].slice(-200);
+          this.changed();
+        }
+        break;
+      case 'dmThinking':
+        if (msg.advId === this.myAdvId) {
+          this.dmThinking = !!msg.on;
+          this.changed();
+        }
+        break;
+      case 'npcs':
+        this.npcs = [...this.npcs.filter((n) => n.placeId !== msg.placeId), ...(msg.npcs as Npc[])];
+        if (this.talkTo && !this.npcs.some((n) => n.id === this.talkTo?.id)) this.talkTo = null;
+        this.changed();
+        break;
+      case 'leads':
+        if (msg.advId === this.myAdvId) {
+          this.leads = msg.leads;
+          this.changed();
+        }
+        break;
+      case 'openService':
+        if (msg.advId === this.myAdvId) {
+          this.openTab = msg.service;
+          this.changed();
+        }
+        break;
+      case 'region':
+        if (msg.advId === this.myAdvId) {
+          this.notice = `Entering ${msg.name}`;
+          this.changed();
+        }
+        break;
+      case 'renamed':
+        void this.load().then(() => this.loadLeads());
+        break;
       case 'error':
         this.notice = errorText(msg.error, msg.message);
         this.changed();
@@ -676,6 +785,9 @@ const ERRORS: Record<string, string> = {
   outside_fight: 'That is outside the fight.',
   rooted: 'You cannot move this turn.',
   fight_over: 'The fight is over.',
+  wanted: 'You are wanted here. Nobody will deal with you.',
+  service_shut: 'That counter is shut.',
+  busy: 'The DM is still answering.',
 };
 
 export function errorText(code: string, message?: string): string {

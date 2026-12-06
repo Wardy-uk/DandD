@@ -8,7 +8,7 @@ import { SKILLS, SKILL_NAMES, SKILL_USES, STATS, STAT_NAMES } from '../../rules/
 import type { Item, Stat } from '../../rules/types.ts';
 import { fightView } from './overlays.ts';
 import type { Adventurer, Sheet, WorldStore } from './store.ts';
-import { errorText } from './store.ts';
+import { ROLE_NAMES, errorText } from './store.ts';
 import { BoardTab, ForgeTab, JobsList } from './town.tsx';
 import { isMaterial, salvageYield } from '../../rules/crafting.ts';
 import { isQuestItem } from '../../rules/items.ts';
@@ -626,18 +626,57 @@ export function FightEndCard({ store }: { store: WorldStore }) {
 // ---------------------------------------------------------------------------
 // Shop, healer and courier.
 
+export type ShopTab = 'buy' | 'sell' | 'healer' | 'forge' | 'board' | 'courier';
+
+interface CounterNpc {
+  id: number;
+  name: string;
+  role: string;
+}
+
 interface ShopData {
   settlement: string;
   gold: number;
   stock: Array<{ base: string; name: string; kind: string; price: number }>;
   sell: Array<{ id: number; name: string; rarity: string; price: number }>;
   healer: { healPrice: number; scarPrice: number; scars: string[]; hp: number; maxHp: number };
+  /** Phase 3: who runs each counter, and whether it is open. */
+  counters?: Record<'shop' | 'healer' | 'forge' | 'board', { open: boolean; message?: string; npc: CounterNpc | null }>;
+  discounts?: { shop: number; healer: number; forge: number };
 }
 
-export function ShopView({ store, onClose }: { store: WorldStore; onClose: () => void }) {
+const TAB_COUNTER: Record<ShopTab, 'shop' | 'healer' | 'forge' | 'board' | null> = { buy: 'shop', sell: 'shop', healer: 'healer', forge: 'forge', board: 'board', courier: null };
+
+/** The person behind a counter, with a Talk button; or why it is shut. */
+function Counter({ shop, tab, onTalk }: { shop: ShopData; tab: ShopTab; onTalk?: (npc: CounterNpc) => void }) {
+  const key = TAB_COUNTER[tab];
+  const c = key ? shop.counters?.[key] : undefined;
+  if (!key || !c) return null;
+  const off = key !== 'board' ? (shop.discounts?.[key] ?? 0) : 0;
+  if (!c.open) return <p className="counter counter-shut">{c.message ?? 'Shut.'}</p>;
+  return (
+    <p className="counter">
+      <span>
+        {c.npc ? (
+          <>
+            Run by <strong>{c.npc.name}</strong> ({ROLE_NAMES[c.npc.role] ?? c.npc.role})
+          </>
+        ) : null}
+        {off ? <span className="counter-off"> · {off}% off for you today</span> : null}
+      </span>
+      {c.npc && onTalk ? (
+        <button type="button" className="button button-quiet" onClick={() => onTalk(c.npc as CounterNpc)}>
+          Talk
+        </button>
+      ) : null}
+    </p>
+  );
+}
+
+export function ShopView({ store, onClose, initialTab, onTalk }: { store: WorldStore; onClose: () => void; initialTab?: ShopTab; onTalk?: (npc: CounterNpc) => void }) {
   const sheet = store.sheet;
   const [shop, setShop] = useState<ShopData | null>(null);
-  const [tab, setTab] = useState<'buy' | 'sell' | 'healer' | 'forge' | 'board' | 'courier'>('buy');
+  const [tab, setTab] = useState<ShopTab>(initialTab ?? 'buy');
   const [error, setError] = useState<string | null>(null);
   const [recipients, setRecipients] = useState<Array<{ id: number; name: string; player: string }> | null>(null);
   const [to, setTo] = useState<number | null>(null);
@@ -693,6 +732,7 @@ export function ShopView({ store, onClose }: { store: WorldStore; onClose: () =>
           </button>
         ))}
       </div>
+      <Counter shop={shop} tab={tab} onTalk={onTalk} />
       {tab === 'buy' ? (
         <ul className="list">
           {shop.stock.map((s) => (

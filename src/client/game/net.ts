@@ -22,6 +22,8 @@ export class Connection {
     ws.onopen = () => {
       this.retry = 0;
       this.store.connected = true;
+      // Lines said while we were away: the story reloads after the world does.
+      this.store.storyFor = null;
       void this.store.load().then(() => {
         if (this.store.myAdvId !== null) this.send({ t: 'play', id: this.store.myAdvId });
       });
