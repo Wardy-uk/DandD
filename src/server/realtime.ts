@@ -86,6 +86,9 @@ export function attachRealtime(server: Server, ctx: Ctx, game: Game): { close():
       game.playerConnection(client.playerId, 1);
       send(client, { t: 'hello', player: session.player });
       ws.on('message', (data: RawData) => onMessage(client, data));
+      // An oversized or malformed frame makes ws emit 'error' (then it closes the
+      // socket with 1009 or 1002). Without a listener that error would crash the server.
+      ws.on('error', () => {});
       ws.on('pong', () => {
         client.alive = true;
       });
