@@ -576,7 +576,7 @@ export function FightHud({ store, send, compact }: { store: WorldStore; send: Se
                 <span>
                   {a.name} <span className="act-uses">{me?.uses?.[a.id as keyof typeof me.uses] ?? 0}</span>
                 </span>
-                {d(`uses your action: ${a.text}`)}
+                {d(`uses your action: ${a.text.split(/(?<=\.)\s/)[0].replace(/\.$/, '').replace(/^./, (ch) => ch.toLowerCase())}`)}
               </button>
             ))}
             {items.map((i) => (

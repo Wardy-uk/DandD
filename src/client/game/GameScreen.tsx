@@ -19,18 +19,21 @@ const SERVICE_TAB: Record<string, ShopTab> = { shop: 'buy', healer: 'healer', fo
 const NAME_RE = /^[\p{L} '’-]+$/u;
 const STORAGE_KEY = 'quest.adventurer';
 
-function remembered(): number | null {
+// Keyed by player: two people signing in on one browser must never pick up
+// each other's adventurer (6 Dec 2026: a second account showed the first
+// account's adventurer in its panel).
+function remembered(playerId: number): number | null {
   try {
-    const v = window.localStorage.getItem(STORAGE_KEY);
+    const v = window.localStorage.getItem(`${STORAGE_KEY}.${playerId}`);
     return v && /^[0-9]+$/.test(v) ? Number(v) : null;
   } catch {
     return null;
   }
 }
 
-function remember(id: number): void {
+function remember(playerId: number, id: number): void {
   try {
-    window.localStorage.setItem(STORAGE_KEY, String(id));
+    window.localStorage.setItem(`${STORAGE_KEY}.${playerId}`, String(id));
   } catch {
     // per-viewer convenience only
   }
@@ -58,7 +61,7 @@ export function GameScreen({ player, onSignedOut }: { player: Player; onSignedOu
   signedOutRef.current = onSignedOut;
 
   useEffect(() => {
-    store.myAdvId = remembered();
+    store.myAdvId = remembered(player.id);
     conn.onSignedOut = () => signedOutRef.current();
     conn.open();
     return () => conn.close();
@@ -67,7 +70,7 @@ export function GameScreen({ player, onSignedOut }: { player: Player; onSignedOu
   const play = (id: number) => {
     store.myAdvId = id;
     store.myPath = [];
-    remember(id);
+    remember(player.id, id);
     conn.send({ t: 'play', id });
     store.refetchAll();
     store.sheet = null;
