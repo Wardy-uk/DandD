@@ -232,13 +232,14 @@ export function gameRouter(ctx: Ctx, game: Game): express.Router {
   }));
 
   /**
-   * Type to the DM. `text` is 1 to 500 characters with no control characters
+   * Type to the DM. `text` is 1 to 500 characters on one line, with no control
+   * characters, tabs or newlines
    * (junk is refused, never trimmed to fit); `npc` optionally addresses an NPC
    * by id. 202: the reply arrives over the WebSocket as story lines.
    */
   router.post('/adventurers/:id/say', auth, mine(['text', 'npc'], (id, b, res) => {
     const text = b.text;
-    if (typeof text !== 'string' || text.trim() === '' || [...text].length > MAX_INPUT_CHARS || /[\u0000-\u0008\u000b-\u001f\u007f]/.test(text)) {
+    if (typeof text !== 'string' || text.trim() === '' || [...text].length > MAX_INPUT_CHARS || /[\u0000-\u001f\u007f]/.test(text)) {
       res.status(400).json({ error: 'invalid_text', field: 'text', message: `Say something: 1 to ${MAX_INPUT_CHARS} characters.` });
       return;
     }

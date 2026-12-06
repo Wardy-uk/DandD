@@ -32,6 +32,12 @@ export function spendUsd(db: DatabaseSync, now: Date): { month: number; today: n
   return { month: Number(m.s), today: Number(d.s) };
 }
 
+/** USD one player's calls cost on the local day of `now`. */
+export function playerSpendTodayUsd(db: DatabaseSync, playerId: number, now: Date): number {
+  const r = db.prepare('SELECT COALESCE(SUM(cost_usd), 0) AS s FROM ai_ledger WHERE day = ? AND player_id = ?').get(dayKey(now), playerId) as { s: number };
+  return Number(r.s);
+}
+
 export interface LedgerReport {
   byPlayer: Array<{ playerId: number | null; username: string | null; spentGbp: number; calls: number }>;
   byFeature: Array<{ feature: string; spentGbp: number; calls: number }>;

@@ -207,10 +207,11 @@ export interface Npc {
 export interface Lead {
   id: number;
   text: string;
-  placeId: string;
+  /** Null until someone finds the place. */
+  placeId: string | null;
   placeName: string | null;
-  x: number;
-  y: number;
+  /** r = 0: exactly here (a found place). r > 0: somewhere in this circle (a rumour). */
+  area: { x: number; y: number; r: number };
   heardAt: string;
 }
 

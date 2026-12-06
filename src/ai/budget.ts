@@ -74,3 +74,53 @@ export function budgetState(inp: BudgetInput): BudgetState {
 export function round4(n: number): number {
   return Math.round(n * 1e4) / 1e4;
 }
+
+// ---------------------------------------------------------------------------
+// Per-player pacing: one player cannot spend the whole month in an evening.
+// Each player's share of today's allowance is the allowance split between
+// the players who played in the last 7 days (at least 1).
+
+export type Pace = 'normal' | 'lean' | 'throttled';
+
+export function playerShare(allowanceGbp: number, activePlayers: number): number {
+  return allowanceGbp / Math.max(1, Math.floor(activePlayers));
+}
+
+/** Under their share: normal. Over it: lean. Over twice it: throttled. */
+export function playerPace(spentTodayGbp: number, shareGbp: number): Pace {
+  if (spentTodayGbp >= 2 * shareGbp) return 'throttled';
+  if (spentTodayGbp >= shareGbp) return 'lean';
+  return 'normal';
+}
+
+/** A throttled player gets at most one AI-run DM turn in this long; the rest are template replies. */
+export const THROTTLE_MS = 60_000;
+
+export interface TurnPlan {
+  ai: boolean;
+  /** Most tool rounds before the DM must narrate. */
+  toolRounds: number;
+  maxTokens: number;
+  brief: boolean;
+}
+
+/**
+ * How a DM turn runs, from the global band, the player's pace and when that
+ * player last had an AI-run turn (`now` passed in, never read here).
+ */
+export function dmTurnPlan(inp: { band: Band; pace: Pace; now: number; lastAiTurnAt: number | null }): TurnPlan {
+  const template: TurnPlan = { ai: false, toolRounds: 0, maxTokens: 0, brief: true };
+  if (inp.band === 'capped') return template;
+  if (inp.pace === 'throttled') {
+    if (inp.lastAiTurnAt !== null && inp.now - inp.lastAiTurnAt < THROTTLE_MS) return template;
+    return { ai: true, toolRounds: 1, maxTokens: 900, brief: true };
+  }
+  if (inp.pace === 'lean') return { ai: true, toolRounds: 1, maxTokens: 900, brief: true };
+  if (inp.band === 'lean') return { ai: true, toolRounds: 2, maxTokens: 1200, brief: true };
+  return { ai: true, toolRounds: 3, maxTokens: 3000, brief: false };
+}
+
+/** Routine lines (repeat arrivals, region lines): AI only when both the world and the player are under budget. */
+export function routineByAi(band: Band, pace: Pace): boolean {
+  return band === 'full' && pace === 'normal';
+}

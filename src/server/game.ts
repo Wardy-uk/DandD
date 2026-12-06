@@ -989,7 +989,16 @@ export class Game {
     const p = this.placeNear(a);
     if ((p?.id ?? null) === a.atPlace) return;
     a.atPlace = p?.id ?? null;
-    if (p) for (const fn of this.hooks.arrive) fn(a, p.id);
+    if (p) for (const fn of this.hooks.arrive) this.runHooks('arrive', () => fn(a, p.id));
+  }
+
+  /** A listener's failure is logged and never stops the tick. */
+  private runHooks(what: string, fn: () => void): void {
+    try {
+      fn();
+    } catch (err) {
+      console.error(`[quest] ${what} hook failed:`, err instanceof Error ? err.stack : err);
+    }
   }
 
   /** Crossing into another region: noticed for the DM (a line, and the naming pass). */
@@ -1001,7 +1010,7 @@ export class Game {
     if (a.regionKey === key) return;
     const first = a.regionKey === null;
     a.regionKey = key;
-    if (!first) for (const fn of this.hooks.enterRegion) fn(a, rx, ry);
+    if (!first) for (const fn of this.hooks.enterRegion) this.runHooks('enterRegion', () => fn(a, rx, ry));
   }
 
   /** Notices entering a settlement. Returns true while the adventurer is in one. */
@@ -1025,7 +1034,7 @@ export class Game {
   private enterSettlement(a: Adv, placeId: string): void {
     const npcs = this.npcs.ensure(placeId);
     if (a.char) this.trades.deliver(a);
-    for (const fn of this.hooks.arrive) fn(a, placeId);
+    for (const fn of this.hooks.arrive) this.runHooks('arrive', () => fn(a, placeId));
     // Wanted here: the guards come for you, and nobody will deal with you.
     const wanted = a.char ? this.npcs.wantedAt(a.id, placeId) : null;
     if (wanted && a.fightId === null) {

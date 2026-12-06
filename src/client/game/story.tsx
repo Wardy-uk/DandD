@@ -4,7 +4,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { api } from '../api.ts';
-import { ROLE_NAMES, errorText } from './store.ts';
+import { ROLE_NAMES, direction, errorText } from './store.ts';
 import type { Lead, StoryLine, WorldStore } from './store.ts';
 
 const MAX_CHARS = 500;
@@ -147,7 +147,17 @@ export function StoryPanel({ store, compact, onFocus }: { store: WorldStore; com
 }
 
 /** The leads my adventurer has heard. Each is marked on the map with a "?". */
-export function LeadsList({ leads }: { leads: Lead[] }) {
+function roughly(from: { x: number; y: number } | null, l: Lead): string {
+  if (l.placeName) return `Points at ${l.placeName}`;
+  if (!from) return 'Marked on your map';
+  const dx = l.area.x - from.x;
+  const dy = l.area.y - from.y;
+  const d = Math.round(Math.hypot(dx, dy) / 10) * 10;
+  if (d <= l.area.r) return 'Somewhere around here (marked on your map)';
+  return `Somewhere ${direction(dx, dy)}, about ${d} tiles (marked on your map)`;
+}
+
+export function LeadsList({ leads, from }: { leads: Lead[]; from?: { x: number; y: number } | null }) {
   return (
     <section className="side-section">
       <h2>Leads</h2>
@@ -158,7 +168,7 @@ export function LeadsList({ leads }: { leads: Lead[] }) {
             <span className="place-icon place-rumour" aria-hidden="true" />
             <span className="list-main">
               <span className="list-title">{l.text}</span>
-              <span className="muted small">{l.placeName ? `Points at ${l.placeName}` : 'Marked on your map'}</span>
+              <span className="muted small">{roughly(from ?? null, l)}</span>
             </span>
           </li>
         ))}

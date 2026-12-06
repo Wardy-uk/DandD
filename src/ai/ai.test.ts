@@ -5,11 +5,11 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { Ai } from './ai.ts';
 import { BAND_BRIEFS, flavourBand } from './bands.ts';
-import { budgetState, dayKey, daysLeftIncludingToday, monthDaysSoFar, monthKey } from './budget.ts';
+import { THROTTLE_MS, budgetState, dayKey, daysLeftIncludingToday, dmTurnPlan, monthDaysSoFar, monthKey, playerPace, playerShare, routineByAi } from './budget.ts';
 import { fakeTransport } from './fake.ts';
 import { parseIntent } from './intent.ts';
 import { record, report, spendUsd } from './ledger.ts';
-import { costUsd, pricedModel } from './pricing.ts';
+import { costUsd, pricedModel, responseCost } from './pricing.ts';
 import { readSettings, validatePatch, writeSettings } from './settings.ts';
 import { cleanProse, validName, validateNaming } from './validate.ts';
 import { DM_SYSTEM_FULL, NAMING_SYSTEM } from './prompts.ts';
@@ -72,6 +72,28 @@ describe('budget pacing (pure, local dates, now passed in)', () => {
   });
 });
 
+describe('per-player pacing (pure, now passed in)', () => {
+  test('share, pace, and each step of the turn plan', () => {
+    assert.equal(playerShare(1.5, 3), 0.5);
+    assert.equal(playerShare(1.2, 0), 1.2, 'at least one player');
+    assert.equal(playerPace(0.39, 0.4), 'normal');
+    assert.equal(playerPace(0.4, 0.4), 'lean');
+    assert.equal(playerPace(0.79, 0.4), 'lean');
+    assert.equal(playerPace(0.8, 0.4), 'throttled');
+    const now = Date.UTC(2019, 5, 30, 10); // an anchor far from the wall clock: the plan must use it
+    assert.deepEqual(dmTurnPlan({ band: 'full', pace: 'normal', now, lastAiTurnAt: null }), { ai: true, toolRounds: 3, maxTokens: 3000, brief: false });
+    assert.deepEqual(dmTurnPlan({ band: 'lean', pace: 'normal', now, lastAiTurnAt: null }), { ai: true, toolRounds: 2, maxTokens: 1200, brief: true });
+    assert.deepEqual(dmTurnPlan({ band: 'full', pace: 'lean', now, lastAiTurnAt: null }), { ai: true, toolRounds: 1, maxTokens: 900, brief: true });
+    assert.equal(dmTurnPlan({ band: 'full', pace: 'throttled', now, lastAiTurnAt: now - THROTTLE_MS + 1 }).ai, false, 'at most one a minute');
+    assert.equal(dmTurnPlan({ band: 'full', pace: 'throttled', now, lastAiTurnAt: now - THROTTLE_MS }).ai, true);
+    assert.equal(dmTurnPlan({ band: 'full', pace: 'throttled', now, lastAiTurnAt: null }).toolRounds, 1);
+    assert.equal(dmTurnPlan({ band: 'capped', pace: 'normal', now, lastAiTurnAt: null }).ai, false);
+    assert.equal(routineByAi('full', 'normal'), true);
+    assert.equal(routineByAi('lean', 'normal'), false, 'global lean: repeat arrivals are templates');
+    assert.equal(routineByAi('full', 'lean'), false, 'over their share: templates');
+  });
+});
+
 describe('pricing from usage', () => {
   test('per model, with cache writes at 1.25x and cache reads at their own rate', () => {
     assert.equal(costUsd('claude-sonnet-5-5', { input_tokens: 1_000_000, output_tokens: 0 }), 2);
@@ -85,8 +107,31 @@ describe('pricing from usage', () => {
     assert.equal(costUsd('claude-haiku-5-5', { input_tokens: 200_000, output_tokens: 0 }), 0.1);
     assert.equal(pricedModel('claude-sonnet-5-5-20261201'), 'claude-sonnet-5-5');
     assert.equal(pricedModel('gpt-x'), null);
-    assert.equal(costUsd('mystery-model', { input_tokens: 1_000_000 }), 4, 'unknown models priced as the dearest, so the cap errs early');
+    assert.equal(costUsd('mystery-model', { input_tokens: 1_000_000 }), 5, 'unknown models priced at the dearest known rate, so the cap errs early');
+    assert.equal(pricedModel('claude-sonnet-5'), 'claude-sonnet-5');
+    assert.equal(pricedModel('claude-sonnet-5-5'), 'claude-sonnet-5-5', 'never read as Sonnet 5');
+    assert.equal(costUsd('claude-opus-5', { input_tokens: 1_000_000, output_tokens: 1_000_000 }), 30);
+    assert.equal(costUsd('claude-opus-4-8', { output_tokens: 1_000_000 }), 25);
     assert.equal(costUsd('claude-sonnet-5-5', { input_tokens: -5, output_tokens: null }), 0);
+  });
+});
+
+describe('pricing a server-side fallback', () => {
+  test('each iteration is priced by its own model and summed; tokens are summed too', () => {
+    const r = responseCost('claude-sonnet-5', {
+      input_tokens: 999,
+      output_tokens: 999,
+      iterations: [
+        { type: 'message', model: 'claude-sonnet-5-5', input_tokens: 1_000_000, output_tokens: 100_000 },
+        { type: 'fallback_message', model: 'claude-opus-5', input_tokens: 1_000_000, output_tokens: 200_000 },
+      ],
+    });
+    assert.equal(r.usd, 2 + 1 + 5 + 5);
+    assert.deepEqual(r.tokens, { input: 2_000_000, cacheCreation: 0, cacheRead: 0, output: 300_000 });
+    assert.deepEqual(r.unknown, []);
+    const plain = responseCost('claude-haiku-5-5', { input_tokens: 10_000, output_tokens: 1000, iterations: null });
+    assert.equal(plain.usd, 0.0015);
+    assert.deepEqual(responseCost('claude-x-9', { input_tokens: 1 }).unknown, ['claude-x-9']);
   });
 });
 

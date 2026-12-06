@@ -99,7 +99,12 @@ export function drawOverlays(g: CanvasRenderingContext2D, store: WorldStore, ts:
     for (const gr of store.graves) if (gr.plane === plane) grave(g, ...at(gr.x, gr.y), ts, gr.name, dpr);
     if (plane === 'world') for (const [x, y, label] of jobTargets(store)) jobMarker(g, ...at(x, y), ts, label, dpr);
     // Phase 3: rumour markers where my leads point.
-    if (plane === 'world') for (const l of store.leads) rumourMarker(g, ...at(l.x, l.y), ts, l.placeName ?? 'Rumour', dpr);
+    if (plane === 'world') {
+      for (const l of store.leads) {
+        if (l.area.r > 0) rumourArea(g, ...at(l.area.x, l.area.y), ts, l.area.r, dpr);
+        else rumourMarker(g, ...at(l.area.x, l.area.y), ts, l.placeName ?? 'Rumour', dpr);
+      }
+    }
     for (const p of store.piles) if (p.plane === plane) sack(g, ...at(p.x, p.y), ts, '#c9a25a');
     for (const it of store.ground) if (it.plane === plane) sack(g, ...at(it.x, it.y), ts * 0.75, '#9fb7c9');
     if (store.dungeon && plane === `d:${store.dungeon.placeId}`) {
@@ -345,6 +350,26 @@ function npcToken(g: CanvasRenderingContext2D, x: number, y: number, ts: number,
     g.fillStyle = selected ? '#ffd27a' : '#e9e6df';
     g.fillText(label, x, y + r + 2);
   }
+}
+
+/** A rumour about somewhere nobody has found: a faint circle it lies in, with a small "?". */
+function rumourArea(g: CanvasRenderingContext2D, sx: number, sy: number, ts: number, r: number, dpr: number): void {
+  const x = sx + ts / 2;
+  const y = sy + ts / 2;
+  g.fillStyle = 'rgba(232,220,188,0.07)';
+  g.strokeStyle = 'rgba(232,220,188,0.45)';
+  g.lineWidth = Math.max(1.5, dpr * 1.2);
+  g.setLineDash([5 * dpr, 4 * dpr]);
+  g.beginPath();
+  g.arc(x, y, r * ts, 0, Math.PI * 2);
+  g.fill();
+  g.stroke();
+  g.setLineDash([]);
+  g.fillStyle = 'rgba(232,220,188,0.85)';
+  g.font = `800 ${Math.round(Math.max(12 * dpr, ts * 0.6))}px Georgia, serif`;
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  g.fillText('?', x, y);
 }
 
 /** Where a lead points: a "?" on a parchment disc. */

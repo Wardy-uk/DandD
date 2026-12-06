@@ -5,13 +5,13 @@
 // that actually served it. It never throws: a refusal, an error or a skipped
 // call comes back as { ok: false } and the caller uses a template.
 import type { Ctx } from '../server/db.ts';
-import { budgetState } from './budget.ts';
-import type { Band, BudgetState } from './budget.ts';
+import { budgetState, playerPace, playerShare } from './budget.ts';
+import type { Band, BudgetState, Pace } from './budget.ts';
 import { describeError } from './client.ts';
 import type { AiMessage, AiMessageParam, AiParams, AiTextBlockParam, AiTool, AiTransport } from './client.ts';
-import { record, spendUsd } from './ledger.ts';
+import { playerSpendTodayUsd, record, spendUsd } from './ledger.ts';
 import type { Outcome } from './ledger.ts';
-import { costUsd, tokensOf } from './pricing.ts';
+import { responseCost, tokensOf } from './pricing.ts';
 import type { ModelId } from './pricing.ts';
 import { readSettings } from './settings.ts';
 import type { AiSettings } from './settings.ts';
@@ -77,6 +77,24 @@ export class Ai {
     return this.budget().band;
   }
 
+  /** Players who played in the last 7 days (at least 1): today's allowance is shared between them. */
+  activePlayers(now: Date = this.ctx.clock()): number {
+    const since = new Date(now.getTime() - 7 * 86_400_000).toISOString();
+    const r = this.ctx.db
+      .prepare('SELECT COUNT(DISTINCT a.player_id) AS n FROM adventurers a JOIN players p ON p.id = a.player_id WHERE p.removed_at IS NULL AND a.last_seen_at >= ?')
+      .get(since) as { n: number };
+    return Math.max(1, Number(r.n));
+  }
+
+  /** One player's pace today against their share of today's allowance. */
+  playerBudget(playerId: number, now: Date = this.ctx.clock()): { band: Band; shareGbp: number; spentTodayGbp: number; pace: Pace } {
+    const b = this.budget(now);
+    const s = this.settings();
+    const shareGbp = playerShare(b.allowanceGbp, this.activePlayers(now));
+    const spentTodayGbp = playerSpendTodayUsd(this.ctx.db, playerId, now) * s.usdToGbp;
+    return { band: b.band, shareGbp, spentTodayGbp, pace: playerPace(spentTodayGbp, shareGbp) };
+  }
+
   /** Records that a call was not made because the cap is reached. */
   skipped(feature: string, playerId: number | null, adventurerId: number | null): void {
     record(this.ctx.db, this.ctx.clock(), { feature, playerId, adventurerId, model: null, tokens: tokensOf(null), costUsd: 0, outcome: 'skipped_budget', fallback: false });
@@ -116,13 +134,15 @@ export class Ai {
     const served = typeof res.model === 'string' && res.model ? res.model : model;
     const fallback = (res.usage?.iterations ?? []).some((i) => i.type === 'fallback_message');
     const refused = res.stop_reason === 'refusal';
+    const cost = responseCost(served, res.usage);
+    if (cost.unknown.length) console.warn(`[quest] ai ${o.feature}: no price for ${[...new Set(cost.unknown)].join(', ')}; charged at the dearest known rate`);
     record(this.ctx.db, this.ctx.clock(), {
       feature: o.feature,
       playerId: o.playerId,
       adventurerId: o.adventurerId,
       model: served,
-      tokens: tokensOf(res.usage),
-      costUsd: costUsd(served, res.usage),
+      tokens: cost.tokens,
+      costUsd: cost.usd,
       outcome: refused ? 'refusal' : 'ok',
       fallback,
     });

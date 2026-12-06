@@ -125,7 +125,7 @@ describe('admin AI: the contract', () => {
 describe('typing to the DM over HTTP', () => {
   test('junk is refused (400), never trimmed to fit; other players’ adventurers are not yours', async () => {
     const say = (json: unknown, cookie = wren.cookie, id = ada.id) => call(pub.url, 'POST', `/api/adventurers/${id}/say`, { cookie, json });
-    for (const json of [{}, { text: '' }, { text: '   ' }, { text: 'x'.repeat(501) }, { text: 42 }, { text: null }, { text: 'hi\u0007' }, { text: 'hi', npc: 'smith' }, { text: 'hi', npc: 0 }, { text: 'hi', other: 1 }]) {
+    for (const json of [{}, { text: '' }, { text: '   ' }, { text: 'x'.repeat(501) }, { text: 42 }, { text: null }, { text: 'hi\u0007' }, { text: 'two\nlines' }, { text: 'tab\there' }, { text: 'hi', npc: 'smith' }, { text: 'hi', npc: 0 }, { text: 'hi', other: 1 }]) {
       const r = await say(json);
       assert.equal(r.status, 400, JSON.stringify(json));
     }

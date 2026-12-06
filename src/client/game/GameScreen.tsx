@@ -362,7 +362,7 @@ function MoreLists({ store, me, onPlay, onTravel }: { store: WorldStore; me: Adv
             ))}
           </div>
           {tab === 'places' ? <Places store={store} me={me} onTravel={onTravel} /> : null}
-          {tab === 'leads' ? <LeadsList leads={store.leads} /> : null}
+          {tab === 'leads' ? <LeadsList leads={store.leads} from={me && me.plane === WORLD ? me : null} /> : null}
           {tab === 'adventurers' ? <Adventurers store={store} me={me} onPlay={onPlay} /> : null}
           {tab === 'world' ? <Others store={store} me={me} /> : null}
         </>
