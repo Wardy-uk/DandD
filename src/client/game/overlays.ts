@@ -105,6 +105,13 @@ export function drawOverlays(g: CanvasRenderingContext2D, store: WorldStore, ts:
         else rumourMarker(g, ...at(l.area.x, l.area.y), ts, l.placeName ?? 'Rumour', dpr);
       }
     }
+    // Phase 3b: burnt hamlets, Ranger tracks, and bands seen from afar.
+    if (plane === 'world') {
+      for (const r of store.raided) burnt(g, ...at(r.x, r.y), ts, dpr);
+      for (const t of store.tracks) tracksMark(g, ...at(t.x, t.y), ts);
+      const near = new Set([...store.roamers.values()].filter((e) => e.band).map((e) => e.name));
+      for (const b of store.bands) if (!near.has(b.name)) banner(g, ...at(b.x, b.y), ts, b.name, b.targetName, dpr);
+    }
     for (const p of store.piles) if (p.plane === plane) sack(g, ...at(p.x, p.y), ts, '#c9a25a');
     for (const it of store.ground) if (it.plane === plane) sack(g, ...at(it.x, it.y), ts * 0.75, '#9fb7c9');
     if (store.dungeon && plane === `d:${store.dungeon.placeId}`) {
@@ -122,6 +129,20 @@ export function drawOverlays(g: CanvasRenderingContext2D, store: WorldStore, ts:
       const [sx, sy] = at(n.x, n.y);
       npcToken(g, sx + ts / 2, sy + ts / 2, ts, n.role, n.name, store.talkTo?.id === n.id, dpr);
     }
+  }
+
+  // Phase 3b: roamers I can see, and my happening.
+  if (plane === 'world') {
+    const now = performance.now();
+    for (const e of store.roamers.values()) {
+      const [x, y] = store.roamerPos(e.id, now);
+      const sx = ox + (x + 0.5) * ts;
+      const sy = oy + (y + 0.5) * ts;
+      if (e.band) banner(g, sx - ts / 2, sy - ts / 2, ts, e.name, null, dpr, true);
+      else roamer(g, sx, sy, ts, e.kind, e.hostile, e.temper, e.hostile ? e.label : e.name.split(',')[0], dpr);
+    }
+    const h = store.happening;
+    if (h) happeningMark(g, ...at(h.x, h.y), ts, h.title, h.reached, dpr);
   }
 
   // Over: dungeon groups waiting, monsters and target rings.
@@ -399,5 +420,199 @@ function rumourMarker(g: CanvasRenderingContext2D, sx: number, sy: number, ts: n
     g.strokeText(label, x, y - r - 2);
     g.fillStyle = '#e8dcbc';
     g.fillText(label, x, y - r - 2);
+  }
+}
+
+
+// ---------------------------------------------------------------------------
+// Phase 3b: life on the map.
+
+const ROAMER_STYLE: Record<string, { fill: string; glyph: string }> = {
+  traveller: { fill: '#b9a27a', glyph: '' },
+  merchant: { fill: '#d0a24a', glyph: '' },
+  patrol: { fill: '#7d8b99', glyph: '' },
+  pilgrim: { fill: '#c9c1ae', glyph: '' },
+  deer: { fill: '#a87a4a', glyph: '' },
+  boar: { fill: '#6b4a32', glyph: 'b' },
+  bear: { fill: '#5a3b26', glyph: 'B' },
+  wolves: { fill: '#6e6a66', glyph: 'W' },
+  vermin: { fill: '#7a6a5a', glyph: 'r' },
+  goblins: { fill: '#5f7a3a', glyph: 'g' },
+  bandits: { fill: '#7a3a2a', glyph: 'X' },
+  raiders: { fill: '#4f6a3a', glyph: 'O' },
+  undead: { fill: '#6a7f86', glyph: 'U' },
+  cultists: { fill: '#5a2f5f', glyph: 'C' },
+  brutes: { fill: '#5a4030', glyph: '!' },
+  hags: { fill: '#3f5f4a', glyph: 'H' },
+};
+
+/**
+ * A roamer: road folk are small round tokens with a pack, deer a tan blob,
+ * hostile things a diamond with a dashed edge (monsters already in a fight
+ * are solid red diamonds), named when zoomed in.
+ */
+function roamer(g: CanvasRenderingContext2D, x: number, y: number, ts: number, kind: string, hostile: boolean, temper: string, label: string, dpr: number): void {
+  const st = ROAMER_STYLE[kind] ?? { fill: '#888', glyph: '?' };
+  const r = Math.max(3.5 * dpr, ts * (hostile ? 0.3 : 0.24));
+  g.fillStyle = 'rgba(0,0,0,0.3)';
+  g.beginPath();
+  g.ellipse(x + r * 0.15, y + r * 0.55, r, r * 0.5, 0, 0, Math.PI * 2);
+  g.fill();
+  if (temper === 'peaceful') {
+    g.fillStyle = st.fill;
+    g.strokeStyle = '#1d1a15';
+    g.lineWidth = Math.max(1, r * 0.25);
+    g.beginPath();
+    g.arc(x, y, r, 0, Math.PI * 2);
+    g.fill();
+    g.stroke();
+    // a pack on the back
+    g.fillStyle = '#5a4630';
+    g.fillRect(x + r * 0.35, y - r * 0.2, r * 0.7, r * 0.8);
+  } else if (kind === 'deer') {
+    g.fillStyle = st.fill;
+    g.beginPath();
+    g.ellipse(x, y, r * 1.2, r * 0.7, 0, 0, Math.PI * 2);
+    g.fill();
+    g.strokeStyle = '#4a3420';
+    g.lineWidth = Math.max(1, r * 0.18);
+    g.beginPath();
+    g.moveTo(x + r * 0.8, y - r * 0.4);
+    g.lineTo(x + r * 1.1, y - r * 1.1);
+    g.moveTo(x + r * 1.1, y - r * 0.4);
+    g.lineTo(x + r * 1.4, y - r * 1.0);
+    g.stroke();
+  } else {
+    g.fillStyle = st.fill;
+    g.strokeStyle = '#ff9a7a';
+    g.lineWidth = Math.max(1.5, r * 0.18);
+    g.setLineDash([r * 0.45, r * 0.3]);
+    g.beginPath();
+    g.moveTo(x, y - r * 1.15);
+    g.lineTo(x + r * 1.15, y);
+    g.lineTo(x, y + r * 1.15);
+    g.lineTo(x - r * 1.15, y);
+    g.closePath();
+    g.fill();
+    g.stroke();
+    g.setLineDash([]);
+    g.fillStyle = '#fff3e6';
+    g.font = `700 ${Math.round(r)}px Inter, system-ui, sans-serif`;
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.fillText(st.glyph, x, y + r * 0.05);
+  }
+  if (ts >= 22) {
+    g.font = `600 ${Math.round(10 * dpr)}px Inter, system-ui, sans-serif`;
+    g.textAlign = 'center';
+    g.textBaseline = 'top';
+    g.lineWidth = 3 * dpr;
+    g.strokeStyle = 'rgba(17,19,24,0.85)';
+    g.strokeText(label, x, y + r * 1.2 + 2);
+    g.fillStyle = hostile ? '#ffb39a' : '#e9e6df';
+    g.fillText(label, x, y + r * 1.2 + 2);
+  }
+}
+
+/** A monster band: a war banner, always named (and where it is heading, when seen from afar). */
+function banner(g: CanvasRenderingContext2D, sx: number, sy: number, ts: number, name: string, target: string | null, dpr: number, close = false): void {
+  const x = sx + ts / 2;
+  const y = sy + ts / 2;
+  const h = Math.max(14 * dpr, ts * 0.9);
+  g.strokeStyle = '#2a1a10';
+  g.lineWidth = Math.max(2, dpr * 1.5);
+  g.beginPath();
+  g.moveTo(x, y + h * 0.4);
+  g.lineTo(x, y - h * 0.6);
+  g.stroke();
+  g.fillStyle = close ? '#c0392b' : '#9b2d20';
+  g.beginPath();
+  g.moveTo(x, y - h * 0.6);
+  g.lineTo(x + h * 0.55, y - h * 0.45);
+  g.lineTo(x, y - h * 0.25);
+  g.closePath();
+  g.fill();
+  const label = target ? `${name} → ${target}` : name;
+  g.font = `italic 700 ${Math.round(11.5 * dpr)}px "Cormorant Garamond", Georgia, serif`;
+  g.textAlign = 'center';
+  g.textBaseline = 'bottom';
+  g.lineWidth = 3 * dpr;
+  g.strokeStyle = 'rgba(17,19,24,0.9)';
+  g.strokeText(label, x, y - h * 0.65);
+  g.fillStyle = '#ffb39a';
+  g.fillText(label, x, y - h * 0.65);
+}
+
+/** Tracks a Ranger reads: a short line of prints. */
+function tracksMark(g: CanvasRenderingContext2D, sx: number, sy: number, ts: number): void {
+  g.fillStyle = 'rgba(120,90,60,0.75)';
+  for (let i = 0; i < 3; i++) {
+    g.beginPath();
+    g.ellipse(sx + ts * (0.2 + i * 0.3), sy + ts * (0.7 - i * 0.2), ts * 0.08, ts * 0.12, 0.6, 0, Math.PI * 2);
+    g.fill();
+  }
+}
+
+/** A burnt hamlet: soot over its grounds, a few embers, "burnt" over the yard. */
+function burnt(g: CanvasRenderingContext2D, sx: number, sy: number, ts: number, dpr: number): void {
+  const x = sx + ts / 2;
+  const y = sy + ts / 2;
+  const R = ts * 7;
+  const grad = g.createRadialGradient(x, y, ts, x, y, R);
+  grad.addColorStop(0, 'rgba(20,16,14,0.55)');
+  grad.addColorStop(1, 'rgba(20,16,14,0)');
+  g.fillStyle = grad;
+  g.beginPath();
+  g.arc(x, y, R, 0, Math.PI * 2);
+  g.fill();
+  g.fillStyle = 'rgba(230,120,50,0.8)';
+  for (const [dx, dy] of [[-3, -3], [3, -3], [-3, 3], [3, 3]]) {
+    g.beginPath();
+    g.arc(x + dx * ts, y + dy * ts, Math.max(1.5, ts * 0.1), 0, Math.PI * 2);
+    g.fill();
+  }
+  if (ts >= 14) {
+    g.font = `italic 700 ${Math.round(12 * dpr)}px "Cormorant Garamond", Georgia, serif`;
+    g.textAlign = 'center';
+    g.textBaseline = 'top';
+    g.lineWidth = 3 * dpr;
+    g.strokeStyle = 'rgba(17,19,24,0.9)';
+    g.strokeText('burnt', x, y + ts * 0.6);
+    g.fillStyle = '#e6a070';
+    g.fillText('burnt', x, y + ts * 0.6);
+  }
+}
+
+/** My happening: an amber marker, "?" until I reach it, "!" once its choices are open. */
+function happeningMark(g: CanvasRenderingContext2D, sx: number, sy: number, ts: number, title: string, reached: boolean, dpr: number): void {
+  const x = sx + ts / 2;
+  const y = sy + ts / 2;
+  const r = Math.max(7 * dpr, ts * 0.34);
+  g.fillStyle = reached ? '#ffd27a' : '#e0a44a';
+  g.strokeStyle = '#3a2405';
+  g.lineWidth = Math.max(2, dpr * 1.5);
+  g.beginPath();
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2 - Math.PI / 2;
+    const rr = i % 2 ? r * 0.65 : r * 1.1;
+    if (i === 0) g.moveTo(x + Math.cos(a) * rr, y + Math.sin(a) * rr);
+    else g.lineTo(x + Math.cos(a) * rr, y + Math.sin(a) * rr);
+  }
+  g.closePath();
+  g.fill();
+  g.stroke();
+  g.fillStyle = '#3a2405';
+  g.font = `800 ${Math.round(r * 1.1)}px Inter, system-ui, sans-serif`;
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  g.fillText(reached ? '!' : '?', x, y + r * 0.05);
+  if (ts >= 16) {
+    g.font = `600 ${Math.round(11 * dpr)}px Inter, system-ui, sans-serif`;
+    g.textBaseline = 'bottom';
+    g.lineWidth = 3 * dpr;
+    g.strokeStyle = 'rgba(17,19,24,0.9)';
+    g.strokeText(title, x, y - r * 1.2);
+    g.fillStyle = '#ffd27a';
+    g.fillText(title, x, y - r * 1.2);
   }
 }

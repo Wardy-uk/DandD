@@ -27,6 +27,9 @@ const SHAPES: Record<string, readonly string[]> = {
   drop: ['item'],
   pickup: ['item'],
   trade: ['a', 'with', 'items', 'gold'],
+  // Phase 3b: hail road folk (to talk to them), and choose a happening's option.
+  hail: ['entity'],
+  happening: ['id', 'choice'],
 };
 
 interface Client {
@@ -241,6 +244,14 @@ export function attachRealtime(server: Server, ctx: Ctx, game: Game, build = '')
         return res(game.trades.drop(id, m.item));
       case 'pickup':
         return res(game.trades.pickup(id, m.item));
+      case 'hail': {
+        const r = game.life.hail(id, m.entity);
+        if (!r.ok) return err(r.error, r.message ? { message: r.message } : {});
+        send(client, { t: 'hailed', advId: id, npc: r.npc });
+        return err(null);
+      }
+      case 'happening':
+        return res(game.happenings.choose(id, m.id, m.choice));
       case 'trade': {
         if (m.a === 'open') return res(game.trades.open(id, m.with));
         if (m.a === 'offer') return res(game.trades.offer(id, m.items, m.gold));

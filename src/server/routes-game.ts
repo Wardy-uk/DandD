@@ -47,6 +47,8 @@ export function gameRouter(ctx: Ctx, game: Game): express.Router {
       ground: game.trades.ground(),
       fallen: game.fallenOf(player.id),
       npcs: game.npcs.publicAll(),
+      // Phase 3b: monster bands people know of, and burnt hamlets.
+      living: game.living.publicView(),
     });
   });
 
@@ -123,10 +125,30 @@ export function gameRouter(ctx: Ctx, game: Game): express.Router {
   };
 
   router.get('/adventurers/:id/sheet', auth, mine([], (id, _b, res) => {
+    const h = game.happenings.of(id);
+    const a = game.adv(id);
     res.json({ sheet: game.sheet(id), parcels: game.trades.parcelsFor(id), trade: (() => {
       const t = game.trades.tradeOf(id);
       return t ? game.trades.publicTrade(t) : null;
-    })() });
+    })(), happening: h ? game.happenings.publicOf(h) : null, life: a ? game.life.visibleTo(a) : { entities: [], tracks: [] } });
+  }));
+
+  /** Phase 3b: today's news and rumours where the adventurer stands (a settlement or hamlet). */
+  router.get('/adventurers/:id/news', auth, mine([], (id, _b, res) => {
+    const a = game.adv(id);
+    const town = a ? game.settlementAt(a) : null;
+    if (!a || !town) {
+      res.status(400).json({ error: 'not_in_settlement', message: 'News is told in settlements and hamlets.' });
+      return;
+    }
+    const news = game.living.newsAt(town.id);
+    if (!news) {
+      res.status(400).json({ error: 'not_in_settlement' });
+      return;
+    }
+    // Seen by a player: worth rewording (in the background, when the budget allows).
+    if (news.source === 'template') game.naming.queueNews(town.id, town.name, news.day, news.lines);
+    res.json({ place: { id: town.id, name: town.name, kind: town.kind }, day: news.day, lines: news.lines, source: news.source });
   }));
 
   router.post('/adventurers/:id/create', auth, (req: Authed, res) => {

@@ -152,7 +152,8 @@ export interface Sheet {
   deeds?: { fightsWon: number; kills: number; discovered: number };
   pending?: { level: number; stat: boolean; choices: Array<{ id: string; name: string; text: string }> } | null;
   rest?: { mode: string; passed: boolean; check: { rolls: number[]; total: number; dc: number } | null; startedAt: string; endsAt: string; ms: number; elapsed: number; startHp: number; missing: number } | null;
-  settlement?: { id: string; name: string } | null;
+  /** Where you stand: a settlement or hamlet (3b: with its centre, grounds radius and the services it offers). */
+  settlement?: { id: string; name: string; kind?: string; x?: number; y?: number; r?: number; services?: string[] } | null;
   safePlace?: string | null;
   abilities?: Ability[];
   jobs?: TakenJob[];
@@ -199,8 +200,56 @@ export interface Npc {
   placeId: string | null;
   name: string;
   role: string;
+  /** What they are when the role says too little (3b): "farmer", "headman", "pilgrim". */
+  title?: string | null;
   x: number;
   y: number;
+}
+
+/** Phase 3b: a roamer my adventurer can see (server-authoritative; drawn between updates). */
+export interface Roamer {
+  id: number;
+  kind: string;
+  name: string;
+  label: string;
+  x: number;
+  y: number;
+  hostile: boolean;
+  temper: string;
+  band: boolean;
+  count: number;
+}
+
+/** Phase 3b: a happening on my route; options once I have reached it. */
+export interface HappeningView {
+  id: number;
+  x: number;
+  y: number;
+  kind: string;
+  title: string;
+  reached: boolean;
+  options: Array<{ id: string; label: string }>;
+}
+
+/** Phase 3b: a monster band people know of, and burnt hamlets. */
+export interface BandView {
+  id: number;
+  name: string;
+  label: string;
+  x: number;
+  y: number;
+  targetId: string;
+  targetName: string | null;
+  arriveAt: string;
+}
+
+export interface RaidedView {
+  placeId: string;
+  name: string | null;
+  x: number;
+  y: number;
+  at: string;
+  recoversAt: string;
 }
 
 /** A lead my adventurer has heard: where it points is a rumour marker. */
@@ -277,6 +326,13 @@ export class WorldStore {
   dmThinking = false;
   npcs: Npc[] = [];
   leads: Lead[] = [];
+  /** Phase 3b: roamers my adventurer can see, Ranger tracks, my happening, bands and burnt hamlets. */
+  roamers = new Map<number, Roamer>();
+  roamerAnims = new Map<number, Anim>();
+  tracks: Array<{ x: number; y: number; kind: string }> = [];
+  happening: HappeningView | null = null;
+  bands: BandView[] = [];
+  raided: RaidedView[] = [];
   /** The NPC the next typed line is addressed to (a Talk button or a tap on them). */
   talkTo: Npc | null = null;
   /** A service the DM opened on screen, waiting for the game screen to show it. */
@@ -330,6 +386,7 @@ export class WorldStore {
       ground: GroundItem[];
       fallen: Fallen[];
       npcs?: Npc[];
+      living?: { bands: BandView[]; raided: RaidedView[] };
     }>('GET', 'world');
     if (r.status !== 200 || !r.data) return false;
     this.me = r.data.you;
@@ -345,6 +402,8 @@ export class WorldStore {
     this.ground = r.data.ground;
     this.fallen = r.data.fallen;
     this.npcs = r.data.npcs ?? [];
+    this.bands = r.data.living?.bands ?? [];
+    this.raided = r.data.living?.raided ?? [];
     if (this.myAdvId !== null && !this.advs.has(this.myAdvId)) this.myAdvId = null;
     const me = this.myAdventurer();
     if (me && me.plane !== this.plane) void this.setPlane(me.plane);
@@ -359,10 +418,12 @@ export class WorldStore {
       return;
     }
     const id = this.myAdvId;
-    const r = await api<{ sheet: Sheet; trade: Trade | null }>('GET', `adventurers/${id}/sheet`);
+    const r = await api<{ sheet: Sheet; trade: Trade | null; happening?: HappeningView | null; life?: { entities: Roamer[]; tracks: Array<{ x: number; y: number; kind: string }> } }>('GET', `adventurers/${id}/sheet`);
     if (r.status === 200 && r.data && this.myAdvId === id) {
       this.sheet = r.data.sheet;
       this.trade = r.data.trade;
+      this.happening = r.data.happening ?? null;
+      if (r.data.life) this.setRoamers(r.data.life.entities, r.data.life.tracks, performance.now());
       this.changed();
     }
   }
@@ -712,6 +773,33 @@ export class WorldStore {
       case 'renamed':
         void this.load().then(() => this.loadLeads());
         break;
+      // Phase 3b.
+      case 'life':
+        if (msg.advId === this.myAdvId) {
+          this.setRoamers(msg.entities ?? [], msg.tracks ?? [], now);
+          this.changed();
+        }
+        break;
+      case 'happening':
+        if (msg.advId === this.myAdvId) {
+          const before = this.happening;
+          this.happening = msg.happening ?? null;
+          if (this.happening && !before) this.notice = `Ahead: ${this.happening.title}.`;
+          this.changed();
+        }
+        break;
+      case 'living':
+        this.bands = msg.bands ?? [];
+        this.raided = msg.raided ?? [];
+        this.changed();
+        break;
+      case 'hailed':
+        if (msg.advId === this.myAdvId && msg.npc) {
+          this.talkTo = { id: msg.npc.id, placeId: null, name: msg.npc.name, role: msg.npc.role, title: msg.npc.title, x: 0, y: 0 };
+          this.notice = `${msg.npc.name}, ${msg.npc.title}. Type to talk.`;
+          this.changed();
+        }
+        break;
       case 'error':
         this.notice = errorText(msg.error, msg.message);
         this.changed();
@@ -719,6 +807,49 @@ export class WorldStore {
       default:
         break;
     }
+  }
+
+  /** Roamers arrive every few hundred ms: glide from where each was drawn to where it is now. */
+  setRoamers(list: Roamer[], tracks: Array<{ x: number; y: number; kind: string }>, now: number): void {
+    const next = new Map<number, Roamer>();
+    for (const e of list) {
+      const prev = this.roamers.get(e.id);
+      if (prev && (prev.x !== e.x || prev.y !== e.y)) {
+        const [fx, fy] = this.roamerPos(e.id, now);
+        this.roamerAnims.set(e.id, { fx, fy, tx: e.x, ty: e.y, start: now, dur: 380 });
+      }
+      next.set(e.id, e);
+    }
+    for (const id of this.roamerAnims.keys()) if (!next.has(id)) this.roamerAnims.delete(id);
+    this.roamers = next;
+    this.tracks = tracks;
+  }
+
+  roamerPos(id: number, now: number): [number, number] {
+    const e = this.roamers.get(id);
+    if (!e) return [0, 0];
+    const anim = this.roamerAnims.get(id);
+    if (!anim) return [e.x, e.y];
+    const t = Math.min(1, (now - anim.start) / anim.dur);
+    if (t >= 1) {
+      this.roamerAnims.delete(id);
+      return [anim.tx, anim.ty];
+    }
+    return [anim.fx + (anim.tx - anim.fx) * t, anim.fy + (anim.ty - anim.fy) * t];
+  }
+
+  /** The roamer standing on (or right next to) a tile, nearest first. */
+  roamerAt(x: number, y: number): Roamer | null {
+    let best: Roamer | null = null;
+    let bestD = 2;
+    for (const e of this.roamers.values()) {
+      const d = Math.max(Math.abs(e.x - x), Math.abs(e.y - y));
+      if (d < bestD) {
+        best = e;
+        bestD = d;
+      }
+    }
+    return best;
   }
 
   displayPos(id: number, now: number): [number, number] {
@@ -735,7 +866,7 @@ export class WorldStore {
   }
 
   animating(): boolean {
-    return this.anims.size > 0;
+    return this.anims.size > 0 || this.roamerAnims.size > 0;
   }
 
   wsUrl(): string {
@@ -799,6 +930,11 @@ const ERRORS: Record<string, string> = {
   wanted: 'You are wanted here. Nobody will deal with you.',
   service_shut: 'That counter is shut.',
   busy: 'The DM is still answering.',
+  no_service: 'Nobody here offers that.',
+  gone: 'They have gone on their way.',
+  not_talkative: 'They will not talk.',
+  no_such_happening: 'That has passed.',
+  invalid_option: 'That is not one of the choices.',
 };
 
 export function errorText(code: string, message?: string): string {

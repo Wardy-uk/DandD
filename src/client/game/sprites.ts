@@ -554,6 +554,156 @@ export function featureSprite(feature: number, size: number): HTMLCanvasElement 
       g.fill();
       break;
     }
+    // Phase 3b sites: one small mark per kind, on the entrance tile.
+    case F.HAMLET: {
+      // a little well-head and a post
+      shadowBlob(g, m + u * 0.1, m + u * 0.2, u * 0.35, u * 0.22);
+      g.fillStyle = '#7d776b';
+      g.fillRect(m - u * 0.3, m - u * 0.1, u * 0.6, u * 0.35);
+      g.fillStyle = '#5a3c22';
+      g.fillRect(m - u * 0.34, m - u * 0.45, u * 0.08, u * 0.4);
+      g.fillRect(m + u * 0.26, m - u * 0.45, u * 0.08, u * 0.4);
+      g.fillRect(m - u * 0.36, m - u * 0.5, u * 0.72, u * 0.08);
+      break;
+    }
+    case F.FARM: {
+      // a hay rick
+      shadowBlob(g, m + u * 0.12, m + u * 0.25, u * 0.4, u * 0.18);
+      g.fillStyle = '#c9a85a';
+      g.beginPath();
+      g.moveTo(m - u * 0.38, m + u * 0.3);
+      g.quadraticCurveTo(m, m - u * 0.75, m + u * 0.38, m + u * 0.3);
+      g.closePath();
+      g.fill();
+      g.strokeStyle = '#8a6a2a';
+      g.lineWidth = u * 0.05;
+      g.stroke();
+      break;
+    }
+    case F.MILL: {
+      // a millstone
+      shadowBlob(g, m + u * 0.1, m + u * 0.2, u * 0.4, u * 0.2);
+      g.fillStyle = '#8d877b';
+      g.beginPath();
+      g.arc(m, m, u * 0.38, 0, Math.PI * 2);
+      g.fill();
+      g.fillStyle = '#5b564d';
+      g.beginPath();
+      g.arc(m, m, u * 0.1, 0, Math.PI * 2);
+      g.fill();
+      g.strokeStyle = '#5b564d';
+      g.lineWidth = u * 0.04;
+      for (let i = 0; i < 4; i++) {
+        const a = (i / 4) * Math.PI;
+        g.beginPath();
+        g.moveTo(m + Math.cos(a) * u * 0.12, m + Math.sin(a) * u * 0.12);
+        g.lineTo(m + Math.cos(a) * u * 0.36, m + Math.sin(a) * u * 0.36);
+        g.stroke();
+      }
+      break;
+    }
+    case F.CAMP: {
+      // a campfire
+      g.fillStyle = '#4a3020';
+      g.fillRect(m - u * 0.35, m + u * 0.12, u * 0.7, u * 0.1);
+      g.fillStyle = '#e0763a';
+      g.beginPath();
+      g.moveTo(m - u * 0.22, m + u * 0.15);
+      g.quadraticCurveTo(m - u * 0.1, m - u * 0.4, m, m - u * 0.5);
+      g.quadraticCurveTo(m + u * 0.1, m - u * 0.4, m + u * 0.22, m + u * 0.15);
+      g.closePath();
+      g.fill();
+      g.fillStyle = '#ffd27a';
+      g.beginPath();
+      g.arc(m, m, u * 0.1, 0, Math.PI * 2);
+      g.fill();
+      break;
+    }
+    case F.SHRINE: {
+      // a little roofed shrine with a candle
+      shadowBlob(g, m + u * 0.1, m + u * 0.3, u * 0.35, u * 0.15);
+      g.fillStyle = '#9a9384';
+      g.fillRect(m - u * 0.22, m - u * 0.2, u * 0.44, u * 0.5);
+      g.fillStyle = '#5a3c22';
+      g.beginPath();
+      g.moveTo(m - u * 0.32, m - u * 0.2);
+      g.lineTo(m, m - u * 0.5);
+      g.lineTo(m + u * 0.32, m - u * 0.2);
+      g.closePath();
+      g.fill();
+      g.fillStyle = 'rgba(255,210,122,0.95)';
+      g.beginPath();
+      g.arc(m, m + u * 0.02, u * 0.07, 0, Math.PI * 2);
+      g.fill();
+      break;
+    }
+    case F.TOWER: {
+      // a beacon brazier on the tower floor
+      g.fillStyle = '#4b4842';
+      g.fillRect(m - u * 0.2, m - u * 0.05, u * 0.4, u * 0.3);
+      g.fillStyle = '#e0763a';
+      g.beginPath();
+      g.arc(m, m - u * 0.12, u * 0.16, 0, Math.PI * 2);
+      g.fill();
+      break;
+    }
+    case F.CAVE: {
+      shadowBlob(g, m + u * 0.05, m + u * 0.25, u * 0.5, u * 0.2);
+      g.fillStyle = '#0b0a09';
+      g.beginPath();
+      g.ellipse(m, m + u * 0.05, u * 0.38, u * 0.3, 0, Math.PI, 0);
+      g.lineTo(m + u * 0.38, m + u * 0.3);
+      g.lineTo(m - u * 0.38, m + u * 0.3);
+      g.closePath();
+      g.fill();
+      break;
+    }
+    case F.WRECK: {
+      // a broken hull, ribs up
+      g.strokeStyle = '#6b4a2e';
+      g.lineWidth = u * 0.08;
+      g.beginPath();
+      g.moveTo(m - u * 0.42, m + u * 0.1);
+      g.quadraticCurveTo(m, m + u * 0.45, m + u * 0.42, m + u * 0.05);
+      g.stroke();
+      for (const dx of [-0.25, 0, 0.25]) {
+        g.beginPath();
+        g.moveTo(m + dx * u, m + u * 0.22);
+        g.lineTo(m + dx * u * 1.2, m - u * 0.3);
+        g.stroke();
+      }
+      break;
+    }
+    case F.GALLOWS: {
+      g.strokeStyle = '#3b2814';
+      g.lineWidth = u * 0.09;
+      g.beginPath();
+      g.moveTo(m - u * 0.25, m + u * 0.4);
+      g.lineTo(m - u * 0.25, m - u * 0.5);
+      g.lineTo(m + u * 0.25, m - u * 0.5);
+      g.stroke();
+      g.lineWidth = u * 0.04;
+      g.strokeStyle = '#8a7a5a';
+      g.beginPath();
+      g.moveTo(m + u * 0.2, m - u * 0.5);
+      g.lineTo(m + u * 0.2, m - u * 0.15);
+      g.stroke();
+      g.beginPath();
+      g.arc(m + u * 0.2, m - u * 0.08, u * 0.07, 0, Math.PI * 2);
+      g.stroke();
+      break;
+    }
+    case F.STONES: {
+      // a small flat altar stone in the middle of the ring
+      shadowBlob(g, m + u * 0.08, m + u * 0.18, u * 0.3, u * 0.12);
+      g.fillStyle = '#827d72';
+      g.fillRect(m - u * 0.25, m - u * 0.08, u * 0.5, u * 0.22);
+      g.fillStyle = 'rgba(160,120,220,0.85)';
+      g.beginPath();
+      g.arc(m, m - u * 0.15, u * 0.06, 0, Math.PI * 2);
+      g.fill();
+      break;
+    }
     case F.DOOR: {
       g.fillStyle = '#5e3f22';
       g.fillRect(m - u * 0.3, m - u * 0.3, u * 0.6, u * 0.6);

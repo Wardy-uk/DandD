@@ -194,6 +194,27 @@ export function createAdminApp(ctx: Ctx, game?: Game): express.Express {
     });
   });
 
+  /**
+   * Phase 3b: life on the map, for NEURO later. Roamers simulated right now
+   * (by kind), the last tick's cost, monster bands with their target and ETA,
+   * burnt hamlets, open happenings, and counts. Unknown is never zero: the
+   * counts are what the server holds now, and say so.
+   */
+  app.get('/admin/world/life', (_req, res) => {
+    if (!game) {
+      res.status(404).json({ error: 'not_found' });
+      return;
+    }
+    const living = game.living.admin();
+    res.json({
+      at: ctx.clock().toISOString(),
+      entities: game.life.stats(),
+      happenings: game.happenings.count(),
+      ...living,
+      places: Object.fromEntries((ctx.db.prepare('SELECT kind, COUNT(*) AS n FROM places GROUP BY kind').all() as Array<{ kind: string; n: number }>).map((r) => [r.kind, Number(r.n)])),
+    });
+  });
+
   app.use((_req, res) => {
     res.status(404).json({ error: 'not_found' });
   });
