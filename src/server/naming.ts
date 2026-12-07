@@ -315,6 +315,7 @@ export class Naming {
       if (it) {
         it.name = out.name;
         it.namedBy = 'dm';
+        if (lore) it.lore = lore;
       }
       this.game.sendSheet(holder);
     }

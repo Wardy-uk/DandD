@@ -782,12 +782,14 @@ export class Arcs {
   /** Arriving at a place: reach, find, hold; an arc foe waiting there attacks; and offers made by arriving (bands, burnt hamlets). */
   onArrive(a: Adv, placeId: string): void {
     if (!a.char) return;
-    for (const arc of this.activeOf(a.id)) {
-      const b = arc.beats[arc.beatIndex];
-      if (!b) continue;
+    for (const first of this.activeOf(a.id)) {
+      this.event(first, { k: 'arrive', placeId }, a);
+      // The step now current (reaching a place often leads straight into what waits there).
+      const arc = this.get(first.id);
+      const b = arc && arc.status === 'active' ? arc.beats[arc.beatIndex] : null;
+      if (!arc || !b) continue;
       if (b.kind === 'hold' && b.placeId === placeId && !b.reached) this.game.ctx.db.prepare('UPDATE arc_beats SET reached = 1 WHERE arc_id = ? AND idx = ?').run(arc.id, arc.beatIndex);
       if (b.kind === 'defeat' && b.foe?.k === 'arc' && b.foe.placeId === placeId) this.ambush(a, arc, arc.beatIndex);
-      this.event(arc, { k: 'arrive', placeId }, a);
     }
     const p = this.game.placeInfo(placeId);
     if (p && (p.kind === 'settlement' || p.kind === 'hamlet')) this.offersOnArrival(a, p);

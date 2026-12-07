@@ -59,6 +59,7 @@ export interface ItemRow {
   slot: string | null;
   banked: number;
   qty: number;
+  lore?: string | null;
 }
 
 export function itemFromRow(r: ItemRow): Item {
@@ -72,13 +73,15 @@ export function itemFromRow(r: ItemRow): Item {
     slot: r.slot !== null && (SLOTS as readonly string[]).includes(r.slot) ? (r.slot as Slot) : null,
     banked: r.banked === 1,
     qty: Number(r.qty ?? 1),
+    // Phase 4a: a rare or legendary item's one-line history (the naming pass), shown on the sheet.
+    ...(r.lore ? { lore: r.lore } : {}),
   };
 }
 
 export type Holder = 'adventurer' | 'pile' | 'grave' | 'parcel' | 'ground';
 
 export function loadItems(db: DatabaseSync, holder: Holder, holderId: number): Item[] {
-  const rows = db.prepare('SELECT id, base, rarity, props, name, named_by, slot, banked, qty FROM items WHERE holder = ? AND holder_id = ? ORDER BY id').all(holder, holderId) as unknown as ItemRow[];
+  const rows = db.prepare('SELECT id, base, rarity, props, name, named_by, slot, banked, qty, lore FROM items WHERE holder = ? AND holder_id = ? ORDER BY id').all(holder, holderId) as unknown as ItemRow[];
   return rows.map(itemFromRow);
 }
 

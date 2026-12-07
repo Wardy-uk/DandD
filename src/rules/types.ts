@@ -58,6 +58,8 @@ export interface Item {
   banked: boolean;
   /** How many, for materials that stack (1 for everything else). */
   qty?: number;
+  /** Phase 4a shows it: a named item's one-line history (stored since phase 3). */
+  lore?: string;
 }
 
 /** The character data the engine works from. */
