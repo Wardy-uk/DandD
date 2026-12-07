@@ -80,3 +80,16 @@ export function checkText(name: string, r: CheckResult): string {
 function cap(s: string): string {
   return s.charAt(0).toUpperCase() + s.slice(1);
 }
+
+/**
+ * Phase 4a (a gap from 3a live): the DM asked for an Easy check on a haggle,
+ * then narrated rules-talk about it being "too easy to count". Haggling,
+ * bluffing and other persuasion are Normal (12) or harder: the engine refuses
+ * an Easy check for them, so a discount or a bluff can never rest on one.
+ */
+const HAGGLE_OR_BLUFF = /(haggl|barter|bargain|discount|cheaper|lower (the|your|his|her|their) price|knock .* off|bluff|\blie\b|\blies\b|lying|deceiv|deceit|\btrick|intimidat|threaten|\bscare|frighten|\bbribe|persuad|convinc|sweet[- ]talk|flatter|talk (him|her|them) (down|into|out of))/i;
+
+export function tooEasyForTalk(skill: Skill | null, reason: string, difficulty: Difficulty): boolean {
+  if (difficulty !== 'easy') return false;
+  return skill === 'persuade' || HAGGLE_OR_BLUFF.test(reason);
+}
