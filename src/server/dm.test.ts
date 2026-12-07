@@ -112,7 +112,7 @@ describe('a DM turn: the tool loop', () => {
       assert.match(content[1].text, /^SCENE/);
       assert.match(content[2].text, /^<player_input speaker="Ada">What is that smoke\?<\/player_input>$/);
       assert.deepEqual(p.tool_choice, { type: 'auto' });
-      assert.equal((p.tools ?? []).length, 9, 'seven tools from phase 3, happening (3b) and arc_beat (4a)');
+      assert.equal((p.tools ?? []).length, 11, 'seven tools from phase 3, happening (3b), rest and drink_potion (7 Dec 2026), arc_beat (4a)');
       assert.equal(lines(t.game, t.a).at(-1)?.text, 'Rain on the thatch.');
     } finally {
       t.env.cleanup();
@@ -204,6 +204,58 @@ describe('a DM turn: the tool loop', () => {
       await t.game.dm.idle();
       assert.ok(t.a.path.length > 0, 'a real path, walked at the server’s pace');
       assert.ok(t.events.some((e) => e.to === 'player' && e.msg.t === 'openService' && e.msg.service === 'shop'));
+    } finally {
+      t.env.cleanup();
+    }
+  });
+
+  // 7 Dec 2026: Nick typed "Meditate"; the DM narrated it and nothing healed (there was no rest tool).
+  test('typed "Meditate": the rest tool starts a real rest, and a refusal is reported back', async () => {
+    const t = setup([{ tools: [{ name: 'rest', input: { mode: 'meditate' } }] }, { text: 'You settle.' }, { tools: [{ name: 'rest', input: { mode: 'meditate' } }] }, { text: 'Already resting.' }]);
+    try {
+      t.a.hp = 1;
+      t.game.dm.say(t.a.id, 'Meditate', null);
+      await t.game.dm.idle();
+      assert.ok(t.a.rest, 'a real rest is running');
+      assert.equal(t.a.rest?.mode, 'meditate');
+      assert.ok(t.a.rest?.check, 'the Spirit check was rolled');
+      const r = t.game.dm.exec('rest', { mode: 'meditate' }, { speaker: t.a } as never);
+      assert.equal(r.ok, false);
+      assert.match(r.text, /Already resting/);
+    } finally {
+      t.env.cleanup();
+    }
+  });
+
+  test('the rest tool refuses junk modes and full health; drink_potion heals from the pack', async () => {
+    const t = setup([]);
+    try {
+      const st = { speaker: t.a } as never;
+      assert.equal(t.game.dm.exec('rest', { mode: 'nap' }, st).ok, false);
+      assert.match(t.game.dm.exec('rest', { mode: 'plain' }, st).text, /full health/);
+      assert.equal(t.a.rest, null, 'nothing started at full health');
+      assert.match(t.game.dm.exec('drink_potion', {}, st).text, /full health|No healing potion/);
+      t.a.gold = 500;
+      assert.ok(t.game.buy(t.a.id, 'potion').ok);
+      t.a.hp = 1;
+      const potions = () => t.a.char?.items.filter((i) => i.base === 'potion').length ?? 0;
+      const before = potions();
+      const r = t.game.dm.exec('drink_potion', {}, st);
+      assert.equal(r.ok, true, r.text);
+      assert.ok((t.a.hp ?? 0) > 1, 'healed');
+      assert.equal(potions(), before - 1, 'one potion used up');
+    } finally {
+      t.env.cleanup();
+    }
+  });
+
+  test('with no AI, typed "meditate" still starts a real meditation', async () => {
+    const t = setup([], false);
+    try {
+      t.a.hp = 1;
+      t.game.dm.say(t.a.id, 'meditate', null);
+      await t.game.dm.idle();
+      assert.equal(t.a.rest?.mode, 'meditate');
     } finally {
       t.env.cleanup();
     }

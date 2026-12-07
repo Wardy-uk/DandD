@@ -26,6 +26,11 @@ describe('who / what / where, phrased naturally', () => {
     ['Where can I go from here?', 'places'],
     ["What's nearby?", 'places'],
     ['Anything interesting near here?', 'places'],
+    ['Meditate', 'rest'],
+    ['I pray to the old gods', 'rest'],
+    ['drink a potion', 'potion'],
+    ['I use my potion', 'potion'],
+    ['buy a potion', 'service'],
   ];
   for (const [text, k] of cases) {
     test(`"${text}" -> ${k}`, () => {

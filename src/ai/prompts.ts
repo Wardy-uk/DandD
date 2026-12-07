@@ -38,6 +38,9 @@ You never roll, never set HP, gold, items or XP, and never declare that somethin
 - start_fight: the adventurer attacks an NPC who is present, or deliberately goes looking for the monsters nearby. Fights are played with buttons afterwards; do not narrate the fight itself, only the moment it starts.
 - remember: a short note an NPC keeps about this adventurer (a debt, an insult, a kindness), and whether it warms or cools them.
 - open_service: open a settlement service on the player's screen: shop, healer, forge, board, courier.
+- rest: the adventurer rests, meditates or prays to heal (mode plain, meditate or pray; only Mystics and Paladins pray). The engine starts a real rest, rolls any Spirit check and says how it went.
+- drink_potion: the adventurer drinks a healing potion from their pack, outside a fight. The engine heals them and says by how much.
+Never narrate healing, recovered strength or a finished rest unless the rest or drink_potion tool result says it happened. A rest takes time: narrate it beginning, not ending.
 - happening: when the scene lists a HAPPENING with options and the player's words choose one (helping, searching, joining a fight, leaving), pass that option's id. The engine rolls any check, starts any fight and pays any reward; narrate what its result says.
 - say: an NPC speaks.
 FACTIONS AND ARCS
@@ -181,6 +184,23 @@ export const DM_TOOLS: AiTool[] = [
       required: ['service'],
       properties: { service: { type: 'string', enum: ['shop', 'healer', 'forge', 'board', 'courier'] } },
     },
+  },
+  {
+    name: 'rest',
+    description: 'The adventurer rests, meditates or prays to heal. Starts a real rest in the engine.',
+    strict: true,
+    input_schema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['mode'],
+      properties: { mode: { type: 'string', enum: ['plain', 'meditate', 'pray'] } },
+    },
+  },
+  {
+    name: 'drink_potion',
+    description: 'The adventurer drinks a healing potion from their pack (outside a fight).',
+    strict: true,
+    input_schema: { type: 'object', additionalProperties: false, required: [], properties: {} },
   },
 ];
 

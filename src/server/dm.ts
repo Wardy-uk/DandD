@@ -437,6 +437,11 @@ export class DungeonMaster {
         return this.toolHappening(st, i.choice);
       case 'arc_beat':
         return this.game.arcs.dmBeat(st.speaker, i.arc_id, i.npc_id, i.choice);
+      case 'rest':
+        if (i.mode !== 'plain' && i.mode !== 'meditate' && i.mode !== 'pray') return { ok: false, text: 'Mode must be plain, meditate or pray.' };
+        return this.restNow(a, i.mode);
+      case 'drink_potion':
+        return this.drinkNow(a);
       default:
         return { ok: false, text: `Unknown tool ${name}.` };
     }
@@ -701,6 +706,37 @@ export class DungeonMaster {
       { kind: 'adv', ref: String(a.id) },
       { kind: 'npc', ref: String(n.id) },
     ]);
+  }
+
+  /** A real rest (7 Dec 2026: "Meditate" was narrated but nothing healed). The same engine path as the Rest buttons. */
+  private restNow(a: Adv, mode: 'plain' | 'meditate' | 'pray'): { ok: boolean; text: string } {
+    const r = this.game.startRest(a.id, mode);
+    if (!r.ok) {
+      const why: Record<string, string> = {
+        already_full: 'Already at full health: there is nothing to heal.',
+        cannot_pray: 'Only Mystics and Paladins can pray to heal. Anyone can meditate.',
+        in_fight: 'Not in the middle of a fight.',
+        already_resting: 'Already resting.',
+        create_first: 'There is no adventurer to rest yet.',
+      };
+      return { ok: false, text: why[r.error] ?? 'Cannot rest just now.' };
+    }
+    const rest = this.game.adv(a.id)?.rest;
+    if (!rest) return { ok: true, text: 'Resting.' };
+    const secs = Math.ceil(rest.plan.ms / 1000);
+    if (mode === 'plain') return { ok: true, text: `Resting: about ${secs} seconds to full health.` };
+    return { ok: true, text: rest.passed ? `It works: the rest goes ${rest.plan.mult}x faster, about ${secs} seconds to full health.` : `The mind will not settle: an ordinary rest, about ${secs} seconds to full health.` };
+  }
+
+  /** Drinks the adventurer's weakest healing potion (outside a fight). */
+  private drinkNow(a: Adv): { ok: boolean; text: string } {
+    const live = this.game.adv(a.id);
+    const order: Record<string, number> = { common: 0, uncommon: 1, rare: 2, legendary: 3 };
+    const potion = (live?.char?.items ?? []).filter((i) => i.base === 'potion').sort((x, y) => (order[x.rarity] ?? 9) - (order[y.rarity] ?? 9))[0];
+    if (!potion) return { ok: false, text: 'No healing potion in the pack.' };
+    const r = this.game.drink(a.id, potion.id);
+    if (!r.ok) return { ok: false, text: r.error === 'already_full' ? 'Already at full health: the potion stays corked.' : r.error === 'in_fight' ? 'In a fight, a potion is an action from the fight bar.' : 'Cannot drink it just now.' };
+    return { ok: true, text: `Drank the ${potion.name}: ${r.healed} HP back.` };
   }
 
   private toolService(st: TurnState, service: unknown): { ok: boolean; text: string } {
@@ -1007,8 +1043,13 @@ export class DungeonMaster {
         return;
       }
       case 'rest': {
-        const r = this.game.startRest(a.id, 'plain');
-        reply(r.ok ? 'You find somewhere to sit and rest.' : 'You cannot rest just now.');
+        const r = this.restNow(a, intent.mode);
+        reply(r.ok ? (intent.mode === 'plain' ? 'You find somewhere to sit and rest.' : `You settle and ${intent.mode === 'pray' ? 'pray' : 'meditate'}. ${r.text}`) : r.text);
+        return;
+      }
+      case 'potion': {
+        const r = this.drinkNow(a);
+        reply(r.text);
         return;
       }
       case 'look':
