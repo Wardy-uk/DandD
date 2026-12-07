@@ -19,7 +19,7 @@ import { QUEUE_MAX } from './naming.ts';
 import { NARRATION_PER_PLAYER, STORY_KEEP, STORY_PRUNE_EVERY, historyLine } from './dm.ts';
 import { DIR_STEP } from '../ai/intent.ts';
 import { directionTarget } from '../world/direction.ts';
-import { T } from '../world/tiles.ts';
+import { T, regionOfTile } from '../world/tiles.ts';
 import { addPlayer, hero, teleport } from './phase2-helpers.ts';
 import { makeEnv } from './test-helpers.ts';
 import type { TestEnv } from './test-helpers.ts';
@@ -109,6 +109,29 @@ describe('a DM turn: the tool loop', () => {
       assert.match(scene, new RegExp(`- ${far.id} \\| ${far.name} \\| [^|]+ \\| out of sight, 30 tiles east \\|`));
       const sys = (t.fake.requests[0].system as Array<{ text: string }>)[0].text;
       assert.match(sys, /must stay out of the narration/);
+    } finally {
+      t.env.cleanup();
+    }
+  });
+
+  // 7 Dec 2026: standing in a Thornbridge house, 9 tiles from its square, the DM said "open meadow nine tiles north of Thornbridge".
+  test('the scene says the adventurer is in the town, and indoors when inside a building', async () => {
+    const t = setup([{ text: 'You look round the room.' }]);
+    try {
+      const plan = regionPlan(424242, regionOfTile(t.start.x), regionOfTile(t.start.y)).places.find((p) => p.id === t.start.id);
+      const b = plan?.buildings[0];
+      assert.ok(b, 'the start settlement has buildings');
+      teleport(t.game, t.a, b.x0 + 1, b.y0 + 1);
+      assert.match(t.game.dm.insideLine(t.a) ?? '', new RegExp(`IN ${t.start.name} \\(a settlement\\), indoors`));
+      t.game.dm.say(t.a.id, 'Look around.', null);
+      await t.game.dm.idle();
+      const scene = (t.fake.requests[0].messages[0].content as Array<{ text: string }>)[1].text;
+      assert.match(scene, /indoors, inside one of its buildings\. Narrate them there, never out in open country\./);
+      assert.match(scene, new RegExp(`\\| ${t.start.name} \\| [^|]+ \\| here: the adventurer is in it \\|`));
+      teleport(t.game, t.a, t.start.x, t.start.y);
+      assert.match(t.game.dm.insideLine(t.a) ?? '', /out among its buildings/);
+      teleport(t.game, t.a, t.start.x + 60, t.start.y);
+      assert.equal(t.game.dm.insideLine(t.a), null, 'out in open country there is no town line');
     } finally {
       t.env.cleanup();
     }

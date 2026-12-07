@@ -584,6 +584,7 @@ function Readout({ me, store, wide }: { me: Adventurer | null; store: WorldStore
   const start = [...store.places.values()].find((p) => p.start);
   const sheet = store.sheet && store.sheet.id === me.id ? store.sheet : null;
   const below = me.plane !== WORLD;
+  const settled = below ? null : (sheet?.settlement ?? null);
   const fv = fightView(store);
   return (
     <span className={wide ? 'readout readout-wide' : 'readout'}>
@@ -596,10 +597,10 @@ function Readout({ me, store, wide }: { me: Adventurer | null; store: WorldStore
         <span className="readout-pos">{fv.myTurn ? <strong className="your-turn">Your turn</strong> : `Fighting, round ${fv.fight.round}`}</span>
       ) : (
         <span className="readout-pos">
-          {below ? `Below ground: ${store.dungeon?.name ?? 'a dungeon'} (danger ${store.dungeon?.danger ?? 'not known yet'})` : `${me.x}, ${me.y}${region ? ` · ${region.name} (${region.theme}, danger ${region.danger})` : ''}`}
+          {below ? `Below ground: ${store.dungeon?.name ?? 'a dungeon'} (danger ${store.dungeon?.danger ?? 'not known yet'})` : `${me.x}, ${me.y}${settled ? ` · in ${settled.name}${region ? `, ${region.name}` : ''}` : region ? ` · ${region.name} (${region.theme}, danger ${region.danger})` : ''}`}
         </span>
       )}
-      {!fv && start && !below && wide ? <span className="readout-home">{start.name}: {distanceText(me, start)}</span> : null}
+      {!fv && start && !below && wide && settled?.id !== start.id ? <span className="readout-home">{start.name}: {distanceText(me, start)}</span> : null}
       {sheet?.rest && !wide ? <RestMini store={store} /> : null}
       {sheet?.pending && !fv ? <span className="level-banner">Level {sheet.pending.level}: a talent to choose</span> : null}
     </span>

@@ -22,7 +22,8 @@ import { CALLING_DEFS } from '../rules/talents.ts';
 import { happeningTemplate, matchOption } from '../rules/happenings.ts';
 import type { HappeningFacts } from '../rules/happenings.ts';
 import { SPECIES } from '../rules/life.ts';
-import { regionDanger } from '../world/regions.ts';
+import { regionDanger, regionPlan } from '../world/regions.ts';
+import { regionSites } from '../world/sites.ts';
 import { directionTarget } from '../world/direction.ts';
 import { T, regionOfTile } from '../world/tiles.ts';
 import { placeOfPlane } from './dungeons.ts';
@@ -791,9 +792,12 @@ export class DungeonMaster {
       const region = g.regions().find((r) => r.rx === rx && r.ry === ry);
       const band = bandBrief(rx, ry);
       out.push(`Where: tile ${a.x}, ${a.y}. Region: ${region?.name ?? 'unnamed'} (${region?.theme ?? '?'}, danger ${region?.danger ?? '?'} of 10). Flavour band ${band.band}: ${band.name}.`);
+      const inside = this.insideLine(a);
+      if (inside) out.push(inside);
       const hist = g.naming.history(rx, ry);
       if (hist.length) out.push(`What people say about this region: ${hist.join(' ')}`);
       out.push(`Around: ${this.terrainSummary(a)}.`);
+      const within = g.localPlace(a)?.id ?? null;
       const near = g
         .discoveredPlaces()
         .map((p) => ({ p, d: Math.round(Math.hypot(p.x - a.x, p.y - a.y)) }))
@@ -802,7 +806,7 @@ export class DungeonMaster {
         .slice(0, 12);
       if (near.length) {
         out.push('Known places nearby (id | name | kind | distance | direction):');
-        for (const { p, d } of near) out.push(`- ${p.id} | ${p.name} | ${p.kind} | ${d <= 1 ? 'here' : `${d} tiles`} | ${dirName(p.x - a.x, p.y - a.y)}`);
+        for (const { p, d } of near) out.push(p.id === within ? `- ${p.id} | ${p.name} | ${p.kind} | here: the adventurer is in it | -` : `- ${p.id} | ${p.name} | ${p.kind} | ${d <= 1 ? 'here' : `${d} tiles`} | ${dirName(p.x - a.x, p.y - a.y)}`);
       }
     }
     const town = g.settlementAt(a);
@@ -929,13 +933,30 @@ export class DungeonMaster {
     return fs.map((f) => f.id);
   }
 
+  /**
+   * When the adventurer is in a settlement, hamlet or inhabited site, say so plainly and whether they are
+   * indoors (7 Dec 2026: standing in a Thornbridge house, 9 tiles from its square, the DM said "open meadow
+   * nine tiles north of Thornbridge" because the scene only had the region's theme and the square's distance).
+   */
+  insideLine(a: Adv): string | null {
+    const g = this.game;
+    if (a.plane !== WORLD) return null;
+    const home = g.localPlace(a);
+    if (!home) return null;
+    const rx = regionOfTile(a.x);
+    const ry = regionOfTile(a.y);
+    const plan = [...regionPlan(g.seed, rx, ry).places, ...regionSites(g.seed, rx, ry)].find((p) => p.id === home.id);
+    const indoors = !!plan?.buildings.some((b) => a.x >= b.x0 && a.x <= b.x1 && a.y >= b.y0 && a.y <= b.y1);
+    return `The adventurer is IN ${home.name} (a ${home.kind}), ${indoors ? 'indoors, inside one of its buildings' : 'out among its buildings'}. Narrate them there, never out in open country.`;
+  }
+
   private terrainSummary(a: Adv): string {
     const counts = new Map<number, number>();
     for (let dy = -6; dy <= 6; dy++) for (let dx = -6; dx <= 6; dx++) {
       const t = this.game.terrainAt(a.x + dx, a.y + dy);
       counts.set(t, (counts.get(t) ?? 0) + 1);
     }
-    const names: Record<number, string> = { [T.GRASS]: 'open grass', [T.FOREST]: 'woodland', [T.WATER]: 'deep water', [T.SHALLOWS]: 'shallows', [T.SAND]: 'sand', [T.ROCK]: 'bare rock', [T.STONY]: 'stony ground', [T.MARSH]: 'marsh', [T.RIVER]: 'a river', [T.ROAD]: 'a road' };
+    const names: Record<number, string> = { [T.FLOOR]: 'paving and floors', [T.WALL]: 'building walls', [T.GRASS]: 'open grass', [T.FOREST]: 'woodland', [T.WATER]: 'deep water', [T.SHALLOWS]: 'shallows', [T.SAND]: 'sand', [T.ROCK]: 'bare rock', [T.STONY]: 'stony ground', [T.MARSH]: 'marsh', [T.RIVER]: 'a river', [T.ROAD]: 'a road' };
     const parts = [...counts]
       .filter(([t, n]) => names[t] && n >= 6)
       .sort((x, y) => y[1] - x[1])
@@ -1131,7 +1152,8 @@ export class DungeonMaster {
     const rx = regionOfTile(a.x);
     const ry = regionOfTile(a.y);
     const region = g.regions().find((r) => r.rx === rx && r.ry === ry);
-    const parts = [`${region?.name ?? 'Open country'}: ${this.terrainSummary(a)}.`];
+    const home = g.localPlace(a);
+    const parts = [home ? `${home.name}, ${region?.name ?? 'open country'}: ${this.terrainSummary(a)}.` : `${region?.name ?? 'Open country'}: ${this.terrainSummary(a)}.`];
     const town = g.settlementAt(a);
     if (town) {
       const npcs = g.npcs.ensure(town.id).filter((n) => n.alive && n.role !== 'local' && n.role !== 'guard');
@@ -1244,6 +1266,8 @@ export class DungeonMaster {
       const region = g.regions().find((r) => r.rx === rx && r.ry === ry);
       const band = bandBrief(rx, ry);
       out.push(`Where: ${region?.name ?? 'open country'} (${region?.theme ?? '?'}). Flavour band ${band.band}: ${band.name}.`);
+      const inside = this.insideLine(a);
+      if (inside) out.push(inside);
       const hist = g.naming.history(rx, ry);
       if (hist.length) out.push(`What people say about this region: ${hist.join(' ')}`);
       out.push(`Around: ${this.terrainSummary(a)}.`);
