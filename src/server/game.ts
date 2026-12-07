@@ -73,6 +73,10 @@ import { HappeningManager } from './happenings.ts';
 import { LifeManager } from './life.ts';
 import { Living } from './living.ts';
 import { SiteManager } from './sites.ts';
+import { Chronicle } from './chronicle.ts';
+import { Factions } from './factions.ts';
+import { Arcs } from './arcs.ts';
+import { standingTier } from '../rules/factions.ts';
 
 export const MAX_ADVENTURERS = 3;
 /** Walking pace and "Travel to" pace, in tiles per second. */
@@ -293,6 +297,10 @@ export class Game {
   happenings: HappeningManager;
   /** Phase 3b: what sites hold. */
   sites: SiteManager;
+  /** Phase 4a: the chronicle (world_events with weights and tags), factions and standing, arcs. */
+  chronicle: Chronicle;
+  factions: Factions;
+  arcs: Arcs;
   hooks: GameHooks = { enterRegion: [], arrive: [], fightEnd: [] };
   private generated = new Set<string>();
   private chunks = new Map<string, ChunkState>();
@@ -350,6 +358,8 @@ export class Game {
     this.forge = new Forge(this);
     this.jobs = new JobManager(this);
     this.ai = new Ai(ctx, options.aiTransport ?? null);
+    this.chronicle = new Chronicle(this);
+    this.factions = new Factions(this);
     this.npcs = new NpcManager(this);
     this.naming = new Naming(this);
     this.dm = new DungeonMaster(this);
@@ -357,6 +367,7 @@ export class Game {
     this.life = new LifeManager(this);
     this.happenings = new HappeningManager(this);
     this.sites = new SiteManager(this);
+    this.arcs = new Arcs(this);
     this.hooks.fightEnd.push((s) => this.npcs.onFightEnd(s));
     this.fights.resume();
     // Standing in a settlement (or a region, or at a place) at boot is not entering it.
@@ -630,7 +641,7 @@ export class Game {
     // A settlement (or an inhabited site) is peopled as soon as anyone sees it, not when the DM first needs them.
     if (p.kind === 'settlement' || (isSiteKind(p.kind) && INHABITED.has(p.kind))) this.npcs.ensure(p.id);
     // First to find it: XP (created adventurers only).
-    if (!isSiteKind(p.kind) || p.kind === 'hamlet') this.living.record('found', p.x, p.y, p.id, `${a.name} found ${p.name}.`);
+    if (!isSiteKind(p.kind) || p.kind === 'hamlet') this.living.record('found', p.x, p.y, p.id, `${a.name} found ${p.name}.`, {}, undefined, [{ kind: 'adv', ref: String(a.id) }]);
     if (a.char) {
       const danger = regionDanger(regionOfTile(p.x), regionOfTile(p.y));
       let xp = (DISCOVERY_XP[p.kind] ?? SITE_DISCOVERY_XP[p.kind] ?? 0) + DISCOVERY_XP_PER_DANGER * danger;
@@ -870,6 +881,13 @@ export class Game {
       abilities: d.abilities.map((ab) => ({ ...ab, target: ABILITIES[ab.id].target, range: ABILITIES[ab.id].range })),
       jobs: this.jobs.list(a.id),
       wanted: this.npcs.wanted(a.id),
+      // Phase 4a: standing with every faction this adventurer has met, and who holds the place they stand in.
+      standing: this.factions.standingsOf(a.id),
+      heldBy: (() => {
+        const here = this.localPlace(a) ?? this.placeNear(a);
+        const s = here ? this.factions.standingAt(a.id, here.id) : null;
+        return s ? { id: s.faction.id, name: s.faction.name, kind: s.faction.kind, placeName: here?.name ?? null, value: s.value, tier: standingTier(s.value) } : null;
+      })(),
     };
   }
 
@@ -1205,6 +1223,16 @@ export class Game {
       const danger = regionDanger(regionOfTile(a.x), regionOfTile(a.y));
       if (guards.length) this.fights.startNpcFight(a, placeId, guards, danger, 'hero');
     }
+    // Phase 4a: you have met whoever holds this place; hunted by them, their guards come for you on sight.
+    const holder = a.char ? this.factions.ownerOf(placeId) : null;
+    if (holder && a.char) {
+      this.factions.meet(a.id, holder.id);
+      if (!wanted && a.fightId === null && this.factions.hunted(a.id, placeId)) {
+        const guards = npcs.filter((n) => n.role === 'guard' && n.alive);
+        this.notice(a.playerId, `${holder.name} hold ${town.name}, and they are hunting you.${guards.length ? ' The guards have seen you.' : ''}`);
+        if (guards.length) this.fights.startNpcFight(a, placeId, guards, regionDanger(regionOfTile(a.x), regionOfTile(a.y)), 'hero');
+      }
+    }
     // No safe bed (and no bank) among people who want you hanged.
     if (wanted) {
       this.sendSheet(a);
@@ -1427,6 +1455,9 @@ export class Game {
     }
     const shut = service ? this.living.shutReason(town.id) : null;
     if (shut) return { ok: false, error: 'service_shut', message: shut };
+    // Phase 4a: hostile (or hunted) with the faction that holds this place: its people refuse you.
+    const refusal = this.factions.refusal(a.id, town.id);
+    if (refusal) return { ok: false, error: 'faction_hostile', message: refusal };
     if (service && service !== 'courier') {
       const open = this.npcs.service(town.id, service);
       if (!open.ok) return { ok: false, error: open.error, message: open.message };
@@ -1436,12 +1467,13 @@ export class Game {
 
   /** A talked-down price (percent off) at this settlement's service. */
   discountPct(a: Adv, town: { id: string }, service: 'shop' | 'healer' | 'forge'): number {
-    return this.npcs.discount(a.id, town.id, service);
+    // Phase 4a: a talked-down discount and standing with the place's holder stack, capped (negative: a surcharge).
+    return this.factions.pricePct(a.id, town.id, this.npcs.discount(a.id, town.id, service));
   }
 
-  /** A price after a talked-down discount, never below 1. */
+  /** A price after a talked-down discount (or a wary surcharge, a negative pct), never below 1. */
   discounted(price: number, pct: number): number {
-    return pct > 0 ? Math.max(1, Math.round(price * (1 - pct / 100))) : price;
+    return pct !== 0 ? Math.max(1, Math.round(price * (1 - pct / 100))) : price;
   }
 
   private persuades(c: Character): boolean {
@@ -1487,6 +1519,10 @@ export class Game {
         sell: t.char.items.filter((i) => i.slot === null).map((i) => ({ id: i.id, name: i.name, rarity: i.rarity, price: this.sellPrice(i, t.char) })),
         healer: { healPrice: this.discounted(HEALER_HEAL_PRICE, healPct), scarPrice: this.discounted(SCAR_REMOVAL_PRICE, healPct), scars: t.char.scars, hp: t.a.hp, maxHp: maxHp(t.char) },
         counters,
+        faction: (() => {
+          const s = this.factions.standingAt(t.a.id, t.town.id);
+          return s ? { id: s.faction.id, name: s.faction.name, kind: s.faction.kind, value: s.value, tier: standingTier(s.value) } : null;
+        })(),
         discounts: { shop: shopPct, healer: healPct, forge: this.discountPct(t.a, t.town, 'forge') },
       },
     };
@@ -1815,7 +1851,7 @@ export class Game {
       db.prepare('UPDATE adventurers SET died_at = ?, plane = ?, x = ?, y = ? WHERE id = ?').run(nowIso, fellAt.plane, fellAt.x, fellAt.y, a.id);
     });
     this.advs.delete(a.id);
-    if (fellAt.plane === WORLD) this.living.record('death', fellAt.x, fellAt.y, null, `${a.name} the ${CALLING_DEFS[c.calling].name} died out on the road${killedBy ? `, killed by ${killedBy}` : ''}. There is a grave.`);
+    if (fellAt.plane === WORLD) this.living.record('death', fellAt.x, fellAt.y, null, `${a.name} the ${CALLING_DEFS[c.calling].name} died out on the road${killedBy ? `, killed by ${killedBy}` : ''}. There is a grave.`, {}, undefined, [{ kind: 'adv', ref: String(a.id) }]);
     this.emit({ to: 'all', msg: { t: 'gone', id: a.id } });
     this.emit({ to: 'all', msg: { t: 'graves', graves: this.graves() } });
     const text = `${a.name} is dead. ${killedBy ? `${killedBy} did it. ` : ''}A grave marks the spot.`;

@@ -49,6 +49,8 @@ export function gameRouter(ctx: Ctx, game: Game): express.Router {
       npcs: game.npcs.publicAll(),
       // Phase 3b: monster bands people know of, and burnt hamlets.
       living: game.living.publicView(),
+      // Phase 4a: factions, with only the holdings someone has found.
+      factions: game.factions.publicView(),
     });
   });
 
@@ -196,6 +198,8 @@ export function gameRouter(ctx: Ctx, game: Game): express.Router {
     }
     // Seen by a player: worth rewording (in the background, when the budget allows).
     game.naming.queueJobs(board.jobs);
+    // Phase 4a: a notice-board posting can be offered as an arc (one per board a day, never twice).
+    if (a) game.arcs.offer(a, { k: 'board', placeId: board.settlement.id, day: board.day });
     res.json({ ...board, jobs: game.naming.overlay(board.jobs), taken: game.jobs.takenToday(id), active: game.jobs.list(id), wanted: a ? game.npcs.wanted(a.id) : [] });
   }));
   router.post('/adventurers/:id/jobs', auth, mine(['job'], (id, b, res) => {
@@ -280,6 +284,41 @@ export function gameRouter(ctx: Ctx, game: Game): express.Router {
     }
     res.status(202).json({ ok: true });
   }));
+
+  // ---------------------------------------------------------------------------
+  // Phase 4a: arcs. Every route checks the adventurer is yours, and every arc
+  // action checks this adventurer is offered, invited to or on that arc.
+
+  router.get('/adventurers/:id/arcs', auth, mine([], (id, _b, res) => {
+    res.json({ arcs: game.arcs.list(id) });
+  }));
+
+  const arcStatus = (error: string): number => (error === 'no_such_offer' || error === 'no_such_arc' ? 404 : error === 'too_many_arcs' || error === 'not_enough' ? 409 : 400);
+  router.post('/adventurers/:id/arcs/:aid/:what', auth, (req: Authed, res) => {
+    const aid = parseId(req.params.aid);
+    const what = req.params.what;
+    if (aid === null || !['accept', 'decline', 'abandon', 'choose', 'handover'].includes(what as string)) {
+      res.status(404).json({ error: 'not_found' });
+      return;
+    }
+    mine(what === 'choose' ? ['choice'] : [], (id, b, r2) => {
+      const r =
+        what === 'accept'
+          ? game.arcs.accept(id, aid)
+          : what === 'decline'
+            ? game.arcs.decline(id, aid)
+            : what === 'abandon'
+              ? game.arcs.abandon(id, aid)
+              : what === 'choose'
+                ? game.arcs.choose(id, aid, b.choice)
+                : game.arcs.handOver(id, aid);
+      if (r.ok) {
+        r2.json({ ...r, arcs: game.arcs.list(id) });
+        return;
+      }
+      r2.status(arcStatus(r.error)).json({ error: r.error, ...('message' in r && r.message ? { message: r.message } : {}) });
+    })(req, res);
+  });
 
   /** Leads this adventurer has heard, with where each points (the rumour markers). */
   router.get('/adventurers/:id/leads', auth, mine([], (id, _b, res) => {

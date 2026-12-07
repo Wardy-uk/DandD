@@ -44,8 +44,9 @@ export function rollCheck(rng: Rng, c: Character, stat: Stat, skill: Skill | nul
   return { stat, skill, difficulty, dc, rolls: r.rolls, kept: r.kept, bonus, total, passed: total >= dc };
 }
 
-export type TalkKind = 'discount' | 'scare_off' | 'reveal_lead' | 'give_job' | 'reward';
-export const TALK_KINDS: readonly TalkKind[] = ['discount', 'scare_off', 'reveal_lead', 'give_job', 'reward'];
+/** Phase 4a adds standing: one step with the faction that holds an NPC's place, after a passed check, once a day. */
+export type TalkKind = 'discount' | 'scare_off' | 'reveal_lead' | 'give_job' | 'reward' | 'standing';
+export const TALK_KINDS: readonly TalkKind[] = ['discount', 'scare_off', 'reveal_lead', 'give_job', 'reward', 'standing'];
 
 /**
  * Which outcomes need a passed check earlier in the same DM turn, and how hard
@@ -59,6 +60,7 @@ export const TALK_RULES: Record<TalkKind, { check: boolean; minDc: number; needs
   reveal_lead: { check: false, minDc: 0, needsNpc: true },
   give_job: { check: false, minDc: 0, needsNpc: true },
   reward: { check: true, minDc: DIFFICULTY.normal, needsNpc: true },
+  standing: { check: true, minDc: DIFFICULTY.normal, needsNpc: true },
 };
 
 /** A small reward in gold, scaled by level and capped. */

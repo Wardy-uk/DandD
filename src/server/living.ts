@@ -8,6 +8,9 @@
 //    fast model through the naming queue when the budget allows.
 // Bounded: at most MAX_BANDS_PER_REGION active bands a region and MAX_BANDS in
 // all; bands are only formed for regions near an online adventurer.
+import { NEWS_KINDS } from '../rules/chronicle.ts';
+import { STANDING_EVENTS } from '../rules/factions.ts';
+import type { Tag } from '../rules/chronicle.ts';
 import { makeRng } from '../rules/dice.ts';
 import type { FightState } from '../rules/fight.ts';
 import { dayOf } from '../rules/jobs.ts';
@@ -148,22 +151,25 @@ export class Living {
   // -------------------------------------------------------------------------
   // World events.
 
-  /** Records something that happened, for the news. Never throws into the caller. */
-  record(kind: string, x: number, y: number, placeId: string | null, text: string, data: Record<string, unknown> = {}, at: number = this.now()): void {
-    try {
-      this.game.ctx.db
-        .prepare('INSERT INTO world_events (ts, kind, rx, ry, place_id, text, data) VALUES (?, ?, ?, ?, ?, ?, ?)')
-        .run(new Date(at).toISOString(), kind, regionOfTile(x), regionOfTile(y), placeId, text, JSON.stringify(data));
-    } catch (err) {
-      console.error('[quest] world event not recorded:', err instanceof Error ? err.message : err);
-    }
+  /**
+   * Records something that happened (the news, and from phase 4a the
+   * chronicle: one store, see chronicle.ts). Engine text only. Never throws
+   * into the caller.
+   */
+  record(kind: string, x: number, y: number, placeId: string | null, text: string, data: Record<string, unknown> = {}, at: number = this.now(), tags: readonly Tag[] = []): void {
+    this.game.chronicle.write(kind, x, y, placeId, text, tags, data, at);
   }
 
-  /** Recent events near a region, newest first, told to a reader at `from` (undiscovered places in words, never by name). */
+  /**
+   * Recent events near a region, newest first, told to a reader at `from`
+   * (undiscovered places in words, never by name). Only the public kinds
+   * (NEWS_KINDS): one adventurer's standing or talk never reaches the news.
+   */
   eventsNear(rx: number, ry: number, now: number, from: { x: number; y: number } = { x: rx * 256, y: ry * 256 }): Array<{ ts: string; kind: string; text: string }> {
+    const kinds = [...NEWS_KINDS];
     const rows = this.game.ctx.db
-      .prepare('SELECT ts, kind, text FROM world_events WHERE rx BETWEEN ? AND ? AND ry BETWEEN ? AND ? AND ts >= ? ORDER BY ts DESC, id DESC LIMIT 20')
-      .all(rx - 1, rx + 1, ry - 1, ry + 1, new Date(now - NEWS_DAYS * DAY_MS).toISOString()) as Array<{ ts: string; kind: string; text: string }>;
+      .prepare(`SELECT ts, kind, text FROM world_events WHERE rx BETWEEN ? AND ? AND ry BETWEEN ? AND ? AND ts >= ? AND kind IN (${kinds.map(() => '?').join(',')}) ORDER BY ts DESC, id DESC LIMIT 20`)
+      .all(rx - 1, rx + 1, ry - 1, ry + 1, new Date(now - NEWS_DAYS * DAY_MS).toISOString(), ...kinds) as Array<{ ts: string; kind: string; text: string }>;
     return rows.map((r) => ({ ...r, text: this.render(r.text, from) }));
   }
 
@@ -187,6 +193,9 @@ export class Living {
     }
     this.resolveDue(now);
     this.broadcast(now);
+    // Phase 4a: old light facts pruned; arcs' deadlines, holds and offers looked at.
+    this.game.chronicle.tick(now);
+    this.game.arcs.tick(now);
   }
 
   /**
@@ -291,8 +300,14 @@ export class Living {
     this.bands.delete(b.id);
     this.game.life?.removeBand(b.id);
     const names = npcs.filter((n) => dead.includes(n.id)).map((n) => `${n.name} the ${npcLabel(n)}`);
-    this.record('raid', b.tx, b.ty, b.targetPlace, `${cap(b.name)} raided {place:${b.targetPlace}}: ${dead.length} dead${names.length ? ` (${names.slice(0, 3).join(', ')})` : ''}, the houses burnt.`, { band: b.id, dead }, b.arriveAt);
+    const holder = this.game.factions.ownerOf(b.targetPlace);
+    this.record('raid', b.tx, b.ty, b.targetPlace, `${cap(b.name)} raided {place:${b.targetPlace}}: ${dead.length} dead${names.length ? ` (${names.slice(0, 3).join(', ')})` : ''}, the houses burnt.`, { band: b.id, dead }, b.arriveAt, [
+      ...dead.map((id) => ({ kind: 'npc' as const, ref: String(id) })),
+      ...(holder ? [{ kind: 'faction' as const, ref: holder.id }] : []),
+    ]);
     this.game.emit({ to: 'all', msg: { t: 'npcs', placeId: b.targetPlace, npcs: this.game.npcs.publicAt(b.targetPlace) } });
+    // Phase 4a: an arc to defend this hamlet fails (it got there first).
+    this.game.arcs.onBandGone(b.id, 'raided');
   }
 
   /** A band's fight was won: it is broken, and it is news. Clear jobs on it resolve (jobs.ts). */
@@ -302,7 +317,7 @@ export class Living {
       const d = placeId ? this.game.dungeons.get(placeId) : null;
       const g = d?.groups.find((x) => x.id === (s.source as { group: string }).group);
       const place = placeId ? this.game.placeInfo(placeId) : null;
-      if (g?.boss && place) this.record('boss', place.x, place.y, place.id, `${names(results)} killed the master of ${place.name}.`);
+      if (g?.boss && place) this.record('boss', place.x, place.y, place.id, `${names(results)} killed the master of ${place.name}.`, {}, this.now(), results.map((r) => ({ kind: 'adv' as const, ref: String(r.advId) })));
       return;
     }
     if (s.source.kind !== 'roam' || s.source.bandId === null || s.status !== 'won') return;
@@ -314,8 +329,19 @@ export class Living {
     this.bands.delete(b.id);
     this.game.life.removeBand(b.id);
     const target = this.game.placeInfo(b.targetPlace);
-    this.record('band_killed', s.cx, s.cy, b.targetPlace, `${names(results)} broke ${b.name} before they reached ${target ? `{place:${b.targetPlace}}` : 'their mark'}.`, { band: b.id });
+    const holder = this.game.factions.ownerOf(b.targetPlace);
+    this.record('band_killed', s.cx, s.cy, b.targetPlace, `${names(results)} broke ${b.name} before they reached ${target ? `{place:${b.targetPlace}}` : 'their mark'}.`, { band: b.id }, now, [
+      ...results.map((r) => ({ kind: 'adv' as const, ref: String(r.advId) })),
+      ...(holder ? [{ kind: 'faction' as const, ref: holder.id }] : []),
+    ]);
     this.broadcast(now, true);
+    // Phase 4a: defending a faction's holding raises standing with it; arcs on this band move on; the nest it came from is a deed offer.
+    this.game.arcs.onBandGone(b.id, 'killed');
+    const winners = s.combatants.filter((c) => c.side === 'hero' && c.status !== 'fled' && c.advId !== undefined).map((c) => this.game.adv(c.advId as number)).filter((x): x is NonNullable<typeof x> => x !== null);
+    for (const w of winners) {
+      if (holder) this.game.factions.change(w, holder.id, STANDING_EVENTS.defended, 'defended', `broke ${b.name}`);
+      this.game.arcs.offerDeed(w, { k: 'band_broken', bandId: b.id, targetPlaceId: b.targetPlace, originPlaceId: b.originPlace, species: b.species });
+    }
   }
 
   // -------------------------------------------------------------------------

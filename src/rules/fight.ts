@@ -127,7 +127,9 @@ export interface FightState {
     // Phase 3b: a roamer you could see (a monster band when bandId is set, a site's guardian when siteId is).
     | { kind: 'roam'; species: string; bandId: number | null; siteId: string | null }
     // Phase 3b: a happening's fight (its reward is paid to the winners when it ends).
-    | { kind: 'happening'; happening: number };
+    | { kind: 'happening'; happening: number }
+    // Phase 4a: the foe an arc's beat put at a place (the beat is done when it is won).
+    | { kind: 'arc'; arcId: number; beat: number };
 }
 
 export interface HeroSpec {

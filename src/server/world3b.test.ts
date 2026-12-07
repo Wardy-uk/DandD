@@ -144,6 +144,8 @@ describe('a world made before 3b gets its sites at boot', () => {
       hero(g1, pid, 'Old');
       // Turn the world back into a pre-3b one: no site rows, chunks as they were drawn then.
       const db = env.ctx.db;
+      // A pre-3b world is a pre-4a one too: no factions yet (their holdings point at sites).
+      for (const t of ['faction_holdings', 'faction_relations', 'standing_log', 'standing', 'factions', 'region_factions']) db.prepare(`DELETE FROM ${t}`).run();
       db.prepare("DELETE FROM npcs WHERE place_id LIKE '%\\_s%' ESCAPE '\\'").run();
       db.prepare("DELETE FROM places WHERE id LIKE '%\\_s%' ESCAPE '\\'").run();
       const chunks = db.prepare('SELECT cx, cy FROM chunks').all() as Array<{ cx: number; cy: number }>;

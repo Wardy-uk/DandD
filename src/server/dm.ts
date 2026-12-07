@@ -14,7 +14,8 @@ import { BREVITY, DM_SYSTEM_FULL, DM_TOOLS } from '../ai/prompts.ts';
 import { cleanProse } from '../ai/validate.ts';
 import { lineOfSight } from '../rules/battlemap.ts';
 import { maxHp, trainedSkills } from '../rules/character.ts';
-import { TALK_KINDS, TALK_RULES, checkText, isDifficulty, isSkill, isStat, rollCheck, talkDiscount, talkReward } from '../rules/talk.ts';
+import { TALK_KINDS, TALK_RULES, checkText, isDifficulty, isSkill, isStat, rollCheck, talkDiscount, talkReward, tooEasyForTalk } from '../rules/talk.ts';
+import { FACTION_DEFS, standingTier } from '../rules/factions.ts';
 import type { CheckResult, TalkKind } from '../rules/talk.ts';
 import { TABLE_RANGE, TALK_DISCOUNT_MAX, TALK_DISCOUNT_MS, TALK_NEAR, TALK_REWARD_COOLDOWN_MS, TALK_SCARE_MS, TALK_SCARE_TILES } from '../rules/tuning.ts';
 import { CALLING_DEFS } from '../rules/talents.ts';
@@ -343,6 +344,8 @@ export class DungeonMaster {
   private async turn(job: Extract<Job, { kind: 'turn' }>): Promise<void> {
     const speaker = this.game.adv(job.advId);
     if (!speaker) return;
+    // Phase 4a: speaking straight to the person an arc's current talk step is with does that step (engine-detected).
+    if (job.npcId !== null && this.game.arcs.npcHere(speaker, job.npcId)) this.game.arcs.onTalk(speaker, job.npcId, null, true);
     const members = this.tableOf(speaker);
     const placeId = this.game.localPlace(speaker)?.id ?? null;
     const st: TurnState = { speaker, members, placeId, checks: [], npcId: job.npcId };
@@ -423,7 +426,7 @@ export class DungeonMaster {
       case 'request_check':
         return this.toolCheck(st, i.stat, i.skill, i.difficulty, i.reason);
       case 'talk_effect':
-        return this.toolTalk(st, i.kind, i.npc_id, i.lead_id, i.job_id, i.service);
+        return this.toolTalk(st, i.kind, i.npc_id, i.lead_id, i.job_id, i.service, i.direction);
       case 'start_fight':
         return this.toolFight(st, i.npc_id, i.monsters);
       case 'remember':
@@ -432,6 +435,8 @@ export class DungeonMaster {
         return this.toolService(st, i.service);
       case 'happening':
         return this.toolHappening(st, i.choice);
+      case 'arc_beat':
+        return this.game.arcs.dmBeat(st.speaker, i.arc_id, i.npc_id, i.choice);
       default:
         return { ok: false, text: `Unknown tool ${name}.` };
     }
@@ -512,6 +517,8 @@ export class DungeonMaster {
     if (!a.char) return { ok: false, text: 'The adventurer is not created yet.' };
     if (!isStat(stat) || (skill !== null && skill !== undefined && !isSkill(skill)) || !isDifficulty(difficulty)) return { ok: false, text: 'Invalid check: stat, skill or difficulty.' };
     if (typeof reason !== 'string' || !reason.trim()) return { ok: false, text: 'A check needs a reason.' };
+    // Phase 4a: haggling, bluffing and persuasion are Normal (12) or harder; an Easy one is refused, not rolled.
+    if (tooEasyForTalk(isSkill(skill) ? skill : null, reason, difficulty)) return { ok: false, text: 'Haggling, bluffing and persuasion are normal or harder: ask again at normal or above, and say nothing about difficulty in the narration.' };
     if (st.checks.length >= MAX_CHECKS_PER_TURN) return { ok: false, text: 'Enough checks for one moment.' };
     const r = rollCheck(this.game.rng, a.char, stat, isSkill(skill) ? skill : null, difficulty);
     st.checks.push({ r, used: false });
@@ -519,7 +526,7 @@ export class DungeonMaster {
     return { ok: true, text: JSON.stringify({ passed: r.passed, total: r.total, dc: r.dc, roll: r.kept, bonus: r.bonus }) };
   }
 
-  private toolTalk(st: TurnState, kindRaw: unknown, npcRaw: unknown, leadRaw: unknown, jobRaw: unknown, serviceRaw: unknown): { ok: boolean; text: string } {
+  private toolTalk(st: TurnState, kindRaw: unknown, npcRaw: unknown, leadRaw: unknown, jobRaw: unknown, serviceRaw: unknown, directionRaw: unknown = null): { ok: boolean; text: string } {
     const a = st.speaker;
     if (typeof kindRaw !== 'string' || !(TALK_KINDS as readonly string[]).includes(kindRaw)) return { ok: false, text: 'Unknown kind of effect.' };
     const kind = kindRaw as TalkKind;
@@ -528,6 +535,9 @@ export class DungeonMaster {
     const npc = this.presentNpc(st, npcRaw);
     if (rule.needsNpc && !npc) return { ok: false, text: 'That needs an NPC who is here and alive.' };
     if (this.game.npcs.wantedAt(a.id, st.placeId ?? '')) return { ok: false, text: 'Nobody here will deal with someone wanted.' };
+    // Phase 4a: hostile (or worse) with the faction that holds this place: its people will not deal (a word to mend it still can).
+    const refusal = kind !== 'standing' && npc?.placeId ? this.game.factions.refusal(a.id, npc.placeId) : null;
+    if (refusal) return { ok: false, text: refusal };
     // The engine enforces this, not the prompt: a passed check earlier in the same turn, one check per outcome.
     let check: { r: CheckResult; used: boolean } | null = null;
     if (rule.check) {
@@ -542,6 +552,7 @@ export class DungeonMaster {
         const pct = talkDiscount((check as { r: CheckResult }).r.dc, TALK_DISCOUNT_MAX);
         this.game.npcs.setDiscount(a.id, st.placeId as string, serviceRaw, npc.id, pct, TALK_DISCOUNT_MS);
         this.addLine([a], 'system', null, `${npc.name} knocks ${pct}% off at the ${serviceRaw} for you, for a day.`, st.placeId);
+        this.talkFact(a, npc, `${npc.name} knocked ${pct}% off the ${serviceRaw} for ${a.name}.`, st.placeId);
         outcome = { ok: true, text: `Discount applied: ${pct}% at the ${serviceRaw} for 24 hours.` };
         break;
       }
@@ -556,6 +567,9 @@ export class DungeonMaster {
         this.game.ctx.db.prepare('INSERT OR IGNORE INTO leads_heard (adventurer_id, lead_id, heard_at, from_npc) VALUES (?, ?, ?, ?)').run(a.id, lead.id, this.game.ctx.clock().toISOString(), npc?.id ?? null);
         this.game.emit({ to: 'player', playerId: a.playerId, msg: { t: 'leads', advId: a.id, leads: this.leadsOf(a.id) } });
         this.addLine([a], 'system', null, 'New lead noted (see Leads; it is marked on your map).', st.placeId);
+        if (npc) this.talkFact(a, npc, `${npc.name} told ${a.name} something worth knowing.`, st.placeId);
+        // Phase 4a: a lead can be offered as an arc (Accept or Not now).
+        this.game.arcs.offer(a, { k: 'lead', placeId: lead.placeId, giverNpcId: npc?.id ?? null, leadId: lead.id });
         outcome = { ok: true, text: 'Lead given and noted.' };
         break;
       }
@@ -579,7 +593,18 @@ export class DungeonMaster {
         this.game.saveChar(a);
         this.game.sendSheet(a);
         this.addLine([a], 'system', null, `${npc.name} gives you ${gold} gold.`, st.placeId);
+        this.talkFact(a, npc, `${npc.name} gave ${a.name} ${gold} gold.`, st.placeId);
         outcome = { ok: true, text: `Gave ${gold} gold.` };
+        break;
+      }
+      case 'standing': {
+        if (!npc || npc.placeId === null) return { ok: false, text: 'A word for a faction needs one of its people, here.' };
+        if (directionRaw !== 'up' && directionRaw !== 'down') return { ok: false, text: 'Direction must be up or down.' };
+        const owner = this.game.factions.ownerOf(npc.placeId);
+        if (!owner) return { ok: false, text: `Nobody holds ${npc.name}'s place: there is no faction to win over.` };
+        const r = this.game.factions.talkNudge(a, owner.id, directionRaw === 'up' ? 1 : -1);
+        if (!r.ok) return { ok: false, text: r.why };
+        outcome = { ok: true, text: `${owner.name}: the adventurer is now ${standingTier(r.value)} to them.` };
         break;
       }
     }
@@ -662,7 +687,18 @@ export class DungeonMaster {
     if (!t) return { ok: false, text: 'An empty note.' };
     if (mood !== 'warmer' && mood !== 'colder' && mood !== 'same') return { ok: false, text: 'Mood must be warmer, colder or same.' };
     const rel = this.game.npcs.remember(n.id, st.speaker.id, t, mood);
+    // The chronicle keeps an engine-made line, never the note itself (that is AI text).
+    this.talkFact(st.speaker, n, mood === 'warmer' ? `${n.name} thinks better of ${st.speaker.name}.` : mood === 'colder' ? `${n.name} thinks worse of ${st.speaker.name}.` : `${n.name} will remember ${st.speaker.name}.`, st.placeId, 'remember');
     return { ok: true, text: `${n.name} remembers. Disposition now ${rel.disposition}.` };
+  }
+
+  /** A private chronicle fact about talk (engine text only: names and numbers). */
+  private talkFact(a: Adv, n: Npc, text: string, placeId: string | null, kind: 'talk' | 'remember' = 'talk'): void {
+    const p = placeId ? this.game.placeInfo(placeId) : null;
+    this.game.chronicle.write(kind, p?.x ?? a.x, p?.y ?? a.y, placeId, text, [
+      { kind: 'adv', ref: String(a.id) },
+      { kind: 'npc', ref: String(n.id) },
+    ]);
   }
 
   private toolService(st: TurnState, service: unknown): { ok: boolean; text: string } {
@@ -799,6 +835,17 @@ export class DungeonMaster {
     if (heard.length) out.push(`Leads this adventurer has already heard: ${heard.map((l) => l.text).join(' | ')}`);
     const w = g.npcs.wanted(a.id);
     if (w.length && !town) out.push(`Wanted in: ${w.map((x) => `${x.placeName ?? x.placeId} (${x.bounty} gold)`).join(', ')}.`);
+    // Phase 4a: the region's factions and this adventurer's standing; their arcs; what the world remembers.
+    const factionIds = dPlace === null ? this.factionLines(a, out) : [];
+    out.push(...g.arcs.contextFor(a));
+    const facts = g.chronicle.relevant(
+      { adv: a.id, places: [local?.id, dPlace].filter((x): x is string => typeof x === 'string'), npcs: (local ? g.npcs.ensure(local.id).filter((n) => n.alive).map((n) => n.id) : []).slice(0, 12), factions: factionIds, arcs: g.arcs.idsFor(a.id) },
+      a,
+    );
+    if (facts.length) {
+      out.push('What the world remembers (engine facts, oldest first; never contradict them):');
+      for (const f of facts) out.push(`- ${quoteInput(f.text)}`);
+    }
     const others = members.filter((m) => m.id !== a.id);
     out.push(others.length ? `Others at the table (they hear everything): ${others.map((o) => `${o.name}${o.char ? ` (${CALLING_DEFS[o.char.calling].name} ${o.char.level}, ${o.hp}/${maxHp(o.char)} HP)` : ''}`).join(', ')}.` : 'Nobody else is with them.');
     if (npcId !== null) {
@@ -813,6 +860,24 @@ export class DungeonMaster {
     }
     out.push(lean ? BREVITY : 'Pace: normal.');
     return out.join('\n');
+  }
+
+  /** The factions of the region the adventurer stands in, for the private scene. Returns their ids. */
+  private factionLines(a: Adv, out: string[]): string[] {
+    const g = this.game;
+    const fs = g.factions.inRegion(regionOfTile(a.x), regionOfTile(a.y));
+    if (!fs.length) return [];
+    const local = g.localPlace(a) ?? g.placeNear(a);
+    const holder = local ? g.factions.ownerOf(local.id) : null;
+    out.push('Factions in this region (id | name | what they are | seat | what they want | relations | this adventurer\'s standing):');
+    for (const f of fs) {
+      const rel = g.factions.relations(f.id).map((r) => `${r.stance} with ${fs.find((x) => x.id === r.other)?.name ?? r.other}`).join(', ') || 'none';
+      const seat = f.seat ? g.living.placeWords(f.seat, a) : 'none';
+      const v = g.factions.standing(a.id, f.id);
+      out.push(`- ${f.id} | ${f.name} | ${FACTION_DEFS[f.kind]?.label ?? f.kind} | ${seat} | ${f.aims.join('; ')} | ${rel} | ${standingTier(v)} (${v})`);
+    }
+    if (local && holder) out.push(`${local.name} is held by ${holder.name}.`);
+    return fs.map((f) => f.id);
   }
 
   private terrainSummary(a: Adv): string {
@@ -954,6 +1019,7 @@ export class DungeonMaster {
           return;
         }
         this.game.npcs.met(n.id, a.id);
+        if (this.game.arcs.npcHere(a, n.id) && this.game.arcs.onTalk(a, n.id, null, true).done) return;
         const svc = (Object.entries(SERVICE_ROLE) as Array<[Service, string]>).find(([, role]) => role === n.role)?.[0];
         if (svc && n.placeId !== null && this.openService(a, svc).ok) reply(`${n.name} the ${npcLabel(n)} nods you over.`);
         else reply(`${n.name} the ${npcLabel(n)} gives you a long look and goes back to what they were doing.`);
@@ -1041,6 +1107,10 @@ export class DungeonMaster {
     if (!a.char) return;
     const place = this.game.ctx.db.prepare('SELECT rx, ry FROM places WHERE id = ?').get(placeId) as { rx: number; ry: number } | undefined;
     if (place) {
+      // Phase 4a: the region's factions exist from the first time anyone needs them; you have met whoever holds this place.
+      this.game.factions.ensure(place.rx, place.ry);
+      const holder = this.game.factions.ownerOf(placeId);
+      if (holder) this.game.factions.meet(a.id, holder.id);
       this.game.naming.ensureLore(place.rx, place.ry);
       const region = this.game.ctx.db.prepare('SELECT named_by FROM regions WHERE rx = ? AND ry = ?').get(place.rx, place.ry) as { named_by: string } | undefined;
       if (region?.named_by === 'template') this.game.naming.enqueue('region', `${place.rx},${place.ry}`);
@@ -1077,6 +1147,7 @@ export class DungeonMaster {
   }
 
   private onRegion(a: Adv, rx: number, ry: number): void {
+    this.game.factions.ensure(rx, ry);
     this.game.naming.ensureLore(rx, ry);
     const region = this.game.ctx.db.prepare('SELECT name, named_by FROM regions WHERE rx = ? AND ry = ?').get(rx, ry) as { name: string; named_by: string } | undefined;
     if (!region) return;
@@ -1135,6 +1206,12 @@ export class DungeonMaster {
       return `${m.name} (${CALLING_DEFS[m.char.calling].name}, level ${m.char.level}, ${state})`;
     };
     out.push(`Present: ${members.map(look).join(', ')}.`);
+    // Phase 4a: public facts only (no one adventurer's standing or dealings), and arcs everyone here shares.
+    const local = g.localPlace(a);
+    const facts = g.chronicle.relevant({ places: [local?.id, placeOfPlane(a.plane)].filter((x): x is string => typeof x === 'string'), factions: a.plane === WORLD ? g.factions.inRegion(regionOfTile(a.x), regionOfTile(a.y)).map((f) => f.id) : [], publicOnly: true }, a);
+    if (facts.length) out.push(`What the world remembers here: ${facts.map((f) => quoteInput(f.text)).join(' | ')}`);
+    const shared = g.arcs.sharedGoals(members.length ? members : [a]);
+    if (shared.length) out.push(`What they are about together: ${shared.join(' | ')}`);
     out.push(brief ? BREVITY : 'Pace: normal.');
     return out.join('\n');
   }

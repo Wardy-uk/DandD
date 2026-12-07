@@ -112,7 +112,7 @@ describe('a DM turn: the tool loop', () => {
       assert.match(content[1].text, /^SCENE/);
       assert.match(content[2].text, /^<player_input speaker="Ada">What is that smoke\?<\/player_input>$/);
       assert.deepEqual(p.tool_choice, { type: 'auto' });
-      assert.equal((p.tools ?? []).length, 8, "seven tools from phase 3, and happening (3b)");
+      assert.equal((p.tools ?? []).length, 9, 'seven tools from phase 3, happening (3b) and arc_beat (4a)');
       assert.equal(lines(t.game, t.a).at(-1)?.text, 'Rain on the thatch.');
     } finally {
       t.env.cleanup();
@@ -384,6 +384,9 @@ describe('NPCs: fights, deaths, wanted, replacements', () => {
       const w = t.game.npcs.wantedAt(t.a.id, t.start.id);
       assert.ok(w && w.bounty > 0);
       assert.equal((t.game.buy(t.a.id, 'potion') as { error: string }).error, 'wanted');
+      // Phase 4a: the kin's amends are offered as an arc, with a deadline (the way back).
+      const amends = t.game.arcs.list(t.a.id).find((x) => x.relation === 'offer' && x.kind === 'amends');
+      assert.ok(amends && amends.deadline, 'amends offered, with a deadline');
       // Another adventurer (not wanted) finds the forge shut until a replacement arrives.
       const p2 = addPlayer(t.env, 'Kestrel');
       const b = hero(t.game, p2, 'Kes');
@@ -402,7 +405,13 @@ describe('NPCs: fights, deaths, wanted, replacements', () => {
       t.env.clock.advance(WANTED_MS);
       assert.equal(t.game.npcs.wantedAt(t.a.id, t.start.id), null);
       t.a.gold = 100;
-      assert.ok(t.game.buy(t.a.id, 'potion').ok);
+      // Phase 4a: a killing also leaves you hostile to whoever holds the town, which outlasts being wanted.
+      const lord = t.game.factions.ownerOf(t.start.id);
+      assert.ok(lord, 'the start town is held');
+      assert.equal(t.game.factions.standing(t.a.id, lord.id), -2);
+      assert.equal((t.game.buy(t.a.id, 'potion') as { error: string }).error, 'faction_hostile');
+      t.game.ctx.db.prepare('UPDATE standing SET value = 0 WHERE adventurer_id = ?').run(t.a.id);
+      assert.ok(t.game.buy(t.a.id, 'potion').ok, 'at peace again, the shop deals');
     } finally {
       t.env.cleanup();
     }

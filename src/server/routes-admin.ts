@@ -215,6 +215,18 @@ export function createAdminApp(ctx: Ctx, game?: Game): express.Express {
     });
   });
 
+  /**
+   * Phase 4a, read only (for NEURO's World tab in 4b): every faction with its
+   * holdings and relations, arcs by status, and the chronicle's size.
+   */
+  app.get('/admin/world/factions', (_req, res) => {
+    if (!game) {
+      res.status(404).json({ error: 'not_found' });
+      return;
+    }
+    res.json({ at: ctx.clock().toISOString(), factions: game.factions.admin(), arcs: game.arcs.counts(), chronicle: game.chronicle.counts() });
+  });
+
   app.use((_req, res) => {
     res.status(404).json({ error: 'not_found' });
   });

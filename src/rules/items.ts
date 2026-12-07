@@ -96,6 +96,8 @@ export const BASES: Record<string, Base> = {
   bossheart: { kind: 'material', name: 'Boss heart', price: 60 },
   // A job's parcel: cannot be traded, couriered, dropped, sold or salvaged.
   questparcel: { kind: 'quest', name: 'Sealed parcel', price: 0 },
+  // Phase 4a: what an arc's find beat turns up, for its deliver beat. A quest item like the parcel.
+  arcrelic: { kind: 'quest', name: 'Something old', price: 0 },
 };
 
 /** Quest items stay with their carrier (until death drops them). */

@@ -3,6 +3,7 @@
 // and bounties, and talked-down prices. Everything time-based is evaluated
 // lazily from the injected clock (on entry, on read): no cron.
 import { BOUNTY_ATTACK, BOUNTY_KILL, BOUNTY_PER_LEVEL, NPC_REPLACE_MS, WANTED_MS } from '../rules/tuning.ts';
+import { STANDING_EVENTS } from '../rules/factions.ts';
 import type { FightState } from '../rules/fight.ts';
 import { npcName } from '../world/names.ts';
 import { LANE_LENGTH, SQUARE_HALF, regionPlan } from '../world/regions.ts';
@@ -510,7 +511,18 @@ export class NpcManager {
     // Phase 3b: a killing is news.
     const killer = byAdvId === null ? null : this.game.adv(byAdvId);
     const place = n.placeId ? this.game.placeInfo(n.placeId) : null;
-    if (killer && place) this.game.living.record('npc_death', place.x, place.y, place.id, `${n.name} the ${npcLabel(n)} of ${place.name} was killed by ${killer.name}.`);
+    const holder = n.placeId ? this.game.factions.ownerOf(n.placeId) : null;
+    if (killer && place) {
+      this.game.living.record('npc_death', place.x, place.y, place.id, `${n.name} the ${npcLabel(n)} of ${place.name} was killed by ${killer.name}.`, {}, undefined, [
+        { kind: 'npc', ref: String(n.id) },
+        { kind: 'adv', ref: String(killer.id) },
+        ...(holder ? [{ kind: 'faction' as const, ref: holder.id }] : []),
+      ]);
+      // Phase 4a: their kin want amends (a deed offer, made first: it is the better way back than the
+      // hostile faction's own offer, and deeds give one offer a day); killing a faction's people costs standing (and ripples).
+      this.game.arcs.offerDeed(killer, { k: 'killed_npc', npcId: n.id, placeId: place.id, factionId: holder?.id ?? null });
+      if (holder) this.game.factions.change(killer, holder.id, STANDING_EVENTS.killed, 'killed', `killed ${n.name}`);
+    }
     if (n.placeId) this.game.emit({ to: 'all', msg: { t: 'npcs', placeId: n.placeId, npcs: this.publicAt(n.placeId) } });
   }
 
@@ -529,6 +541,9 @@ export class NpcManager {
       const a = this.game.adv(h.advId as number);
       if (!a) continue;
       const w = this.makeWanted(a, placeId, killed.filter((c) => c.killedBy === h.id).length);
+      // Phase 4a: attacking a faction's people (killing is counted in kill()).
+      const holder = this.game.factions.ownerOf(placeId);
+      if (holder && !killed.some((c) => c.killedBy === h.id)) this.game.factions.change(a, holder.id, STANDING_EVENTS.attacked, 'attacked', 'a fight in the street');
       for (const c of foes) if (c.status !== 'dead') this.remember(c.npcId as number, a.id, 'Attacked me in the street.', 'colder');
       this.game.notice(a.playerId, `You are wanted in ${w.placeName ?? 'that settlement'}. Bounty: ${w.bounty} gold.`);
       this.game.sendSheet(a);

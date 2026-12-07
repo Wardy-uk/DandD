@@ -8,6 +8,7 @@ import { lootItem } from '../rules/items.ts';
 import type { FightState } from '../rules/fight.ts';
 import { MONSTERS, bandFor } from '../rules/monsters.ts';
 import { JOB_FIRST_SHARE, MAX_JOBS } from '../rules/tuning.ts';
+import { STANDING_EVENTS } from '../rules/factions.ts';
 import { regionDanger } from '../world/regions.ts';
 import { regionOfTile } from '../world/tiles.ts';
 import { insertItem, loadItems } from './characters.ts';
@@ -146,6 +147,8 @@ export class JobManager {
       }
     });
     if (a.char) a.char.items = loadItems(db, 'adventurer', a.id);
+    const board = this.game.placeInfo(t.job.board);
+    this.game.chronicle.write('job_failed', board?.x ?? a.x, board?.y ?? a.y, t.job.board, `${a.name} gave up on work posted at ${t.job.boardName}.`, [{ kind: 'adv', ref: String(a.id) }]);
     this.game.sendSheet(a);
     return { ok: true };
   }
@@ -199,6 +202,14 @@ export class JobManager {
     }
     a.char.items = loadItems(db, 'adventurer', a.id);
     this.game.notice(a.playerId, `${job.title}: done. ${gold} gold, ${xp} XP${itemName ? `, ${itemName}` : ''}.`);
+    // Phase 4a: a fact for the chronicle, and standing with whoever holds the board's place.
+    const board = this.game.placeInfo(job.board);
+    const holder = this.game.factions.ownerOf(job.board);
+    this.game.chronicle.write('job_done', board?.x ?? a.x, board?.y ?? a.y, job.board, `${a.name} did the work posted at ${job.boardName}: ${job.type === 'delivery' ? 'a delivery' : job.type === 'clear' ? 'a clearing' : job.type === 'gather' ? 'a gathering' : 'a bounty'}.`, [
+      { kind: 'adv', ref: String(a.id) },
+      ...(holder ? [{ kind: 'faction' as const, ref: holder.id }] : []),
+    ]);
+    if (holder) this.game.factions.change(a, holder.id, STANDING_EVENTS.jobDone, 'job', `work for ${job.boardName}`);
     this.game.gainXp(a, xp);
     this.game.sendSheet(a);
     return { ok: true, gold, xp, item: itemName };

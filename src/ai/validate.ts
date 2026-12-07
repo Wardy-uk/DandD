@@ -44,6 +44,8 @@ export interface NamingInput {
   regionNpcs: ReadonlyArray<{ id: number }>;
   /** Place ids a lead may point at: this region and its neighbours. */
   leadPlaces: ReadonlySet<string>;
+  /** Phase 4a: the region's factions (renamed too). */
+  regionFactions?: ReadonlyArray<{ id: string }>;
 }
 
 export interface NamingOutput {
@@ -52,13 +54,14 @@ export interface NamingOutput {
   places: Array<{ id: string; name: string }>;
   npcs: Array<{ id: number; name: string }>;
   leads: Array<{ placeId: string; text: string }>;
+  factions: Array<{ id: string; name: string }>;
 }
 
 /** JSON schema for the region naming pass (structured output). */
 export const NAMING_SCHEMA = {
   type: 'object',
   additionalProperties: false,
-  required: ['region_name', 'history', 'places', 'npcs', 'leads'],
+  required: ['region_name', 'history', 'places', 'npcs', 'leads', 'factions'],
   properties: {
     region_name: { type: 'string' },
     history: { type: 'array', items: { type: 'string' } },
@@ -74,6 +77,10 @@ export const NAMING_SCHEMA = {
       type: 'array',
       items: { type: 'object', additionalProperties: false, required: ['place_id', 'text'], properties: { place_id: { type: 'string' }, text: { type: 'string' } } },
     },
+    factions: {
+      type: 'array',
+      items: { type: 'object', additionalProperties: false, required: ['id', 'name'], properties: { id: { type: 'string' }, name: { type: 'string' } } },
+    },
   },
 } as const;
 
@@ -83,7 +90,7 @@ export const NAMING_SCHEMA = {
  */
 export function validateNaming(raw: unknown, inp: NamingInput): { out: NamingOutput; problems: Problem[] } {
   const problems: Problem[] = [];
-  const out: NamingOutput = { regionName: null, history: [], places: [], npcs: [], leads: [] };
+  const out: NamingOutput = { regionName: null, history: [], places: [], npcs: [], leads: [], factions: [] };
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
     problems.push({ what: 'response', why: 'not an object' });
     return { out, problems };
@@ -136,6 +143,22 @@ export function validateNaming(raw: unknown, inp: NamingInput): { out: NamingOut
     }
     seenNpc.add(id);
     out.npcs.push({ id, name });
+  }
+  const factionIds = new Set((inp.regionFactions ?? []).map((f) => f.id));
+  const seenFaction = new Set<string>();
+  for (const f of Array.isArray(r.factions) ? r.factions : []) {
+    const id = (f as { id?: unknown })?.id;
+    const name = (f as { name?: unknown })?.name;
+    if (typeof id !== 'string' || !factionIds.has(id) || seenFaction.has(id)) {
+      problems.push({ what: `faction ${String(id)}`, why: 'not a faction of this region' });
+      continue;
+    }
+    if (!validName(name) || !claim(name)) {
+      problems.push({ what: `faction ${id}`, why: 'invalid or duplicate name' });
+      continue;
+    }
+    seenFaction.add(id);
+    out.factions.push({ id, name });
   }
   for (const l of (Array.isArray(r.leads) ? r.leads : []).slice(0, 3)) {
     const placeId = (l as { place_id?: unknown })?.place_id;

@@ -54,7 +54,7 @@ const TRIGGERS: Trigger[] = [
   { k: 'lead', placeId: '0_0_s1', giverNpcId: 2, leadId: 2 },
   { k: 'lead', placeId: '0_0_s2', giverNpcId: 1, leadId: 3 },
   { k: 'lead', placeId: '0_0_s3', giverNpcId: 1, leadId: 4 },
-  { k: 'board', placeId: '0_0_p0' },
+  { k: 'board', placeId: '0_0_p0', day: 20429 },
   { k: 'band', bandId: 9, targetPlaceId: '0_0_s3', originPlaceId: '0_0_s4', eta: NOW + 36 * 3_600_000, species: 'goblins' },
   { k: 'killed_npc', npcId: 4, placeId: '0_0_s3', factionId: '0_0_f0' },
   { k: 'raid', raidId: 5, placeId: '0_0_s3', originPlaceId: '0_0_s4', species: 'goblins' },

@@ -107,7 +107,7 @@ export interface FactionCand {
 
 export type Trigger =
   | { k: 'lead'; placeId: string; giverNpcId: number | null; leadId: number }
-  | { k: 'board'; placeId: string }
+  | { k: 'board'; placeId: string; day: number }
   | { k: 'band'; bandId: number; targetPlaceId: string; originPlaceId: string | null; eta: number; species: string }
   | { k: 'killed_npc'; npcId: number; placeId: string; factionId: string | null }
   | { k: 'raid'; raidId: number; placeId: string; originPlaceId: string | null; species: string }
@@ -454,7 +454,7 @@ export function triggerKey(t: Trigger): string {
     case 'lead':
       return `lead:${t.leadId}`;
     case 'board':
-      return `board:${t.placeId}`;
+      return `board:${t.placeId}:${t.day}`;
     case 'band':
       return `band:${t.bandId}`;
     case 'killed_npc':

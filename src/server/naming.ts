@@ -226,6 +226,8 @@ export class Naming {
       .prepare('SELECT id, kind, name, rx, ry FROM places WHERE rx BETWEEN ? AND ? AND ry BETWEEN ? AND ? ORDER BY id')
       .all(rx - 1, rx + 1, ry - 1, ry + 1) as Array<{ id: string; kind: string; name: string; rx: number; ry: number }>;
     const band = bandBrief(rx, ry);
+    // Phase 4a: the region's factions are named in the same pass.
+    const factions = this.game.factions.inRegion(rx, ry).filter((f) => f.namedBy === 'template');
     const user = [
       `Region at (${rx}, ${ry}). Theme: ${region.theme}. Danger ${region.danger} of 10. Flavour band ${band.band}, "${band.name}".`,
       `Template name: ${region.name}.`,
@@ -233,9 +235,11 @@ export class Naming {
       ...places.map((p) => `- ${p.id}: ${p.kind}, now called "${p.name}"`),
       npcs.length ? 'People in its settlements (rename every one):' : 'No people met here yet (npcs: []).',
       ...npcs.map((n) => `- ${n.id}: the ${ROLE_LABEL[n.role]} of ${places.find((p) => p.id === n.place_id)?.name ?? 'a settlement'}, now called "${n.name}"`),
+      factions.length ? 'Factions here (rename every one; a name fit for what they are):' : 'No factions to name (factions: []).',
+      ...factions.map((f) => `- ${f.id}: ${f.kind}, now called "${f.name}"`),
       'Places a lead may point at (this region and its neighbours; use these ids only):',
       ...neighbours.map((p) => `- ${p.id}: ${p.kind} "${p.name}"`),
-      'Write: region_name; 3 to 5 lines of history; a name for every place and person above; 2 or 3 leads, each with the id of the place it points at.',
+      'Write: region_name; 3 to 5 lines of history; a name for every place, person and faction above; 2 or 3 leads, each with the id of the place it points at.',
     ].join('\n');
     const res = await this.game.ai.call({
       feature: 'name_region',
@@ -252,6 +256,7 @@ export class Naming {
       regionPlaces: places,
       regionNpcs: npcs,
       leadPlaces: new Set(neighbours.map((p) => p.id)),
+      regionFactions: factions,
     });
     for (const p of problems) console.warn(`[quest] naming region ${target}: dropped ${p.what} (${p.why})`);
     if (!out.regionName && out.places.length === 0) return false;
@@ -260,6 +265,7 @@ export class Naming {
       if (out.regionName) db.prepare("UPDATE regions SET name = ?, named_by = 'dm' WHERE rx = ? AND ry = ?").run(out.regionName, rx, ry);
       for (const p of out.places) db.prepare("UPDATE places SET name = ?, named_by = 'dm' WHERE id = ?").run(p.name, p.id);
       for (const n of out.npcs) db.prepare("UPDATE npcs SET name = ?, named_by = 'dm' WHERE id = ?").run(n.name, n.id);
+      this.game.factions.rename(out.factions);
       if (out.history.length) db.prepare("UPDATE region_lore SET history = ?, status = 'named', updated_at = ? WHERE rx = ? AND ry = ?").run(JSON.stringify(out.history), nowIso, rx, ry);
       else db.prepare("UPDATE region_lore SET status = 'named', updated_at = ? WHERE rx = ? AND ry = ?").run(nowIso, rx, ry);
       if (out.leads.length) {

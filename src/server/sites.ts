@@ -102,6 +102,7 @@ export class SiteManager {
         this.game.saveChar(a);
       });
       const what = [`${gold} gold`, ...items.map((i) => i.name)].join(', ');
+      this.game.chronicle.write('site_find', p.x, p.y, placeId, `${a.name} found what was hidden at ${p.name}.`, [{ kind: 'adv', ref: String(a.id) }]);
       this.game.dm.addLine([a], 'system', null, p.kind === 'cave' ? `Tucked in a crack at the back of ${p.name}: ${what}.` : `Picking through ${p.name}, you find ${what}.`, placeId);
       this.game.sendSheet(a);
       return;
@@ -109,6 +110,7 @@ export class SiteManager {
     // Gallows and stones: a piece of lore, a little XP, and a lead to somewhere real nearby.
     const lore = LORE[p.kind][strHash(`${this.game.seed}:${placeId}`) % LORE[p.kind].length];
     db.prepare('INSERT INTO site_finds (adventurer_id, place_id, found_at, what) VALUES (?, ?, ?, ?)').run(a.id, placeId, nowIso, 'lore');
+    this.game.chronicle.write('site_find', p.x, p.y, placeId, `${a.name} read the signs at ${p.name}.`, [{ kind: 'adv', ref: String(a.id) }]);
     this.game.dm.addLine([a], 'system', null, lore, placeId);
     const lead = this.leadFrom(a, p);
     if (lead) this.game.dm.addLine([a], 'system', null, `It puts you in mind of something: ${lead} (see Leads).`, placeId);
@@ -125,6 +127,8 @@ export class SiteManager {
     if (!lead) return null;
     this.game.ctx.db.prepare('INSERT OR IGNORE INTO leads_heard (adventurer_id, lead_id, heard_at, from_npc) VALUES (?, ?, ?, NULL)').run(a.id, lead.id, this.game.ctx.clock().toISOString());
     this.game.emit({ to: 'player', playerId: a.playerId, msg: { t: 'leads', advId: a.id, leads: this.game.dm.leadsOf(a.id) } });
+    // Phase 4a: a lore site's lead can be taken up as an arc.
+    this.game.arcs.offer(a, { k: 'lead', placeId: lead.placeId, giverNpcId: null, leadId: lead.id });
     return lead.text;
   }
 }
