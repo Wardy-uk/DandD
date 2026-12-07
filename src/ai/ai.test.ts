@@ -205,7 +205,7 @@ describe('the intent parser (templates when there is no AI)', () => {
     assert.deepEqual(parseIntent('I want to buy a potion', world), { k: 'service', service: 'shop' });
     assert.deepEqual(parseIntent('patch me up, healer', world), { k: 'service', service: 'healer' });
     assert.deepEqual(parseIntent('any work on the board?', world), { k: 'service', service: 'board' });
-    assert.deepEqual(parseIntent('rest a while', world), { k: 'rest' });
+    assert.deepEqual(parseIntent('rest a while', world), { k: 'rest', mode: 'plain' });
     assert.deepEqual(parseIntent("what's that smoke?", world), { k: 'look' });
     assert.deepEqual(parseIntent('talk to Hale', world), { k: 'talk', npcId: 7 });
     assert.deepEqual(parseIntent('ask the smith about swords', world), { k: 'talk', npcId: 7 });

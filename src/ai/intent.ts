@@ -8,7 +8,8 @@ export type Intent =
   | { k: 'travel'; placeId: string; name: string }
   | { k: 'direction'; dir: Direction }
   | { k: 'service'; service: Service }
-  | { k: 'rest' }
+  | { k: 'rest'; mode: 'plain' | 'meditate' | 'pray' }
+  | { k: 'potion' }
   | { k: 'look' }
   | { k: 'talk'; npcId: number }
   // Phase 3b: questions people actually type when there is no AI.
@@ -90,6 +91,10 @@ export function parseIntent(text: string, w: IntentWorld): Intent {
     }
     if (best) return { k: 'travel', placeId: best.id, name: best.name };
   }
+  // Healing words come before talk and the shop: "drink a potion" is not "go to the shop".
+  if (/\b(drink|quaff|swig|use)\b.*\bpotion|\bpotion\b.*\b(drink|quaff|swig)\b/.test(t)) return { k: 'potion' };
+  if (/\b(meditat\w*|clear my mind|centre myself|center myself)\b/.test(t)) return { k: 'rest', mode: 'meditate' };
+  if (/\b(pray|prays|praying|prayer|prayers)\b/.test(t)) return { k: 'rest', mode: 'pray' };
   const talking = /\b(talk|speak|ask|greet|chat|say|tell|hello|hail)\b/.test(t);
   if (talking || w.target !== null) {
     for (const n of w.npcs) {
@@ -104,7 +109,7 @@ export function parseIntent(text: string, w: IntentWorld): Intent {
   if (SERVICES.test(t)) return { k: 'services' };
   if (PLACES.test(t)) return { k: 'places' };
   for (const [re, service] of SERVICE_WORDS) if (re.test(t)) return { k: 'service', service };
-  if (/\b(rest|sleep|camp|lie down|sit down)\b/.test(t)) return { k: 'rest' };
+  if (/\b(rest|sleep|camp|lie down|sit down|heal up|recover)\b/.test(t)) return { k: 'rest', mode: 'plain' };
   if (/\b(look|where am i|what do i see|around|describe|smoke|what is (that|this))\b/.test(t)) return { k: 'look' };
   if (/\b(go|head|walk|follow|travel|move|run|explore)\b/.test(t)) {
     const dir = parseDirection(t);
