@@ -214,7 +214,12 @@ export interface LifeWorld {
   isTown(x: number, y: number): boolean;
   danger(x: number, y: number): number;
   isRoad(x: number, y: number): boolean;
+  /** Phase 4b: the region's roads from the nightly tick (-1 patrolled, 0 as usual, 1 or 2 dangerous). */
+  roadDanger?(x: number, y: number): number;
 }
+
+/** Phase 4b: on a dangerous road, the chance a road spawn is robbers instead of folk, per step of danger. */
+export const ROAD_ROBBERS_PER_STEP = 0.25;
 
 /** What a roamer decides to do this step, given who is about. */
 export type Decision = { k: 'move'; x: number; y: number } | { k: 'contact'; advId: number } | { k: 'pause' } | { k: 'idle' };
@@ -499,7 +504,16 @@ export class LifeSim {
       if (!isWalkable(w.terrainAt(x, y)) || w.isTown(x, y) || this.occupied(x, y, -1)) continue;
       const road = w.isRoad(x, y);
       if (wantRoad && road) {
-        const kind = pick(this.rng, ROAD_FOLK);
+        // Phase 4b: dangerous roads draw robbers, patrolled ones patrols (no extra dice on usual roads).
+        const roads = w.roadDanger?.(x, y) ?? 0;
+        if (roads > 0 && this.rng.next() < ROAD_ROBBERS_PER_STEP * roads) {
+          const danger = w.danger(x, y);
+          const kinds = [...groupsByKind(danger).keys()];
+          const kind = kinds.includes('bandits') ? 'bandits' : kinds.length ? pick(this.rng, kinds) : 'wolves';
+          events.push({ k: 'spawn', entity: this.make(now, kind, x, y, danger, SPECIES[kind].label) });
+          return;
+        }
+        const kind = roads < 0 && this.rng.next() < 0.5 ? 'patrol' : pick(this.rng, ROAD_FOLK);
         events.push({ k: 'spawn', entity: this.make(now, kind, x, y, w.danger(x, y), src.folkName(kind, Math.floor(this.rng.next() * 2 ** 31))) });
         return;
       }

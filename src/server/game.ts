@@ -76,6 +76,8 @@ import { SiteManager } from './sites.ts';
 import { Chronicle } from './chronicle.ts';
 import { Factions } from './factions.ts';
 import { Arcs } from './arcs.ts';
+import { WorldTick } from './worldtick.ts';
+import { Recaps } from './recap.ts';
 import { standingTier } from '../rules/factions.ts';
 
 export const MAX_ADVENTURERS = 3;
@@ -301,6 +303,9 @@ export class Game {
   chronicle: Chronicle;
   factions: Factions;
   arcs: Arcs;
+  /** Phase 4b: the nightly world tick, pause, snapshots and rollback; "while you were away". */
+  worldTick: WorldTick;
+  recaps: Recaps;
   hooks: GameHooks = { enterRegion: [], arrive: [], fightEnd: [] };
   private generated = new Set<string>();
   private chunks = new Map<string, ChunkState>();
@@ -368,6 +373,8 @@ export class Game {
     this.happenings = new HappeningManager(this);
     this.sites = new SiteManager(this);
     this.arcs = new Arcs(this);
+    this.worldTick = new WorldTick(this);
+    this.recaps = new Recaps(this);
     this.hooks.fightEnd.push((s) => this.npcs.onFightEnd(s));
     this.fights.resume();
     // Standing in a settlement (or a region, or at a place) at boot is not entering it.
@@ -674,6 +681,13 @@ export class Game {
   }
 
   /** @internal */
+  /** Phase 4b: where an adventurer is on the world map (a dungeon's entrance while inside one). */
+  worldPos(a: Adv): { x: number; y: number } {
+    const place = a.plane === WORLD ? null : placeOfPlane(a.plane);
+    const p = place ? this.placeInfo(place) : null;
+    return p ? { x: p.x, y: p.y } : { x: a.x, y: a.y };
+  }
+
   allAdvs(): Adv[] {
     return [...this.advs.values()];
   }
@@ -916,6 +930,8 @@ export class Game {
       if (a.plane === WORLD) this.ensureRing(a.x, a.y);
       this.reveal(a);
       this.flush();
+      // Phase 4b: back after a while, "while you were away".
+      this.recaps.onReturn(a.id, a.lastSeenAt);
     }
     if (wasOnline !== a.sockets > 0) this.announce(a);
   }
@@ -1063,6 +1079,7 @@ export class Game {
     this.life.tick(now);
     this.happenings.tick(now);
     this.living.tick(now);
+    this.worldTick.tick(now);
   }
 
   /**
@@ -1470,9 +1487,11 @@ export class Game {
   }
 
   /** A talked-down price (percent off) at this settlement's service. */
-  discountPct(a: Adv, town: { id: string }, service: 'shop' | 'healer' | 'forge'): number {
+  discountPct(a: Adv, town: { id: string; x: number; y: number }, service: 'shop' | 'healer' | 'forge'): number {
     // Phase 4a: a talked-down discount and standing with the place's holder stack, capped (negative: a surcharge).
-    return this.factions.pricePct(a.id, town.id, this.npcs.discount(a.id, town.id, service));
+    // Phase 4b: the region's prices (dearer after raids) come off the talked-down part.
+    const region = this.worldTick.regionWorld(regionOfTile(town.x), regionOfTile(town.y));
+    return this.factions.pricePct(a.id, town.id, this.npcs.discount(a.id, town.id, service) - region.prices);
   }
 
   /** A price after a talked-down discount (or a wary surcharge, a negative pct), never below 1. */

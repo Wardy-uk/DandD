@@ -185,6 +185,29 @@ describe('the simulation: lazy, near adventurers, bounded', () => {
     assert.ok(sim.entities.size > ENTITY_MAX / 2, 'and it does fill up');
   });
 
+  test("phase 4b: the tick's road data: dangerous roads draw robbers, patrolled roads patrols, usual roads unchanged", () => {
+    const kinds = (roadDanger?: number): EntityKind[] => {
+      const out: EntityKind[] = [];
+      const w: LifeWorld = { ...OPEN, isRoad: () => true, ...(roadDanger === undefined ? {} : { roadDanger: () => roadDanger }) };
+      for (let seed = 1; seed <= 150; seed++) {
+        const sim = new LifeSim(makeRng(seed));
+        let now = 0;
+        for (let i = 0; i < 40 && !sim.entities.size; i++) sim.tick((now += 100), 0, [adv(0, 30)], w, NONE, () => false);
+        out.push(...[...sim.entities.values()].map((e) => e.kind));
+      }
+      return out;
+    };
+    const usual = kinds();
+    assert.ok(usual.length > 50 && usual.every((k) => ROAD_FOLK.includes(k)), 'every tile a road: only road folk');
+    assert.deepEqual(kinds(0), usual, 'a usual road rolls no extra dice');
+    const bad = kinds(2);
+    const robbers = bad.filter((k) => SPECIES[k].hostile).length;
+    assert.ok(robbers > bad.length * 0.3 && robbers < bad.length * 0.7, `about half robbers at danger 2 (${robbers} of ${bad.length})`);
+    const safe = kinds(-1);
+    assert.ok(safe.every((k) => ROAD_FOLK.includes(k)));
+    assert.ok(safe.filter((k) => k === 'patrol').length > usual.filter((k) => k === 'patrol').length * 1.5, 'more patrols');
+  });
+
   test('a band near an adventurer becomes a roamer at its place on the march (once), and guardians appear at their site', () => {
     const sim = new LifeSim(makeRng(15));
     const src: SpawnSource = {

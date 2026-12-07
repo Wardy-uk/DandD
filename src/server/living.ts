@@ -89,15 +89,34 @@ export class Living {
 
   constructor(game: Game) {
     this.game = game;
-    for (const r of game.ctx.db.prepare("SELECT * FROM bands WHERE status = 'roaming'").all() as Array<Record<string, unknown>>) {
-      const b = this.fromRow(r);
-      if (b) this.bands.set(b.id, b);
-    }
+    this.reload();
     game.hooks.fightEnd.push((s, results) => this.onFightEnd(s, results));
   }
 
+  /** Reads the roaming bands from the database (at boot, and after a tick is rolled back or the world resumes). */
+  reload(): void {
+    for (const b of this.bands.values()) this.game.life?.removeBand(b.id);
+    this.bands.clear();
+    for (const r of this.game.ctx.db.prepare("SELECT * FROM bands WHERE status = 'roaming'").all() as Array<Record<string, unknown>>) {
+      const b = this.fromRow(r);
+      if (b) this.bands.set(b.id, b);
+    }
+  }
+
+  /**
+   * The living world's clock (phase 4b): while it is paused, time stands
+   * still for bands, raids and recovery at the moment it was paused.
+   */
+  private at(now: number): number {
+    return this.game.worldTick?.livingNow(now) ?? now;
+  }
+
   private now(): number {
-    return this.game.ctx.clock().getTime();
+    return this.at(this.game.ctx.clock().getTime());
+  }
+
+  private paused(): boolean {
+    return this.game.worldTick?.paused ?? false;
   }
 
   private fromRow(r: Record<string, unknown>): BandRow | null {
@@ -177,9 +196,16 @@ export class Living {
   // The lazy update.
 
   /** From the game tick: every LIVING_EVERY_MS, form bands near players and resolve raids that are due. */
-  tick(now: number): void {
-    if (now - this.lastUpdate < LIVING_EVERY_MS) return;
-    this.lastUpdate = now;
+  tick(realNow: number): void {
+    if (realNow - this.lastUpdate < LIVING_EVERY_MS) return;
+    this.lastUpdate = realNow;
+    // Phase 4b: paused, nothing forms, raids or recovers, and arcs' clocks stand still.
+    const now = this.at(realNow);
+    if (this.paused()) {
+      this.broadcast(now);
+      this.game.chronicle.tick(realNow);
+      return;
+    }
     const regions = new Set<string>();
     for (const a of this.game.allAdvs()) {
       if (a.sockets === 0 || a.plane !== 'world') continue;
@@ -205,6 +231,7 @@ export class Living {
    * happened while you were away.
    */
   formBands(rx: number, ry: number, now: number): void {
+    if (this.paused()) return;
     const db = this.game.ctx.db;
     const today = dayOf(now);
     const row = db.prepare('SELECT band_day FROM region_life WHERE rx = ? AND ry = ?').get(rx, ry) as { band_day: number } | undefined;
@@ -251,13 +278,21 @@ export class Living {
     );
     const b: BandRow = { id, rx, ry, name, species, foes, danger, ox, oy, originPlace: origin?.id ?? null, targetPlace: target.id, tx: target.x, ty: target.y, formedAt: at, arriveAt, status: 'roaming' };
     this.bands.set(id, b);
+    // Phase 4b: formed by the nightly tick, it is in its snapshot.
+    const rec = this.game.worldTick?.recorder;
+    if (rec) {
+      rec.inserted(rx, ry, 'bands', { id });
+      rec.line(rx, ry, 'band', `${cap(name)} (${SPECIES[species].label}) gathered${origin ? ` at ${origin.name}` : ''} and are marching on ${target.name}.`);
+    }
     const where = origin ? `out of {place:${origin.id}}` : `${dirName(ox - target.x, oy - target.y)} of {place:${target.id}}`;
     this.record('band', ox, oy, target.id, `${cap(name)} (${SPECIES[species].label}) gathered ${where} and are heading for {place:${target.id}}.`, { band: id }, at);
     return b;
   }
 
   /** Every roaming band whose time is up raids its target (in the order they arrive). A band in a fight finishes it first. */
-  resolveDue(now: number): void {
+  resolveDue(realNow: number): void {
+    if (this.paused()) return;
+    const now = this.at(realNow);
     const busy = this.game.fights?.activeBandIds() ?? new Set<number>();
     const due = [...this.bands.values()].filter((b) => b.status === 'roaming' && b.arriveAt <= now && !busy.has(b.id)).sort((a, b) => a.arriveAt - b.arriveAt);
     for (const b of due) this.raid(b);
@@ -283,19 +318,36 @@ export class Living {
     const target = this.game.placeInfo(b.targetPlace);
     // Lead text is stored: an unfound hamlet is never named in it.
     const placeName = target?.discovered ? target.name : 'a burnt hamlet';
+    // Phase 4b: a raid the nightly tick resolves is in its snapshot. An arc that fails because of it cannot be undone.
+    const rec = this.game.worldTick?.recorder;
+    if (rec) {
+      for (const id of dead) rec.touch(b.rx, b.ry, 'npcs', { id });
+      rec.touch(b.rx, b.ry, 'bands', { id: b.id });
+      const arcs = db.prepare("SELECT DISTINCT a.id FROM arcs a JOIN arc_beats t ON t.arc_id = a.id WHERE a.status = 'active' AND t.done_at IS NULL AND t.kind = 'defeat' AND json_extract(t.spec, '$.foe.bandId') = ?").all(b.id) as Array<{ id: number }>;
+      for (const a of arcs) rec.touch(b.rx, b.ry, 'arcs', { id: Number(a.id) }, `arc ${a.id} failed when ${b.name} raided its mark; an arc's failure cannot be undone`);
+    }
+    let raidId = 0;
+    let leadId = 0;
     tx(db, () => {
       for (const id of dead) db.prepare('UPDATE npcs SET alive = 0, died_at = ?, killed_by = NULL WHERE id = ? AND alive = 1').run(new Date(b.arriveAt).toISOString(), id);
-      db.prepare('INSERT INTO raids (place_id, band_id, at, recovers_at, dead) VALUES (?, ?, ?, ?, ?)').run(b.targetPlace, b.id, new Date(b.arriveAt).toISOString(), new Date(b.arriveAt + RAID_RECOVER_MS).toISOString(), dead.length);
+      raidId = Number(db.prepare('INSERT INTO raids (place_id, band_id, at, recovers_at, dead) VALUES (?, ?, ?, ?, ?)').run(b.targetPlace, b.id, new Date(b.arriveAt).toISOString(), new Date(b.arriveAt + RAID_RECOVER_MS).toISOString(), dead.length).lastInsertRowid);
       db.prepare("UPDATE bands SET status = 'raided', resolved_at = ? WHERE id = ?").run(new Date(b.arriveAt).toISOString(), b.id);
       if (b.originPlace) {
         const origin = this.game.placeInfo(b.originPlace);
         if (origin) {
-          db.prepare("INSERT INTO leads (rx, ry, place_id, text, source, created_at) VALUES (?, ?, ?, ?, 'template', ?)").run(
-            b.rx, b.ry, origin.id, `Survivors of ${placeName} swear ${b.name} came out of ${this.placeWords(origin.id, { x: b.tx, y: b.ty })}, and that more of them are still there.`, new Date(b.arriveAt).toISOString(),
+          leadId = Number(
+            db.prepare("INSERT INTO leads (rx, ry, place_id, text, source, created_at) VALUES (?, ?, ?, ?, 'template', ?)").run(
+              b.rx, b.ry, origin.id, `Survivors of ${placeName} swear ${b.name} came out of ${this.placeWords(origin.id, { x: b.tx, y: b.ty })}, and that more of them are still there.`, new Date(b.arriveAt).toISOString(),
+            ).lastInsertRowid,
           );
         }
       }
     });
+    if (rec) {
+      rec.inserted(b.rx, b.ry, 'raids', { id: raidId });
+      if (leadId) rec.inserted(b.rx, b.ry, 'leads', { id: leadId });
+      rec.line(b.rx, b.ry, 'raid', `${cap(b.name)} raided ${target?.name ?? 'a hamlet'}: ${dead.length} dead.`);
+    }
     b.status = 'raided';
     this.bands.delete(b.id);
     this.game.life?.removeBand(b.id);
@@ -350,6 +402,7 @@ export class Living {
   /** Roaming bands near a point, where they are now (for the roamers on the map). */
   bandsNear(x: number, y: number, r: number): Array<{ id: number; name: string; x: number; y: number; foes: FoeSpec[]; danger: number }> {
     const now = this.now();
+    if (this.paused()) return [];
     const busy = this.game.fights.activeBandIds();
     const out = [];
     for (const b of this.bands.values()) {
@@ -365,7 +418,8 @@ export class Living {
   }
 
   /** Raids whose hamlet is still burnt at `now` (newest last). */
-  activeRaids(now: number = this.now()): RaidRow[] {
+  activeRaids(realNow: number = this.now()): RaidRow[] {
+    const now = this.at(realNow);
     return (this.game.ctx.db.prepare('SELECT * FROM raids WHERE recovers_at > ? ORDER BY at').all(new Date(now).toISOString()) as Array<Record<string, unknown>>).map((r) => ({
       id: Number(r.id),
       placeId: String(r.place_id),
@@ -377,7 +431,8 @@ export class Living {
   }
 
   /** Why a place's services are shut (burnt in a raid), or null. */
-  shutReason(placeId: string, now: number = this.now()): string | null {
+  shutReason(placeId: string, realNow: number = this.now()): string | null {
+    const now = this.at(realNow);
     this.resolveDue(now);
     const r = this.game.ctx.db.prepare('SELECT at, recovers_at FROM raids WHERE place_id = ? AND recovers_at > ? ORDER BY recovers_at DESC LIMIT 1').get(placeId, new Date(now).toISOString()) as
       | { at: string; recovers_at: string }
@@ -388,7 +443,8 @@ export class Living {
   }
 
   /** What every client is shown: bands people know of, and burnt hamlets. */
-  publicView(now: number = this.now()): { bands: Array<Record<string, unknown>>; raided: Array<Record<string, unknown>> } {
+  publicView(realNow: number = this.now()): { bands: Array<Record<string, unknown>>; raided: Array<Record<string, unknown>> } {
+    const now = this.at(realNow);
     const bands = [];
     for (const b of this.bands.values()) {
       if (b.status !== 'roaming' || b.arriveAt <= now) continue;
@@ -429,7 +485,8 @@ export class Living {
   // Boards: the bounty on a band, and revenge work after a raid.
 
   /** Extra jobs for a board today: a band marching on a hamlet near here, and revenge for a raid near here. */
-  boardJobs(settlement: { id: string; name: string; x: number; y: number }, day: number, now: number = this.now()): Job[] {
+  boardJobs(settlement: { id: string; name: string; x: number; y: number }, day: number, realNow: number = this.now()): Job[] {
+    const now = this.at(realNow);
     this.resolveDue(now);
     const out: Job[] = [];
     for (const b of this.activeBands()) {
@@ -487,7 +544,8 @@ export class Living {
   // News.
 
   /** Today's news and rumours at a settlement or hamlet (templates; see naming.ts for the AI rewording). */
-  newsAt(placeId: string, now: number = this.now()): { day: number; lines: string[]; stable: string[]; source: string } | null {
+  newsAt(placeId: string, realNow: number = this.now()): { day: number; lines: string[]; stable: string[]; source: string } | null {
+    const now = this.at(realNow);
     const p = this.game.placeInfo(placeId);
     if (!p) return null;
     this.resolveDue(now);
@@ -541,7 +599,8 @@ export class Living {
   }
 
   /** For the admin (NEURO later): bands with their target and ETA, burnt hamlets. */
-  admin(now: number = this.now()): Record<string, unknown> {
+  admin(realNow: number = this.now()): Record<string, unknown> {
+    const now = this.at(realNow);
     this.resolveDue(now);
     const bands = this.activeBands().map((b) => {
       const [x, y] = bandPosition({ ox: b.ox, oy: b.oy, tx: b.tx, ty: b.ty, formedAt: b.formedAt, arriveAt: b.arriveAt }, now);

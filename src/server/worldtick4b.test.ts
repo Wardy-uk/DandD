@@ -1,0 +1,432 @@
+// Phase 4b on the live game: the nightly world tick (rules half, story moves
+// from the planner's list, the cap), never two at once, the 04:00 schedule
+// and the tick owed at boot, snapshots and rollback (conflicts named, once
+// only, pruned), pause and resume, region prices at the shop, and "while you
+// were away". Every test pins the clock it uses.
+import assert from 'node:assert/strict';
+import { describe, test } from 'node:test';
+import { fakeTransport } from '../ai/fake.ts';
+import type { FakeTransport } from '../ai/fake.ts';
+import { record } from '../ai/ledger.ts';
+import { dayOf } from '../rules/jobs.ts';
+import { bandFormsAt, bandFormsOn } from '../rules/living.ts';
+import { DAY_MS, RECAP_GAP_MS, SNAPSHOT_KEEP_DAYS } from '../rules/worldtick.ts';
+import { Game } from './game.ts';
+import type { Adv } from './game.ts';
+import type { BandRow } from './living.ts';
+import { addPlayer, hero } from './phase2-helpers.ts';
+import { makeEnv } from './test-helpers.ts';
+import type { TestEnv } from './test-helpers.ts';
+
+// Region (0, 0) of this seed: the House of Brannoc (lord, 0_0_f0) at war with the Mire Hands (bandits, 0_0_f1);
+// its first band marches on the hamlet 0_0_s0, held by the lord.
+const SEED = 424242;
+const LORD = '0_0_f0';
+const BANDITS = '0_0_f1';
+const HOUR = 3_600_000;
+
+function setup(opts: { ai?: boolean; script?: FakeTransport['script'] } = {}) {
+  const env = makeEnv();
+  const fake = fakeTransport(opts.script ?? []);
+  const game = new Game(env.ctx, { seed: SEED, rngSeed: 7, aiTransport: opts.ai ? fake : null, openingScenes: false });
+  const pid = addPlayer(env, 'Wren');
+  const a = hero(game, pid, 'Ada');
+  game.playerConnection(pid, 1);
+  game.attach(a.id, 1);
+  game.factions.ensure(0, 0);
+  const done = async (): Promise<void> => {
+    await game.worldTick.idle();
+    await game.arcs.idle();
+    await game.dm.idle();
+    env.cleanup();
+  };
+  return { env, game, fake, pid, a, done };
+}
+type T = ReturnType<typeof setup>;
+
+/** The region's first band, formed (outside any tick) on its day. */
+function bandSetup(env: TestEnv, game: Game): BandRow {
+  game.living.formBands(0, 0, env.clock().getTime());
+  let day = dayOf(env.clock().getTime()) + 1;
+  while (!bandFormsOn(game.seed, 0, 0, day)) day++;
+  env.clock.set(new Date(bandFormsAt(game.seed, 0, 0, day) + 60_000));
+  game.living.formBands(0, 0, env.clock().getTime());
+  const b = game.living.activeBands()[0];
+  assert.ok(b);
+  return b;
+}
+
+/** Runs one tick from the admin and waits for its story half. */
+async function runTick(t: T) {
+  const r = t.game.worldTick.start('admin');
+  assert.ok(r.ok, JSON.stringify(r));
+  await t.game.worldTick.idle();
+  const d = t.game.worldTick.detail(r.summary.id);
+  assert.ok(d);
+  return d;
+}
+
+function holder(t: T, placeId: string): string | null {
+  return t.game.factions.ownerOf(placeId)?.id ?? null;
+}
+
+function count(t: T, sql: string, ...args: Array<string | number>): number {
+  return Number((t.env.ctx.db.prepare(sql).get(...args) as { n: number }).n);
+}
+
+describe('the nightly world tick', () => {
+  test('rules half: a band that raids overnight is resolved by 3b\'s own code; roads, prices and the holding move; facts reach the news', async () => {
+    const t = setup();
+    try {
+      const b = bandSetup(t.env, t.game);
+      assert.equal(b.targetPlace, '0_0_s0');
+      assert.equal(holder(t, '0_0_s0'), LORD);
+      t.env.clock.set(new Date(b.arriveAt + HOUR));
+      const d = await runTick(t);
+      assert.equal(d.status, 'done');
+      assert.equal(d.trigger, 'admin');
+      assert.equal(t.game.living.bandStatus(b.id), 'raided', 'the raid was resolved by the tick');
+      assert.deepEqual(t.game.worldTick.regionWorld(0, 0), { roads: 1, prices: 4 });
+      assert.equal(holder(t, '0_0_s0'), BANDITS, 'the outlaws took the burnt hamlet');
+      const kinds = d.changes.filter((c) => c.rx === 0 && c.ry === 0).map((c) => c.kind);
+      for (const k of ['raid', 'roads', 'prices', 'holding']) assert.ok(kinds.includes(k), `${k} in ${kinds.join(', ')}`);
+      const region = d.regions.find((r) => r.rx === 0 && r.ry === 0);
+      assert.ok(region && region.rulesChanges >= 4 && region.name);
+      assert.deepEqual(d.regions.map((r) => [r.rx, r.ry]), t.game.worldTick.activeRegions().map((r) => [r.rx, r.ry]).sort((x, y) => x[0] - y[0] || x[1] - y[1]), 'every active region that exists (only (0, 0) is made here)');
+      // The facts are public news (engine words, no AI text).
+      const facts = t.env.ctx.db.prepare("SELECT kind, text FROM world_events WHERE kind IN ('roads', 'prices') ORDER BY id").all() as Array<{ kind: string; text: string }>;
+      assert.deepEqual(facts.map((f) => f.kind), ['roads', 'prices']);
+      assert.ok(facts.every((f) => !f.text.includes('—')), 'no em dashes');
+      // Every change is in the snapshot.
+      assert.ok(count(t, "SELECT COUNT(*) AS n FROM tick_rows WHERE tick_id = ? AND tbl = 'faction_holdings'", d.id) === 1);
+      assert.ok(count(t, "SELECT COUNT(*) AS n FROM tick_rows WHERE tick_id = ? AND tbl = 'bands' AND before IS NOT NULL", d.id) === 1);
+      // The next night: no new raid, so prices ease (the lord may retake it only once it is rebuilt).
+      t.env.clock.advance(DAY_MS);
+      await runTick(t);
+      assert.ok(t.game.living.shutReason('0_0_s0') !== null, 'still burnt');
+      assert.equal(t.game.worldTick.regionWorld(0, 0).prices, 2, 'no new raid: prices ease, but stay up while it is burnt');
+    } finally {
+      await t.done();
+    }
+  });
+
+  test('story half: the planner picks only from the list; applied in engine words with its sentence kept as data; cost recorded', async () => {
+    let prompt = '';
+    const t = setup({
+      ai: true,
+      script: [
+        (p) => {
+          prompt = String((p.messages[0] as { content: string }).content);
+          const ids = [...prompt.matchAll(/^- (m\d+) \| (.*)$/gm)].map((m) => ({ id: m[1], what: m[2] }));
+          const road = ids.find((m) => m.what.includes('toll on the roads'));
+          assert.ok(road, 'a road move is offered');
+          return { text: JSON.stringify({ moves: [{ id: road.id, text: 'The Mire Hands string chains across the old road — and charge.' }] }), usage: { input_tokens: 1800, output_tokens: 120 } };
+        },
+      ],
+    });
+    try {
+      const d = await runTick(t);
+      assert.match(prompt, /Moves the engine can make here tonight/);
+      assert.equal(t.fake.requests.filter((r) => r.model === t.game.ai.settings().plannerModel).length >= 1, true, 'planner tier');
+      const story = d.changes.filter((c) => /Planner:/.test(c.line));
+      assert.equal(story.length, 1);
+      assert.match(story[0].line, /toll on the roads.*Planner: "The Mire Hands string chains across the old road, and charge\."/, 'the sentence is cleaned (no em dash)');
+      const fact = t.env.ctx.db.prepare("SELECT text, data FROM world_events WHERE kind = 'roads' ORDER BY id DESC LIMIT 1").get() as { text: string; data: string };
+      assert.ok(!fact.text.includes('chains'), 'the fact is engine words');
+      assert.equal(JSON.parse(fact.data).ai, 'The Mire Hands string chains across the old road, and charge.');
+      assert.equal(t.game.worldTick.regionWorld(0, 0).roads, 1);
+      assert.ok(d.costGbp > 0, 'the ledger cost of feature world_tick');
+      assert.ok(count(t, "SELECT COUNT(*) AS n FROM ai_ledger WHERE feature = 'world_tick'") >= 1);
+      assert.ok(t.fake.requests.length <= 6, 'one call per region, at most six regions');
+    } finally {
+      await t.done();
+    }
+  });
+
+  test('a reply off the list is refused, retried once, then the rules pick zero or one move', async () => {
+    const bad = { text: JSON.stringify({ moves: [{ id: 'm99', text: 'Dragons.' }] }) };
+    const t = setup({ ai: true, script: Array.from({ length: 12 }, () => bad) });
+    try {
+      const d = await runTick(t);
+      const calls = t.fake.requests.length;
+      const regions = Math.min(6, d.regions.filter((r) => r.storyMoves >= 0).length);
+      assert.equal(calls, regions * 2, 'two calls a region (one retry)');
+      assert.ok(d.regions.every((r) => r.storyMoves <= 1), 'the rules pick at most one');
+      assert.ok(d.changes.every((c) => !c.line.includes('Dragons')));
+    } finally {
+      await t.done();
+    }
+  });
+
+  test('at the monthly cap the story moves pause (recorded as skipped) and the rules half still runs', async () => {
+    const t = setup({ ai: true });
+    try {
+      const b = bandSetup(t.env, t.game);
+      t.env.clock.set(new Date(b.arriveAt + HOUR));
+      record(t.env.ctx.db, t.env.clock(), { feature: 'test', playerId: null, adventurerId: null, model: 'claude-sonnet-5-5', tokens: { input: 0, cacheCreation: 0, cacheRead: 0, output: 0 }, costUsd: 1000, outcome: 'ok', fallback: false });
+      assert.equal(t.game.worldTick.livingView().storyMoves, 'paused_cap');
+      const d = await runTick(t);
+      assert.equal(t.fake.requests.length, 0);
+      assert.ok(d.regions.every((r) => r.storyMoves === 0));
+      assert.deepEqual(t.game.worldTick.regionWorld(0, 0), { roads: 1, prices: 4 }, 'rules still ran');
+      assert.equal(count(t, "SELECT COUNT(*) AS n FROM ai_ledger WHERE feature = 'world_tick' AND outcome = 'skipped_budget'"), 1);
+    } finally {
+      await t.done();
+    }
+  });
+
+  test('never two at once; refused while paused; 04:00 London from the game tick; owed at boot; a restart fails a running tick', async () => {
+    const t = setup({ ai: true });
+    try {
+      const first = t.game.worldTick.start('admin');
+      assert.ok(first.ok);
+      assert.deepEqual(t.game.worldTick.start('admin'), { ok: false, error: 'tick_running', tickId: first.summary.id });
+      assert.deepEqual(t.game.worldTick.livingView().running, { tickId: first.summary.id });
+      await t.game.worldTick.idle();
+      assert.equal(t.game.worldTick.livingView().running, null);
+      // The schedule: T0 is 12:00 on 6 Dec; the next run is 04:00 on 7 Dec (GMT).
+      assert.equal(t.game.worldTick.livingView().nextTickAt, '2026-12-07T04:00:00.000Z');
+      t.env.clock.set(new Date('2026-12-07T03:59:59.000Z'));
+      t.game.worldTick.tick(t.env.clock().getTime());
+      assert.equal(t.game.worldTick.list(10).length, 1, 'not yet');
+      t.env.clock.set(new Date('2026-12-07T04:00:00.000Z'));
+      t.game.tick();
+      await t.game.worldTick.idle();
+      const ticks = t.game.worldTick.list(10);
+      assert.equal(ticks.length, 2);
+      assert.equal(ticks[0].trigger, 'schedule');
+      assert.equal(ticks[0].startedAt, '2026-12-07T04:00:00.000Z', 'the injected clock is honoured');
+      assert.equal(t.game.worldTick.livingView().nextTickAt, '2026-12-08T04:00:00.000Z');
+      // Paused: refused, and the schedule does not run.
+      assert.deepEqual(t.game.worldTick.pause(), { ok: true });
+      assert.deepEqual(t.game.worldTick.start('admin'), { ok: false, error: 'paused' });
+      t.env.clock.set(new Date('2026-12-08T04:00:01.000Z'));
+      t.game.worldTick.tick(t.env.clock().getTime());
+      assert.equal(t.game.worldTick.list(10).length, 2);
+      assert.equal(t.game.worldTick.livingView().nextTickAt, null);
+      assert.deepEqual(t.game.worldTick.resume(), { ok: true });
+      // Owed at boot: a new server (same DB) more than a day after the last run starts one at its first tick.
+      t.env.clock.set(new Date('2026-12-09T12:00:00.000Z'));
+      t.env.ctx.db.prepare("INSERT INTO world_ticks (trigger, status, started_at) VALUES ('admin', 'running', '2026-12-08T04:00:02.000Z')").run();
+      const g2 = new Game(t.env.ctx, { seed: SEED, rngSeed: 8, aiTransport: null, openingScenes: false });
+      const cut = t.game.worldTick.list(10)[0];
+      assert.equal(cut.status, 'failed');
+      assert.equal(cut.error, 'cut short by a restart');
+      g2.worldTick.tick(t.env.clock().getTime());
+      await g2.worldTick.idle();
+      assert.equal(g2.worldTick.list(1)[0].startedAt, '2026-12-09T12:00:00.000Z');
+      assert.equal(g2.worldTick.list(1)[0].trigger, 'schedule');
+    } finally {
+      await t.done();
+    }
+  });
+
+  test('an abandoned arc is settled once from its outcome: the world changes, the fact is in engine words', async () => {
+    const t = setup();
+    try {
+      const now = t.env.clock().toISOString();
+      t.env.ctx.db
+        .prepare("INSERT INTO arcs (adventurer_id, player_id, status, origin, origin_key, kind, rx, ry, danger, goal, pitch, success, anchor, outcome, created_at) VALUES (?, ?, 'abandoned', 'lead', 'lead:x', 'clear', 0, 0, 1, 'g', 'p', ?, '0_0_s7', ?, ?)")
+        .run(t.a.id, t.pid, JSON.stringify([{ k: 'holding', placeId: '0_0_s7', faction: LORD }]), JSON.stringify({ by: 'rules', result: 'others_succeeded', text: 'Someone else got there first.' }), now);
+      const d = await runTick(t);
+      assert.equal(holder(t, '0_0_s7'), LORD, 'others finished it: its success holdings apply');
+      assert.equal(t.game.worldTick.regionWorld(0, 0).roads, -1, 'roads quieter after a clearing');
+      assert.ok(d.changes.some((c) => c.kind === 'arc' && /abandoned: others finished it/.test(c.line)));
+      assert.equal(count(t, "SELECT COUNT(*) AS n FROM arcs WHERE world_tick = ?", d.id), 1);
+      const before = count(t, "SELECT COUNT(*) AS n FROM world_events WHERE kind = 'world'");
+      await runTick(t);
+      assert.equal(count(t, "SELECT COUNT(*) AS n FROM world_events WHERE kind = 'world'"), before, 'settled once');
+    } finally {
+      await t.done();
+    }
+  });
+
+  test('dearer prices after a raid reach the shop', async () => {
+    const t = setup();
+    try {
+      const town = t.game.settlementAt(t.a);
+      assert.ok(town);
+      const before = t.game.discountPct(t.a, town, 'shop');
+      t.env.ctx.db.prepare("INSERT INTO region_world (rx, ry, roads, prices, updated_at) VALUES (0, 0, 0, 7, ?)").run(t.env.clock().toISOString());
+      assert.equal(t.game.discountPct(t.a, town, 'shop'), before - 7);
+    } finally {
+      await t.done();
+    }
+  });
+});
+
+describe('snapshots and rollback', () => {
+  test('one (tick, region) rolled back: rows restored, its facts gone, roamers reloaded; once only', async () => {
+    const t = setup();
+    try {
+      const b = bandSetup(t.env, t.game);
+      t.env.clock.set(new Date(b.arriveAt + HOUR));
+      const facts0 = count(t, 'SELECT COUNT(*) AS n FROM world_events');
+      const d = await runTick(t);
+      assert.ok(count(t, 'SELECT COUNT(*) AS n FROM world_events') > facts0);
+      const r = t.game.worldTick.rollback(d.id, 0, 0);
+      assert.ok(r.ok, JSON.stringify(r));
+      assert.ok(r.reverted >= 6);
+      assert.equal(holder(t, '0_0_s0'), LORD);
+      assert.deepEqual(t.game.worldTick.regionWorld(0, 0), { roads: 0, prices: 0 });
+      assert.equal(t.game.living.bandStatus(b.id), 'roaming', 'the band marches again');
+      assert.ok(t.game.living.activeBands().some((x) => x.id === b.id));
+      assert.equal(count(t, "SELECT COUNT(*) AS n FROM raids WHERE band_id = ?", b.id), 0);
+      assert.equal(count(t, "SELECT COUNT(*) AS n FROM world_events WHERE json_extract(data, '$.tick') = ? AND rx = 0 AND ry = 0", d.id), 0);
+      assert.equal(count(t, 'SELECT COUNT(*) AS n FROM npcs WHERE place_id = ? AND alive = 0', '0_0_s0'), 0, 'the raid\'s dead live again');
+      assert.ok(t.game.worldTick.detail(d.id)?.regions.find((x) => x.rx === 0 && x.ry === 0)?.rolledBackAt);
+      assert.deepEqual(t.game.worldTick.rollback(d.id, 0, 0), { ok: false, error: 'already_rolled_back' });
+      assert.deepEqual(t.game.worldTick.rollback(d.id, 40, 40), { ok: false, error: 'not_found' });
+      assert.deepEqual(t.game.worldTick.rollback(9999, 0, 0), { ok: false, error: 'not_found' });
+    } finally {
+      await t.done();
+    }
+  });
+
+  test('refused, naming every conflict, when play or a later tick changed what it would restore', async () => {
+    const t = setup();
+    try {
+      const b = bandSetup(t.env, t.game);
+      t.env.clock.set(new Date(b.arriveAt + HOUR));
+      const d = await runTick(t);
+      // A player's deed since: the lord's men take the hamlet back (not in any tick).
+      t.env.clock.advance(HOUR);
+      t.game.factions.setHolding('0_0_s0', LORD, 'retaken by adventurers');
+      const r = t.game.worldTick.rollback(d.id, 0, 0);
+      assert.ok(!r.ok && r.error === 'conflicts');
+      const c = r.conflicts.find((x) => x.table === 'faction_holdings');
+      assert.ok(c, JSON.stringify(r.conflicts));
+      assert.equal(c.by, 'play');
+      assert.equal(c.at, t.env.clock().toISOString());
+      assert.equal(holder(t, '0_0_s0'), LORD, 'nothing was reverted');
+      // A later tick changing the roads is named as that tick.
+      t.env.clock.advance(DAY_MS);
+      await runTick(t);
+      const r2 = t.game.worldTick.rollback(d.id, 0, 0);
+      assert.ok(!r2.ok && r2.error === 'conflicts');
+      assert.ok(r2.conflicts.some((x) => x.table === 'region_world' && x.by === 'later_tick'), JSON.stringify(r2.conflicts));
+    } finally {
+      await t.done();
+    }
+  });
+
+  test('snapshots older than 30 days are pruned and that rollback is refused', async () => {
+    const t = setup();
+    try {
+      const d = await runTick(t);
+      t.env.clock.advance((SNAPSHOT_KEEP_DAYS + 1) * DAY_MS);
+      await runTick(t);
+      assert.equal(count(t, 'SELECT COUNT(*) AS n FROM tick_rows WHERE tick_id = ?', d.id), 0);
+      assert.deepEqual(t.game.worldTick.rollback(d.id, 0, 0), { ok: false, error: 'snapshot_pruned' });
+    } finally {
+      await t.done();
+    }
+  });
+});
+
+describe('pause and resume', () => {
+  test('paused: no bands form, no raids, arcs stand still; resumed, every clock moves on by the pause', async () => {
+    const t = setup();
+    try {
+      const b = bandSetup(t.env, t.game);
+      const arriveAt = b.arriveAt;
+      t.env.ctx.db
+        .prepare("INSERT INTO arcs (adventurer_id, player_id, status, origin, origin_key, kind, rx, ry, danger, goal, pitch, deadline_at, created_at) VALUES (?, ?, 'active', 'lead', 'lead:p', 'clear', 0, 0, 1, 'g', 'p', ?, ?)")
+        .run(t.a.id, t.pid, new Date(t.env.clock().getTime() + 2 * DAY_MS).toISOString(), t.env.clock().toISOString());
+      const deadline0 = Date.parse((t.env.ctx.db.prepare("SELECT deadline_at AS d FROM arcs WHERE origin_key = 'lead:p'").get() as { d: string }).d);
+      assert.deepEqual(t.game.worldTick.pause(), { ok: true });
+      assert.deepEqual(t.game.worldTick.pause(), { ok: false, error: 'already_paused' });
+      // Five days pass, the band's time comes and goes: nothing happens.
+      t.env.clock.advance(5 * DAY_MS);
+      t.game.living.resolveDue(t.env.clock().getTime());
+      t.game.living.formBands(0, 0, t.env.clock().getTime());
+      assert.equal(t.game.living.bandStatus(b.id), 'roaming');
+      assert.equal(t.game.living.activeBands().length, 1, 'no new band formed');
+      const d = 5 * DAY_MS;
+      assert.deepEqual(t.game.worldTick.resume(), { ok: true });
+      assert.deepEqual(t.game.worldTick.resume(), { ok: false, error: 'already_running' });
+      const after = t.game.living.activeBands().find((x) => x.id === b.id);
+      assert.ok(after);
+      assert.equal(after.arriveAt, arriveAt + d, 'the march moved on by the pause');
+      const deadline1 = Date.parse((t.env.ctx.db.prepare("SELECT deadline_at AS d FROM arcs WHERE origin_key = 'lead:p'").get() as { d: string }).d);
+      assert.equal(deadline1, deadline0 + d);
+      t.game.living.formBands(0, 0, t.env.clock().getTime());
+      assert.equal(t.game.living.activeBands().length, 1, 'bands due while paused never form');
+      // Roamers keep moving while paused (only bands, raids and recovery stop): the life sim is untouched.
+      assert.equal(t.game.worldTick.livingView().paused, false);
+    } finally {
+      await t.done();
+    }
+  });
+});
+
+describe('while you were away', () => {
+  function away(t: T, a: Adv, ms: number): void {
+    t.game.attach(a.id, -1);
+    t.env.clock.advance(ms);
+  }
+
+  test('back after 8 hours: public facts nearby and about them, in engine words; nothing happened, no recap; dismissed for good', async () => {
+    const t = setup();
+    try {
+      away(t, t.a, RECAP_GAP_MS);
+      t.game.attach(t.a.id, 1);
+      assert.equal(t.game.recaps.current(t.a.id), null, 'nothing happened: nothing shown');
+      away(t, t.a, HOUR);
+      const left = t.a.lastSeenAt;
+      const at = t.env.clock().getTime();
+      t.game.chronicle.write('raid', 10, 10, '0_0_s0', 'Raiders burnt {place:0_0_s0}.', [], {}, at);
+      t.game.chronicle.write('talk', 10, 10, null, 'A private word.', [{ kind: 'adv', ref: String(t.a.id) }], {}, at);
+      t.game.chronicle.write('raid', 5000, 5000, null, 'Far away.', [], {}, at);
+      t.game.recaps.onReturn(t.a.id, left, Date.parse(left) + RECAP_GAP_MS - 1);
+      assert.equal(t.game.recaps.current(t.a.id), null, 'not quite 8 hours');
+      t.env.clock.set(new Date(Date.parse(left) + RECAP_GAP_MS));
+      t.game.attach(t.a.id, 1);
+      const r = t.game.recaps.current(t.a.id);
+      assert.ok(r);
+      assert.equal(r.lines.length, 1);
+      assert.match(r.lines[0], /^Raiders burnt /);
+      assert.ok(!r.lines[0].includes('{place:'), 'tokens rendered for the reader');
+      assert.equal(r.source, 'template', 'no AI: the list alone');
+      assert.equal(r.narration, null);
+      // Survives a reload (it is stored), and is gone once dismissed.
+      assert.deepEqual(t.game.recaps.current(t.a.id), r);
+      assert.equal(t.game.recaps.dismiss(t.a.id, r.id), true);
+      assert.equal(t.game.recaps.dismiss(t.a.id, r.id), false);
+      assert.equal(t.game.recaps.current(t.a.id), null);
+    } finally {
+      await t.done();
+    }
+  });
+
+  test('the DM tells it in one call (feature recap) when the budget is full; list only when lean', async () => {
+    const t = setup({ ai: true, script: [{ text: 'While you slept, smoke rose over the hamlet — raiders.' }] });
+    try {
+      away(t, t.a, HOUR);
+      const at = t.env.clock().getTime();
+      t.game.chronicle.write('raid', 10, 10, '0_0_s0', 'Raiders burnt {place:0_0_s0}.', [], {}, at);
+      t.game.chronicle.write('band', 12, 12, null, 'A war band was seen.', [], {}, at);
+      away(t, t.a, RECAP_GAP_MS);
+      t.game.attach(t.a.id, 1);
+      assert.equal(t.game.recaps.current(t.a.id)?.source, 'pending');
+      await new Promise((r) => setTimeout(r, 20));
+      const r = t.game.recaps.current(t.a.id);
+      assert.equal(r?.source, 'dm');
+      assert.equal(r?.narration, 'While you slept, smoke rose over the hamlet, raiders.');
+      assert.equal(count(t, "SELECT COUNT(*) AS n FROM ai_ledger WHERE feature = 'recap'"), 1);
+      const req = t.fake.requests[t.fake.requests.length - 1];
+      assert.equal(req.model, t.game.ai.settings().dmModel, 'DM tier');
+      // Lean: the day's allowance spent, the list alone.
+      away(t, t.a, HOUR);
+      t.game.chronicle.write('raid', 10, 10, '0_0_s0', 'Raiders came back.', [], {}, t.env.clock().getTime());
+      t.game.chronicle.write('band', 12, 12, null, 'Another band.', [], {}, t.env.clock().getTime());
+      t.env.clock.advance(RECAP_GAP_MS);
+      record(t.env.ctx.db, t.env.clock(), { feature: 'test', playerId: null, adventurerId: null, model: 'claude-sonnet-5-5', tokens: { input: 0, cacheCreation: 0, cacheRead: 0, output: 0 }, costUsd: (t.game.ai.budget().allowanceGbp * 1.5) / t.game.ai.settings().usdToGbp, outcome: 'ok', fallback: false });
+      assert.equal(t.game.ai.band(), 'lean');
+      t.game.attach(t.a.id, 1);
+      assert.equal(t.game.recaps.current(t.a.id)?.source, 'template');
+    } finally {
+      await t.done();
+    }
+  });
+});

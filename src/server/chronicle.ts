@@ -65,6 +65,8 @@ export class Chronicle {
       const ins = db.prepare('INSERT OR IGNORE INTO event_tags (event_id, kind, ref) VALUES (?, ?, ?)');
       if (placeId) ins.run(id, 'place', placeId);
       for (const t of tags) ins.run(id, t.kind, t.ref);
+      // Phase 4b: a fact written by the nightly tick is part of its snapshot (a rollback removes it).
+      this.game.worldTick?.recorder?.inserted(regionOfTile(x), regionOfTile(y), 'world_events', { id });
       return id;
     } catch (err) {
       console.error('[quest] chronicle fact not written:', err instanceof Error ? err.message : err);

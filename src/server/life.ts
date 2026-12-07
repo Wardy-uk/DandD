@@ -72,6 +72,7 @@ export class LifeManager {
         const t = g.terrainAt(x, y);
         return t === T.ROAD || t === T.BRIDGE;
       },
+      roadDanger: (x, y) => g.worldTick.regionWorld(regionOfTile(x), regionOfTile(y)).roads,
     };
   }
 

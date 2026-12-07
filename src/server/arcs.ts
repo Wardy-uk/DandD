@@ -744,6 +744,11 @@ export class Arcs {
     this.game.chronicle.write('arc_abandoned', at.x, at.y, at.placeId, `Nobody saw ${this.label(arc)} through. ${out.text}`, this.tagsOf(arc));
   }
 
+  /** The arc in engine words, for the world tick's facts (phase 4b). */
+  labelOf(arc: Arc): string {
+    return this.label(arc);
+  }
+
   /** The arc in engine words (kind, place, patron), for facts: never the planner's text. */
   private label(arc: Arc): string {
     return arcLabel(arc.kind, arc.anchor, arc.patron ? (this.game.factions.get(arc.patron)?.name ?? null) : null);
@@ -1326,7 +1331,8 @@ export class Arcs {
   }
 
   check(now: number): void {
-    if (this.checking) return;
+    // Phase 4b: while the living world is paused, deadlines and offers wait (they move on at resume).
+    if (this.checking || this.game.worldTick?.paused) return;
     this.checking = true;
     try {
       this.checkNow(now);

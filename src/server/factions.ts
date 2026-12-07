@@ -21,6 +21,7 @@ import {
   standingTier,
 } from '../rules/factions.ts';
 import type { FactionKind, Stance } from '../rules/factions.ts';
+import { regionOfTile } from '../world/tiles.ts';
 import { tx } from './db.ts';
 import type { Adv, Game } from './game.ts';
 
@@ -240,6 +241,14 @@ export class Factions {
     if (!p) return;
     const before = this.ownerOf(placeId);
     if ((before?.id ?? null) === factionId) return;
+    // Phase 4b: a change the nightly tick makes is in its snapshot (the holding, and the loser's seat).
+    const rec = this.game.worldTick?.recorder;
+    if (rec) {
+      const rx = regionOfTile(p.x);
+      const ry = regionOfTile(p.y);
+      rec.touch(rx, ry, 'faction_holdings', { place_id: placeId });
+      if (before) rec.touch(rx, ry, 'factions', { id: before.id });
+    }
     if (factionId === null) db.prepare('DELETE FROM faction_holdings WHERE place_id = ?').run(placeId);
     else db.prepare('INSERT INTO faction_holdings (place_id, faction_id, since) VALUES (?, ?, ?) ON CONFLICT(place_id) DO UPDATE SET faction_id = excluded.faction_id, since = excluded.since').run(placeId, factionId, this.nowIso());
     const after = factionId ? this.get(factionId) : null;
