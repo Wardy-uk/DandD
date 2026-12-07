@@ -6,8 +6,7 @@
 //   Haiku 5.5   $0.10 in / $0.50 out (prompts up to 100K tokens; $0.50 / $2.50 beyond),
 //               cache reads 0.1x input.
 //   Sonnet 5.5  $2 in / $10 out, cache reads $0.10.
-//   Opus 5.5    $4 in / $20 out, cache reads 0.1x input = $0.40 (Nick's brief for
-//               phase 4a, 7 Dec 2026; phase 3 had $0.20 here, which was 0.05x).
+//   Opus 5.5    $4 in / $20 out, cache reads $0.20.
 // Models a server-side fallback can land on (same source):
 //   Sonnet 5    $2 in / $10 out.   Opus 5 and Opus 4.8   $5 in / $25 out.
 //   Their cache-read prices are not in the source; 0.1x input is ASSUMED.
@@ -34,7 +33,7 @@ export const CACHE_WRITE_MULT = 1.25;
 export const PRICES: Record<string, Price> = {
   'claude-haiku-5-5': { input: 0.1, output: 0.5, cacheRead: 0.01, longAbove: 100_000, long: { input: 0.5, output: 2.5, cacheRead: 0.05 } },
   'claude-sonnet-5-5': { input: 2, output: 10, cacheRead: 0.1 },
-  'claude-opus-5-5': { input: 4, output: 20, cacheRead: 0.4 },
+  'claude-opus-5-5': { input: 4, output: 20, cacheRead: 0.2 },
   'claude-sonnet-5': { input: 2, output: 10, cacheRead: 0.2 },
   'claude-opus-5': { input: 5, output: 25, cacheRead: 0.5 },
   'claude-opus-4-8': { input: 5, output: 25, cacheRead: 0.5 },

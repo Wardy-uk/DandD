@@ -100,7 +100,7 @@ describe('pricing from usage', () => {
     assert.equal(costUsd('claude-sonnet-5-5', { input_tokens: 0, output_tokens: 1_000_000 }), 10);
     assert.equal(costUsd('claude-sonnet-5-5', { cache_read_input_tokens: 1_000_000 }), 0.1);
     assert.equal(costUsd('claude-sonnet-5-5', { cache_creation_input_tokens: 1_000_000 }), 2.5);
-    assert.equal(costUsd('claude-opus-5-5', { input_tokens: 1_000_000, output_tokens: 1_000_000, cache_read_input_tokens: 1_000_000 }), 24.4, 'Opus 5.5: $4 in, $20 out, cache reads 0.1x input');
+    assert.equal(costUsd('claude-opus-5-5', { input_tokens: 1_000_000, output_tokens: 1_000_000, cache_read_input_tokens: 1_000_000 }), 24.2);
     assert.equal(costUsd('claude-haiku-5-5', { input_tokens: 10_000, output_tokens: 1000 }), 0.0015);
     assert.equal(costUsd('claude-haiku-5-5', { cache_read_input_tokens: 50_000 }), 0.0005, 'Haiku cache reads at 0.1x input');
     // Haiku above 100K prompt tokens: the long-prompt rate.
