@@ -357,7 +357,8 @@ input[aria-invalid='true'] {
 }
 
 .side {
-  width: 360px;
+  position: relative;
+  width: var(--side-w, 360px);
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
@@ -407,6 +408,35 @@ input[aria-invalid='true'] {
 }
 .side-split + .story {
   border-top: 0;
+}
+/* The drag handle on the side panel's left edge (desktop; hidden on phones). */
+.side-width {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -5px;
+  width: 10px;
+  cursor: col-resize;
+  touch-action: none;
+  z-index: 3;
+}
+.side-width::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 3px;
+  width: 4px;
+  height: 44px;
+  margin-top: -22px;
+  border-radius: 2px;
+  background: var(--border);
+}
+.side-width:hover::after,
+.side-width:focus-visible::after {
+  background: var(--accent);
+}
+.side-width:focus-visible {
+  outline: 2px solid var(--accent);
 }
 /* Long town buttons wrap instead of pushing the panel sideways. */
 .side-content {
@@ -635,7 +665,8 @@ input[aria-invalid='true'] {
     display: none;
     padding-top: 0;
   }
-  .side-split {
+  .side-split,
+  .side-width {
     display: none;
   }
   .side.is-open .side-content {
@@ -1571,6 +1602,10 @@ input[aria-invalid='true'] {
   }
   .side.in-fight .story {
     min-height: 38%;
+  }
+  /* A widened side panel never squeezes the map below 320px when the window shrinks. */
+  .side {
+    max-width: calc(100vw - 320px);
   }
   /* A story height dragged by the player (the .side-split handle) beats the split above. */
   .side.has-split:not(.in-fight) .side-content {

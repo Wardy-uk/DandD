@@ -57,6 +57,7 @@ export function GameScreen({ player, onSignedOut }: { player: Player; onSignedOu
   // Desktop: the story box's height, dragged by the player (7 Dec 2026, Nick: "need to be able to resize these").
   const asideRef = useRef<HTMLElement>(null);
   const [storyH, setStoryH] = useState<number | null>(readStoryHeight);
+  const [sideW, setSideW] = useState<number | null>(() => readSize(SIDE_KEY, SIDE_MIN));
   const [busy, setBusy] = useState(false);
   const [panel, setPanel] = useState<'main' | 'sheet' | 'shop' | 'arcs'>('main');
   const [shopTab, setShopTab] = useState<ShopTab>('buy');
@@ -280,9 +281,14 @@ export function GameScreen({ player, onSignedOut }: { player: Player; onSignedOu
         <aside
           ref={asideRef}
           className={`side ${sheetOpen || inFight ? 'is-open' : ''}${panel !== 'main' ? ' is-full' : ''}${inFight ? ' in-fight' : ''}${storyH !== null ? ' has-split' : ''}`}
-          style={storyH !== null ? ({ '--story-h': `${storyH}px` } as CSSProperties) : undefined}
+          style={
+            storyH !== null || sideW !== null
+              ? ({ ...(storyH !== null ? { '--story-h': `${storyH}px` } : {}), ...(sideW !== null ? { '--side-w': `${sideW}px` } : {}) } as CSSProperties)
+              : undefined
+          }
           aria-label="Adventurers and places"
         >
+          <SideWidth asideRef={asideRef} width={sideW} onChange={setSideW} />
           <button type="button" className="sheet-handle" aria-expanded={sheetOpen} onClick={() => setSheetOpen((o) => !o)}>
             <span className="grip" aria-hidden="true" />
             <Readout me={me} store={store} />
@@ -354,23 +360,93 @@ const STORY_KEY = 'quest.storyHeight';
 const STORY_MIN = 180; // px: the story's own minimum (7rem of lines + the text box)
 const ABOVE_MIN = 140; // px: the readout and a row of actions stay visible above it
 
-/** The saved story height, or null for the default layout. Storage can be missing or blocked. */
-function readStoryHeight(): number | null {
+const SIDE_KEY = 'quest.sideWidth';
+const SIDE_MIN = 300; // px: the narrowest the side panel's buttons still read well
+const SIDE_MAX = 820;
+const MAP_MIN = 320; // px: the map always keeps at least this much
+
+/** A saved size, or null for the default layout. Storage can be missing or blocked. */
+function readSize(key: string, min: number): number | null {
   try {
-    const v = Number(localStorage.getItem(STORY_KEY));
-    return Number.isFinite(v) && v >= STORY_MIN ? v : null;
+    const v = Number(localStorage.getItem(key));
+    return Number.isFinite(v) && v >= min ? v : null;
   } catch {
     return null;
   }
 }
 
-function saveStoryHeight(h: number | null): void {
+function saveSize(key: string, v: number | null): void {
   try {
-    if (h === null) localStorage.removeItem(STORY_KEY);
-    else localStorage.setItem(STORY_KEY, String(h));
+    if (v === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, String(v));
   } catch {
     // A per-browser convenience only: the layout still works without it.
   }
+}
+
+function readStoryHeight(): number | null {
+  return readSize(STORY_KEY, STORY_MIN);
+}
+
+function saveStoryHeight(h: number | null): void {
+  saveSize(STORY_KEY, h);
+}
+
+/**
+ * The drag handle on the side panel's left edge (desktop only; hidden on
+ * phones by CSS): drag it to widen or narrow the panel, or focus it and use
+ * the left and right arrow keys; double-click or Escape resets it.
+ */
+function SideWidth({ asideRef, width, onChange }: { asideRef: RefObject<HTMLElement | null>; width: number | null; onChange: (w: number | null) => void }) {
+  const clamp = (w: number): number => Math.round(Math.max(SIDE_MIN, Math.min(SIDE_MAX, window.innerWidth - MAP_MIN, w)));
+  const current = (): number => width ?? asideRef.current?.offsetWidth ?? 360;
+  const set = (w: number | null) => {
+    onChange(w);
+    saveSize(SIDE_KEY, w);
+  };
+  const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const el = e.currentTarget;
+    const startX = e.clientX;
+    const startW = current();
+    let last = startW;
+    el.setPointerCapture(e.pointerId);
+    const move = (ev: PointerEvent) => {
+      last = clamp(startW + (startX - ev.clientX));
+      onChange(last);
+    };
+    const up = () => {
+      el.removeEventListener('pointermove', move);
+      el.removeEventListener('pointerup', up);
+      el.removeEventListener('pointercancel', up);
+      set(last);
+    };
+    el.addEventListener('pointermove', move);
+    el.addEventListener('pointerup', up);
+    el.addEventListener('pointercancel', up);
+  };
+  const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      e.preventDefault();
+      set(clamp(current() + (e.key === 'ArrowLeft' ? 40 : -40)));
+    } else if (e.key === 'Escape') {
+      set(null);
+    }
+  };
+  return (
+    <div
+      className="side-width"
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="Resize the side panel. Drag, or use the left and right arrow keys; double-click or Escape resets it."
+      title="Drag to widen the side panel. Double-click to reset."
+      tabIndex={0}
+      onPointerDown={onPointerDown}
+      onKeyDown={onKeyDown}
+      onDoubleClick={() => set(null)}
+    />
+  );
 }
 
 /**
