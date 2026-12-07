@@ -49,6 +49,12 @@ export const FACT_WEIGHT: Record<string, number> = {
   arc_failed: 3,
   arc_abandoned: 2,
   arc_expired: 2,
+  // Phase 4b: the nightly world tick (public: they are what the world did).
+  relations: 2,
+  roads: 2,
+  prices: 1,
+  cleared: 2,
+  world: 2,
 };
 
 export function factWeight(kind: string): number {
@@ -64,7 +70,7 @@ export function factWeight(kind: string): number {
 export const PRIVATE_KINDS: ReadonlySet<string> = new Set(['remember', 'talk', 'standing', 'arc_beat', 'arc_accepted', 'job_done', 'job_failed', 'site_find']);
 
 /** What the news may tell (phase 3b kinds and the public 4a ones). */
-export const NEWS_KINDS: ReadonlySet<string> = new Set(['found', 'death', 'band', 'raid', 'boss', 'band_killed', 'npc_death', 'holding', 'arc_done', 'arc_failed', 'arc_expired', 'arc_abandoned', 'fight_lost']);
+export const NEWS_KINDS: ReadonlySet<string> = new Set(['found', 'death', 'band', 'raid', 'boss', 'band_killed', 'npc_death', 'holding', 'arc_done', 'arc_failed', 'arc_expired', 'arc_abandoned', 'fight_lost', 'relations', 'roads', 'prices', 'cleared', 'world']);
 
 /**
  * Pruning (closes the 3b gap "world_events never pruned"): facts of weight 3

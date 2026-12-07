@@ -145,7 +145,7 @@ test('phase 4a: schema 6 migrates a schema 5 database additively (rows kept, fac
     ev.run(now, 'death', null, 'A death.');
     const before: Record<string, number> = {};
     for (const t of ['players', 'adventurers', 'regions', 'places', 'world_events']) before[t] = Number((db.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get() as { n: number }).n);
-    assert.equal(migrate(db, clock), 6);
+    assert.equal(migrate(db, clock, MIGRATIONS.filter((m) => m.version <= 6)), 6);
     for (const t of Object.keys(before)) assert.equal(Number((db.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get() as { n: number }).n), before[t], `${t} kept`);
     const weights = db.prepare('SELECT kind, weight FROM world_events ORDER BY id').all() as Array<{ kind: string; weight: number }>;
     assert.deepEqual(weights.map((w) => [w.kind, w.weight]), [['raid', 3], ['found', 2], ['death', 3]]);
@@ -159,6 +159,41 @@ test('phase 4a: schema 6 migrates a schema 5 database additively (rows kept, fac
     db.prepare("INSERT INTO arcs (adventurer_id, player_id, status, origin, origin_key, kind, rx, ry, danger, goal, pitch, created_at) VALUES (1, 1, 'offered', 'lead', 'lead:1', 'clear', 0, 0, 1, 'g', 'p', ?)").run(now);
     assert.throws(() => db.prepare("INSERT INTO arcs (adventurer_id, player_id, status, origin, origin_key, kind, rx, ry, danger, goal, pitch, created_at) VALUES (1, 1, 'offered', 'lead', 'lead:1', 'clear', 0, 0, 1, 'g', 'p', ?)").run(now), /UNIQUE/);
     assert.throws(() => db.prepare("INSERT INTO arcs (adventurer_id, player_id, status, origin, origin_key, kind, rx, ry, danger, goal, pitch, created_at) VALUES (1, 1, 'pondering', 'lead', 'lead:2', 'clear', 0, 0, 1, 'g', 'p', ?)").run(now), /CHECK/);
+  } finally {
+    db.close();
+  }
+});
+
+test('phase 4b: schema 7 migrates a schema 6 database additively (every table keeps its rows; new tables empty; arcs gain world_tick)', () => {
+  const db = openDb(join(dir, 'from6.db'));
+  try {
+    const clock = pinnedClock();
+    assert.equal(migrate(db, clock, MIGRATIONS.filter((m) => m.version <= 6)), 6);
+    const now = clock().toISOString();
+    db.prepare("INSERT INTO players (username, password_hash, created_at) VALUES ('wren', 'x', ?)").run(now);
+    db.prepare("INSERT INTO adventurers (player_id, name, x, y, created_at, last_seen_at) VALUES (1, 'Ada', 0, 0, ?, ?)").run(now, now);
+    db.prepare("INSERT INTO regions (rx, ry, name, theme, danger, named_by, created_at) VALUES (0, 0, 'Ashford', 'meadow', 1, 'template', ?)").run(now);
+    db.prepare("INSERT INTO places (id, rx, ry, kind, name, named_by, x, y, created_at) VALUES ('0_0_p0', 0, 0, 'settlement', 'Brackwell', 'template', 0, 0, ?)").run(now);
+    db.prepare("INSERT INTO world_events (ts, kind, rx, ry, place_id, text, weight) VALUES (?, 'raid', 0, 0, '0_0_p0', 'A raid.', 3)").run(now);
+    db.prepare("INSERT INTO event_tags (event_id, kind, ref) VALUES (1, 'place', '0_0_p0')").run();
+    db.prepare("INSERT INTO arcs (adventurer_id, player_id, status, origin, origin_key, kind, rx, ry, danger, goal, pitch, created_at) VALUES (1, 1, 'active', 'lead', 'lead:1', 'clear', 0, 0, 1, 'g', 'p', ?)").run(now);
+    db.prepare('INSERT INTO adventurer_trail (adventurer_id, x, y, at) VALUES (1, 3, 4, ?)').run(now);
+    const tables = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all() as Array<{ name: string }>).map((r) => r.name);
+    const count = (t: string): number => Number((db.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get() as { n: number }).n);
+    const before = Object.fromEntries(tables.map((t) => [t, count(t)]));
+    assert.ok(before.arcs === 1 && before.world_events === 1 && before.adventurer_trail === 1, 'the fixture has rows to keep');
+    assert.equal(migrate(db, clock), 7);
+    assert.equal(schemaVersion(db), 7);
+    for (const t of tables) assert.equal(count(t), before[t] + (t === 'schema_version' ? 1 : 0), `${t} kept`);
+    for (const t of ['world_ticks', 'tick_regions', 'tick_changes', 'tick_rows', 'living_state', 'region_world', 'recaps']) assert.equal(count(t), 0, `${t} exists and is empty`);
+    assert.equal((db.prepare('SELECT world_tick FROM arcs WHERE id = 1').get() as { world_tick: number | null }).world_tick, null, 'an old arc is not settled by any tick');
+    assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+    // The new tables' rules hold: roads and prices stay in range, one living_state row, a tick's trigger checked.
+    assert.throws(() => db.prepare('INSERT INTO region_world (rx, ry, roads, prices, updated_at) VALUES (0, 0, 3, 0, ?)').run(now), /CHECK/);
+    assert.throws(() => db.prepare('INSERT INTO region_world (rx, ry, roads, prices, updated_at) VALUES (0, 0, 0, 11, ?)').run(now), /CHECK/);
+    assert.throws(() => db.prepare('INSERT INTO living_state (id, paused_at, updated_at) VALUES (2, NULL, ?)').run(now), /CHECK/);
+    assert.throws(() => db.prepare("INSERT INTO world_ticks (trigger, status, started_at) VALUES ('cron', 'running', ?)").run(now), /CHECK/);
+    assert.throws(() => db.prepare("INSERT INTO recaps (adventurer_id, since, created_at, lines, source) VALUES (99, ?, ?, '[]', 'template')").run(now, now), /FOREIGN KEY/);
   } finally {
     db.close();
   }

@@ -658,6 +658,91 @@ export const MIGRATIONS: Migration[] = [
       CREATE UNIQUE INDEX arc_members_player ON arc_members(arc_id, player_id) WHERE status IN ('invited', 'joined');
     `,
   },
+  {
+    // Phase 4b: the world turns. Additive only: no existing table is rebuilt.
+    // The nightly tick's runs, their regions, lines and snapshots (before and
+    // after images of every row a tick changed); the living world's pause;
+    // each region's roads and prices; which tick applied an abandoned arc's
+    // outcome; "while you were away" recaps; and an index for active regions
+    // (where adventurers walked in the last 7 days).
+    version: 7,
+    sql: `
+      CREATE TABLE world_ticks (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        trigger TEXT NOT NULL CHECK (trigger IN ('schedule', 'admin')),
+        status TEXT NOT NULL CHECK (status IN ('running', 'done', 'failed')),
+        started_at TEXT NOT NULL,
+        finished_at TEXT,
+        -- The story half's state when it ran: on, paused_cap, paused_band or no_ai.
+        story TEXT NOT NULL DEFAULT 'on',
+        cost_usd REAL NOT NULL DEFAULT 0,
+        error TEXT,
+        -- 1 once its snapshots are pruned (rollback is no longer possible).
+        pruned INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE INDEX world_ticks_started ON world_ticks(started_at);
+      CREATE TABLE tick_regions (
+        tick_id INTEGER NOT NULL REFERENCES world_ticks(id),
+        rx INTEGER NOT NULL,
+        ry INTEGER NOT NULL,
+        rules_changes INTEGER NOT NULL DEFAULT 0,
+        story_moves INTEGER NOT NULL DEFAULT 0,
+        rolled_back_at TEXT,
+        PRIMARY KEY (tick_id, rx, ry)
+      );
+      CREATE TABLE tick_changes (
+        id INTEGER PRIMARY KEY,
+        tick_id INTEGER NOT NULL REFERENCES world_ticks(id),
+        rx INTEGER NOT NULL,
+        ry INTEGER NOT NULL,
+        kind TEXT NOT NULL,
+        line TEXT NOT NULL,
+        story INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE INDEX tick_changes_tick ON tick_changes(tick_id, id);
+      CREATE TABLE tick_rows (
+        id INTEGER PRIMARY KEY,
+        tick_id INTEGER NOT NULL REFERENCES world_ticks(id),
+        rx INTEGER NOT NULL,
+        ry INTEGER NOT NULL,
+        tbl TEXT NOT NULL,
+        row_key TEXT NOT NULL,
+        before TEXT,
+        after TEXT,
+        -- Set when the change cannot be undone (rollback refuses and says why).
+        note TEXT,
+        UNIQUE (tick_id, tbl, row_key)
+      );
+      CREATE INDEX tick_rows_region ON tick_rows(tick_id, rx, ry);
+      CREATE INDEX tick_rows_key ON tick_rows(tbl, row_key, tick_id);
+      CREATE TABLE living_state (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        paused_at TEXT,
+        updated_at TEXT NOT NULL
+      );
+      CREATE TABLE region_world (
+        rx INTEGER NOT NULL,
+        ry INTEGER NOT NULL,
+        roads INTEGER NOT NULL DEFAULT 0 CHECK (roads BETWEEN -1 AND 2),
+        prices INTEGER NOT NULL DEFAULT 0 CHECK (prices BETWEEN -10 AND 10),
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (rx, ry)
+      );
+      ALTER TABLE arcs ADD COLUMN world_tick INTEGER;
+      CREATE TABLE recaps (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        adventurer_id INTEGER NOT NULL REFERENCES adventurers(id),
+        since TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        lines TEXT NOT NULL,
+        narration TEXT,
+        source TEXT NOT NULL CHECK (source IN ('template', 'pending', 'dm')),
+        dismissed_at TEXT
+      );
+      CREATE INDEX recaps_adv ON recaps(adventurer_id, dismissed_at);
+      CREATE INDEX adventurer_trail_at ON adventurer_trail(at);
+    `,
+  },
 ];
 
 export function openDb(path: string): DatabaseSync {
