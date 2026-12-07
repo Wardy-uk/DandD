@@ -813,6 +813,8 @@ export class DungeonMaster {
     }
     const town = g.settlementAt(a);
     const local = g.localPlace(a);
+    /** News lines already in the scene (4b: a remembered fact that is also today's news is told once). */
+    const told: string[] = [];
     // Where each person is from the adventurer (7 Dec 2026: the DM had a guard 30 tiles away "watching you the whole time").
     const whereIs = (n: Npc): string => {
       if (n.placeId === null) return 'beside you';
@@ -870,7 +872,10 @@ export class DungeonMaster {
       });
       out.push(`Services: ${counters.join(', ')}, courier ${services.includes('courier') ? 'open' : 'none here'}.${shut ? ` ${shut}` : ''}`);
       const news = g.living.newsAt(town.id, now);
-      if (news?.lines.length) out.push(`News and rumours here today: ${news.lines.join(' | ')}`);
+      if (news?.lines.length) {
+        out.push(`News and rumours here today: ${news.lines.join(' | ')}`);
+        told.push(...news.lines);
+      }
       const board = g.jobs.boardAt(a);
       if (board) {
         const taken = new Set(g.jobs.takenToday(a.id));
@@ -897,9 +902,10 @@ export class DungeonMaster {
       { adv: a.id, places: [local?.id, dPlace].filter((x): x is string => typeof x === 'string'), npcs: (local ? g.npcs.ensure(local.id).filter((n) => n.alive).map((n) => n.id) : []).slice(0, 12), factions: factionIds, arcs: g.arcs.idsFor(a.id) },
       a,
     );
-    if (facts.length) {
+    const untold = facts.filter((f) => !told.some((l) => l.includes(f.text)));
+    if (untold.length) {
       out.push('What the world remembers (engine facts, oldest first; never contradict them):');
-      for (const f of facts) out.push(`- ${quoteInput(f.text)}`);
+      for (const f of untold) out.push(`- ${quoteInput(f.text)}`);
     }
     const others = members.filter((m) => m.id !== a.id);
     out.push(others.length ? `Others at the table (they hear everything): ${others.map((o) => `${o.name}${o.char ? ` (${CALLING_DEFS[o.char.calling].name} ${o.char.level}, ${o.hp}/${maxHp(o.char)} HP)` : ''}`).join(', ')}.` : 'Nobody else is with them.');

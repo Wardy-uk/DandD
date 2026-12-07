@@ -243,6 +243,20 @@ describe('the nightly world tick', () => {
     }
   });
 
+  test("the DM scene tells a fact once: today's news is not repeated under what the world remembers", async () => {
+    const t = setup();
+    try {
+      const town = t.game.settlementAt(t.a);
+      assert.ok(town);
+      t.game.chronicle.write('raid', town.x, town.y, town.id, `Raiders burnt {place:${town.id}}.`, [{ kind: 'faction', ref: BANDITS }]);
+      const scene = t.game.dm.sceneText(t.a, [t.a], null, false);
+      assert.match(scene, /News and rumours here today: .*Raiders burnt /);
+      assert.equal(scene.split('Raiders burnt ').length - 1, 1);
+    } finally {
+      await t.done();
+    }
+  });
+
   test('dearer prices after a raid reach the shop', async () => {
     const t = setup();
     try {
