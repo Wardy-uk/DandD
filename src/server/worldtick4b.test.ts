@@ -640,6 +640,29 @@ describe('review fixes', () => {
     }
   });
 
+  test('a tick whose bookkeeping throws is failed and never left running', async () => {
+    const t = setup();
+    try {
+      const b = bandSetup(t.env, t.game);
+      t.env.clock.set(new Date(b.arriveAt + HOUR));
+      const db = t.env.ctx.db;
+      db.exec("CREATE TRIGGER fail_regions BEFORE INSERT ON tick_regions BEGIN SELECT RAISE(ABORT, 'disk full'); END");
+      const r = t.game.worldTick.start('admin');
+      assert.ok(r.ok);
+      await t.game.worldTick.idle();
+      assert.equal(t.game.worldTick.livingView().running, null);
+      const row = t.game.worldTick.list(1)[0];
+      assert.equal(row.status, 'failed');
+      assert.match(row.error ?? '', /disk full/);
+      db.exec('DROP TRIGGER fail_regions');
+      t.env.clock.advance(HOUR);
+      const d = await runTick(t);
+      assert.equal(d.status, 'done', 'the next one runs');
+    } finally {
+      await t.done();
+    }
+  });
+
   test('after a rollback, clients are told: the people of the raided place, and a world reload for the holding', async () => {
     const t = setup();
     try {

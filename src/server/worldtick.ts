@@ -267,16 +267,21 @@ export class WorldTick {
       this.snap = snap;
       this.rulesHalf(snap, active, since, now);
       snap.seal();
+      this.snap = null;
+      this.writeRegions(snap);
+      pruneSnapshots(db, now);
     } catch (err) {
       this.snap = null;
-      snap.seal();
+      try {
+        snap.seal();
+      } catch {
+        // the tick is failed below either way
+      }
       this.finish(snap, err);
       return { ok: true, summary: this.summary(tickId) as TickSummary };
     } finally {
       this.snap = null;
     }
-    this.writeRegions(snap);
-    pruneSnapshots(db, now);
     this.work = this.storyHalf(snap, active, story, now)
       .then(() => this.finish(snap, null))
       .catch((err: unknown) => this.finish(snap, err));
@@ -291,15 +296,31 @@ export class WorldTick {
   }
 
   private finish(snap: Snap, err: unknown): void {
+    try {
+      this.record(snap, err);
+    } catch (e) {
+      console.error('[quest] world tick not recorded:', e instanceof Error ? e.message : e);
+    } finally {
+      // Whatever happened, the next tick may run.
+      this.running = null;
+    }
+    this.game.living.broadcast(this.now(), true);
+  }
+
+  private record(snap: Snap, err0: unknown): void {
     const db = this.game.ctx.db;
-    this.writeRegions(snap);
+    let err = err0;
+    try {
+      this.writeRegions(snap);
+    } catch (e) {
+      // The tick is still marked finished (failed), so it is never left running.
+      err ??= e;
+    }
     const t = db.prepare('SELECT started_at FROM world_ticks WHERE id = ?').get(snap.tickId) as { started_at: string };
     const now = iso(this.now());
     const cost = Number((db.prepare("SELECT COALESCE(SUM(cost_usd), 0) AS c FROM ai_ledger WHERE feature = 'world_tick' AND ts >= ? AND ts <= ?").get(t.started_at, now) as { c: number }).c);
     if (err) console.error('[quest] world tick failed:', err instanceof Error ? err.stack : err);
     db.prepare('UPDATE world_ticks SET status = ?, finished_at = ?, cost_usd = ?, error = ? WHERE id = ?').run(err ? 'failed' : 'done', now, cost, err ? String(err instanceof Error ? err.message : err).slice(0, 300) : null, snap.tickId);
-    this.running = null;
-    this.game.living.broadcast(this.now(), true);
   }
 
   /** Every active region (and every region with an abandoned arc to settle): bands, then the small rules. */
