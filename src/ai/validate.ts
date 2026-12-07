@@ -46,6 +46,19 @@ export interface NamingInput {
   leadPlaces: ReadonlySet<string>;
   /** Phase 4a: the region's factions (renamed too). */
   regionFactions?: ReadonlyArray<{ id: string }>;
+  /** Every place name the naming call was shown (found or not): no faction name may use a word of one. */
+  placeNames?: readonly string[];
+}
+
+/** Words too short or common to count as giving a place away. */
+const NAME_STOP = new Set(['the', 'of', 'and', 'an', 'at', 'in', 'on', 'by', 'to', 'for', 'from', 'with']);
+
+/** The telling words of a name: letters only, lower case, three or more letters, not a stop word. */
+export function nameWords(name: string): string[] {
+  return name
+    .toLowerCase()
+    .split(/[^\p{L}]+/u)
+    .filter((w) => w.length >= 3 && !NAME_STOP.has(w));
 }
 
 export interface NamingOutput {
@@ -145,6 +158,8 @@ export function validateNaming(raw: unknown, inp: NamingInput): { out: NamingOut
     out.npcs.push({ id, name });
   }
   const factionIds = new Set((inp.regionFactions ?? []).map((f) => f.id));
+  // Old names and the new ones just given: an unfound place's name never reaches a client through a faction's.
+  const placeWords = new Set([...(inp.placeNames ?? []), ...out.places.map((p) => p.name)].flatMap(nameWords));
   const seenFaction = new Set<string>();
   for (const f of Array.isArray(r.factions) ? r.factions : []) {
     const id = (f as { id?: unknown })?.id;
@@ -153,8 +168,12 @@ export function validateNaming(raw: unknown, inp: NamingInput): { out: NamingOut
       problems.push({ what: `faction ${String(id)}`, why: 'not a faction of this region' });
       continue;
     }
-    if (!validName(name) || !claim(name)) {
-      problems.push({ what: `faction ${id}`, why: 'invalid or duplicate name' });
+    if (!validName(name) || nameWords(name).some((w) => placeWords.has(w))) {
+      problems.push({ what: `faction ${id}`, why: 'invalid, or uses a place’s name' });
+      continue;
+    }
+    if (!claim(name)) {
+      problems.push({ what: `faction ${id}`, why: 'duplicate name' });
       continue;
     }
     seenFaction.add(id);

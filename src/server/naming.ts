@@ -257,6 +257,7 @@ export class Naming {
       regionNpcs: npcs,
       leadPlaces: new Set(neighbours.map((p) => p.id)),
       regionFactions: factions,
+      placeNames: neighbours.map((p) => p.name),
     });
     for (const p of problems) console.warn(`[quest] naming region ${target}: dropped ${p.what} (${p.why})`);
     if (!out.regionName && out.places.length === 0) return false;
