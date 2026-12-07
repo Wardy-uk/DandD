@@ -204,7 +204,8 @@ export class Factions {
       if (before < TRUSTED_AT && value >= TRUSTED_AT) this.game.arcs.offerDeed(a, { k: 'trusted', factionId });
       this.game.sendSheet(a);
     }
-    if (ripple) for (const k of knockOn(delta, this.relations(factionId))) this.change(a, k.faction, k.delta, 'knock-on', `for their dealings with ${f.name}`, false);
+    // Only what was applied ripples (a gain capped to nothing ripples nothing).
+    if (ripple && applied !== 0) for (const k of knockOn(applied, this.relations(factionId))) this.change(a, k.faction, k.delta, 'knock-on', `for their dealings with ${f.name}`, false);
     return applied;
   }
 
