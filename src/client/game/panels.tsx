@@ -340,6 +340,19 @@ export function SheetView({ store, send, onClose }: { store: WorldStore; send: S
           </li>
         ))}
       </ul>
+      <h3>Standing</h3>
+      {(sheet.standing ?? []).length === 0 ? <p className="small muted">You have not dealt with any faction yet.</p> : null}
+      <ul className="list">
+        {(sheet.standing ?? []).map((s) => (
+          <li key={s.factionId}>
+            <span className="list-main">
+              <span className="list-title">{s.name}</span>
+              <span className="small muted">{s.label}</span>
+            </span>
+            <span className={`tag standing-${s.value < 0 ? 'bad' : s.value > 0 ? 'good' : 'none'}`}>{s.tier}</span>
+          </li>
+        ))}
+      </ul>
       <h3>Jobs</h3>
       <JobsList jobs={sheet.jobs ?? []} />
       <h3>Equipped</h3>
@@ -351,6 +364,7 @@ export function SheetView({ store, send, onClose }: { store: WorldStore; send: S
             <span className="list-main">
               <span className={`list-title ${RARITY_CLASS[i.rarity]}`}>{i.name}</span>
               <span className="small muted">{itemLine(i)}</span>
+              {i.lore ? <span className="small item-lore">{i.lore}</span> : null}
             </span>
             <button type="button" className="button button-quiet" disabled={inFight} onClick={() => void post('unequip', { item: i.id })}>
               Remove
@@ -370,7 +384,8 @@ export function SheetView({ store, send, onClose }: { store: WorldStore; send: S
                   {i.name}
                   {isMaterial(i.base) ? ` x${i.qty ?? 1}` : ''}
                 </span>
-                <span className="small muted">{isQuestItem(i.base) ? 'For a job: it stays with you' : isMaterial(i.base) ? 'Crafting material' : itemLine(i)}</span>
+                <span className="small muted">{isQuestItem(i.base) ? (i.base === 'arcrelic' ? 'For an arc: it stays with you' : 'For a job: it stays with you') : isMaterial(i.base) ? 'Crafting material' : itemLine(i)}</span>
+                {i.lore ? <span className="small item-lore">{i.lore}</span> : null}
               </span>
               <span className="row-actions">
                 {salvageYield(i) ? (
@@ -699,6 +714,8 @@ interface ShopData {
   /** Phase 3: who runs each counter, and whether it is open. */
   counters?: Record<'shop' | 'healer' | 'forge' | 'board', { open: boolean; message?: string; npc: CounterNpc | null }>;
   discounts?: { shop: number; healer: number; forge: number };
+  /** Phase 4a: who holds this place, and how you stand with them. */
+  faction?: { id: string; name: string; kind: string; value: number; tier: string } | null;
 }
 
 const TAB_COUNTER: Record<ShopTab, 'shop' | 'healer' | 'forge' | 'board' | null> = { buy: 'shop', sell: 'shop', healer: 'healer', forge: 'forge', board: 'board', courier: null, news: null };
@@ -810,6 +827,11 @@ export function ShopView({ store, onClose, initialTab, onTalk }: { store: WorldS
         </button>
         <h2>{shop.settlement}</h2>
       </div>
+      {shop.faction ? (
+        <p className="small muted town-holder">
+          Held by {shop.faction.name}. You are <span className={`tag standing-${shop.faction.value < 0 ? 'bad' : shop.faction.value > 0 ? 'good' : 'none'}`}>{shop.faction.tier}</span> to them.
+        </p>
+      ) : null}
       <p className="small muted">You have {shop.gold} gold.</p>
       <div className="tabs" role="tablist">
         {(['buy', 'sell', 'healer', 'forge', 'board', 'courier', 'news'] as const)

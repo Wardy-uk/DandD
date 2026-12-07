@@ -157,6 +157,53 @@ export interface Sheet {
   safePlace?: string | null;
   abilities?: Ability[];
   jobs?: TakenJob[];
+  /** Phase 4a: standing with every faction met, and who holds the place you stand in. */
+  standing?: StandingView[];
+  heldBy?: { id: string; name: string; kind: string; placeName: string | null; value: number; tier: string } | null;
+}
+
+/** Phase 4a: an adventurer's standing with one faction. */
+export interface StandingView {
+  factionId: string;
+  name: string;
+  kind: string;
+  label: string;
+  value: number;
+  tier: string;
+}
+
+/** Phase 4a: a faction as any client sees it (holdings and seat only where the place has been found). */
+export interface FactionView {
+  id: string;
+  name: string;
+  kind: string;
+  label: string;
+  rx: number;
+  ry: number;
+  seat: string | null;
+  holdings: string[];
+}
+
+/** Phase 4a: an arc as this adventurer sees it. */
+export interface ArcView {
+  id: number;
+  status: string;
+  relation: 'offer' | 'invite' | 'member' | 'past';
+  kind: string;
+  origin: 'lead' | 'deed';
+  goal: string;
+  pitch: string;
+  deadline: string | null;
+  offerExpires: string | null;
+  planning: boolean;
+  owner: string;
+  members: string[];
+  step: number;
+  steps: number;
+  beat: { kind: string; text: string; clue: string; options: Array<{ id: string; label: string }> | null; gold: number | null; npcId: number | null; npcName: string | null } | null;
+  done: string[];
+  outcome: string | null;
+  resolvedAt: string | null;
 }
 
 export interface TradeSide {
@@ -328,6 +375,10 @@ export class WorldStore {
   dmThinking = false;
   npcs: Npc[] = [];
   leads: Lead[] = [];
+  /** Phase 4a: my adventurer's arcs (offers, invitations, the ones they are on, the last few finished), and every known faction. */
+  arcs: ArcView[] = [];
+  arcsFor: number | null = null;
+  factions: FactionView[] = [];
   /** Phase 3b: roamers my adventurer can see, Ranger tracks, my happening, bands and burnt hamlets. */
   roamers = new Map<number, Roamer>();
   roamerAnims = new Map<number, Anim>();
@@ -389,6 +440,7 @@ export class WorldStore {
       fallen: Fallen[];
       npcs?: Npc[];
       living?: { bands: BandView[]; raided: RaidedView[] };
+      factions?: FactionView[];
     }>('GET', 'world');
     if (r.status !== 200 || !r.data) return false;
     this.me = r.data.you;
@@ -406,6 +458,7 @@ export class WorldStore {
     this.npcs = r.data.npcs ?? [];
     this.bands = r.data.living?.bands ?? [];
     this.raided = r.data.living?.raided ?? [];
+    this.factions = r.data.factions ?? [];
     // Only ever one of this player's own adventurers.
     if (this.myAdvId !== null && this.advs.get(this.myAdvId)?.playerId !== this.me?.id) this.myAdvId = null;
     const me = this.myAdventurer();
@@ -453,6 +506,23 @@ export class WorldStore {
       this.leads = r.data.leads;
       this.changed();
     }
+  }
+
+  /** Phase 4a: my adventurer's arcs. */
+  async loadArcs(): Promise<void> {
+    const id = this.myAdvId;
+    if (id === null) return;
+    const r = await api<{ arcs: ArcView[] }>('GET', `adventurers/${id}/arcs`);
+    if (r.status === 200 && r.data && this.myAdvId === id) {
+      this.arcs = r.data.arcs;
+      this.arcsFor = id;
+      this.changed();
+    }
+  }
+
+  /** The faction holding a found place (from the world's faction list), if any. */
+  holderOf(placeId: string): FactionView | null {
+    return this.factions.find((f) => f.holdings.includes(placeId)) ?? null;
   }
 
   async loadTrails(): Promise<void> {
@@ -758,6 +828,14 @@ export class WorldStore {
       case 'leads':
         if (msg.advId === this.myAdvId) {
           this.leads = msg.leads;
+          this.changed();
+        }
+        break;
+      // Phase 4a: my adventurer's arcs changed (an offer, a step done, a deadline passed).
+      case 'arcs':
+        if (msg.advId === this.myAdvId) {
+          this.arcs = msg.arcs ?? [];
+          this.arcsFor = msg.advId;
           this.changed();
         }
         break;

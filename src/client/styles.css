@@ -1640,3 +1640,141 @@ input[aria-invalid='true'] {
     margin-top: auto;
   }
 }
+
+/* Phase 4a: arcs, standing and item lore. */
+.arcs {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+.arc-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+.arcs .arc-section-head {
+  font-family: var(--display);
+  font-size: 1.25rem;
+  margin: 0.5rem 0 0;
+}
+.arc-card {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 0.75rem 0.85rem;
+  background: rgba(255, 255, 255, 0.02);
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  min-width: 0;
+}
+.arc-card.arc-offer,
+.arc-card.arc-invite {
+  border-color: rgba(224, 164, 74, 0.55);
+}
+.arc-card.arc-past {
+  opacity: 0.75;
+}
+.arc-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+.arcs .arc-goal {
+  font-family: var(--display);
+  font-size: 1.2rem;
+  line-height: 1.25;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.arc-pitch {
+  margin: 0;
+  line-height: 1.4;
+}
+.arc-card p {
+  margin: 0;
+}
+.arc-step {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  border-left: 2px solid var(--accent);
+  padding-left: 0.6rem;
+}
+.arc-step-n {
+  font-size: 0.75rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--accent);
+}
+.arc-step-text {
+  overflow-wrap: anywhere;
+}
+.arc-clue {
+  font-style: italic;
+}
+.arc-done ul {
+  margin: 0.25rem 0 0;
+  padding-left: 1.1rem;
+}
+.arc-actions .button {
+  flex: 1 1 auto;
+}
+.arc-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  width: 100%;
+  text-align: left;
+  font: inherit;
+  color: var(--text);
+  background: rgba(224, 164, 74, 0.06);
+  border: 1px solid rgba(224, 164, 74, 0.35);
+  border-radius: 10px;
+  padding: 0.6rem 0.75rem;
+  cursor: pointer;
+}
+.arc-strip-row {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.arc-strip-goal {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.arc-strip-row .small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.arc-strip-offers {
+  color: var(--accent);
+}
+.tag.standing-good {
+  border-color: #5f9c55;
+  color: #8fd18a;
+}
+.tag.standing-bad {
+  border-color: #c0473a;
+  color: #f08a7a;
+}
+.item-lore {
+  font-style: italic;
+  color: #c9bfa8;
+  line-height: 1.35;
+}
+.town-holder {
+  margin: 0.25rem 0 0.5rem;
+}
+
+/* Phase 4a on a phone: arc buttons stack full width, the strip stays compact. */
+@media (max-width: 899px) {
+  .arc-actions .button {
+    flex: 1 1 100%;
+  }
+  .arc-strip-row .small {
+    white-space: normal;
+  }
+}

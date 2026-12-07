@@ -12,6 +12,7 @@ import { CreateCharacter, FightEndCard, FightHud, HpBar, RestBar, RestMini, Shee
 import { combatantAt, fightView } from './overlays.ts';
 import { chebyshev } from '../../rules/battlemap.ts';
 import { LeadsList, StoryPanel } from './story.tsx';
+import { ArcStrip, ArcsView } from './arcs.tsx';
 import type { ShopTab } from './panels.tsx';
 
 const SERVICE_TAB: Record<string, ShopTab> = { shop: 'buy', healer: 'healer', forge: 'forge', board: 'board', courier: 'courier' };
@@ -54,7 +55,7 @@ export function GameScreen({ player, onSignedOut }: { player: Player; onSignedOu
   const [view, setView] = useState<'tiles' | 'chart'>('tiles');
   const [sheetOpen, setSheetOpen] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [panel, setPanel] = useState<'main' | 'sheet' | 'shop'>('main');
+  const [panel, setPanel] = useState<'main' | 'sheet' | 'shop' | 'arcs'>('main');
   const [shopTab, setShopTab] = useState<ShopTab>('buy');
 
   const signedOutRef = useRef(onSignedOut);
@@ -78,9 +79,12 @@ export function GameScreen({ player, onSignedOut }: { player: Player; onSignedOu
     store.storyFor = null;
     store.talkTo = null;
     store.dmThinking = false;
+    store.arcs = [];
+    store.arcsFor = null;
     void store.loadSheet();
     void store.loadStory();
     void store.loadLeads();
+    void store.loadArcs();
     store.changed();
   };
 
@@ -91,6 +95,11 @@ export function GameScreen({ player, onSignedOut }: { player: Player; onSignedOu
       void store.loadStory();
       void store.loadLeads();
     }
+  }, [version]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Phase 4a: the arcs follow the adventurer being played.
+  useEffect(() => {
+    if (store.myAdvId !== null && store.arcsFor !== store.myAdvId) void store.loadArcs();
   }, [version]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // The DM opened a service: show the town panel on that tab.
@@ -273,6 +282,18 @@ export function GameScreen({ player, onSignedOut }: { player: Player; onSignedOu
           <div className="side-content">
             {panel === 'sheet' ? (
               <SheetView store={store} send={send} onClose={() => setPanel('main')} />
+            ) : panel === 'arcs' ? (
+              <ArcsView
+                store={store}
+                onClose={() => setPanel('main')}
+                onTalk={(npcId) => {
+                  const n = store.npcs.find((x) => x.id === npcId);
+                  if (!n) return;
+                  store.talkTo = n;
+                  setPanel('main');
+                  store.changed();
+                }}
+              />
             ) : panel === 'shop' ? (
               <ShopView
                 key={shopTab}
@@ -300,6 +321,7 @@ export function GameScreen({ player, onSignedOut }: { player: Player; onSignedOu
               if (p === 'shop') setShopTab('buy');
               setPanel(p);
             }} /> : null}
+            {me?.created ? <ArcStrip store={store} onOpen={() => setPanel('arcs')} /> : null}
             <MoreLists
               store={store}
               me={me}
@@ -464,7 +486,7 @@ function Adventurers({ store, me, onPlay }: { store: WorldStore; me: Adventurer 
 }
 
 /** What you can do where you stand: rest, the town, dungeons, loot, trade, join a fight. */
-function Actions({ store, me, send, onPanel }: { store: WorldStore; me: Adventurer; send: (m: Record<string, unknown>) => void; onPanel: (p: 'sheet' | 'shop') => void }) {
+function Actions({ store, me, send, onPanel }: { store: WorldStore; me: Adventurer; send: (m: Record<string, unknown>) => void; onPanel: (p: 'sheet' | 'shop' | 'arcs') => void }) {
   const sheet = store.sheet && store.sheet.id === me.id ? store.sheet : null;
   const near = (x: number, y: number, plane: string) => plane === me.plane && chebyshev(x, y, me.x, me.y) <= 1;
   const dungeonHere = me.plane === WORLD ? [...store.places.values()].find((p) => p.kind === 'dungeon' && near(p.x, p.y, WORLD)) : undefined;
@@ -487,6 +509,12 @@ function Actions({ store, me, send, onPanel }: { store: WorldStore; me: Adventur
       <div className="action-grid">
         <button type="button" className="button button-quiet" onClick={() => onPanel('sheet')}>
           Sheet{sheet?.pending ? ' (level up!)' : ''}
+        </button>
+        <button type="button" className="button button-quiet" onClick={() => onPanel('arcs')}>
+          Arcs{(() => {
+            const waiting = store.arcs.filter((a) => a.relation === 'offer' || a.relation === 'invite').length;
+            return waiting ? ` (${waiting} offered)` : '';
+          })()}
         </button>
         {town ? (
           <button type="button" className="button button-quiet" onClick={() => onPanel('shop')}>
@@ -660,6 +688,7 @@ function Places({ store, me, onTravel }: { store: WorldStore; me: Adventurer | n
               <span className="list-title">{p.name}</span>
               <span className="muted small">
                 {KIND_LABEL[p.kind] ?? p.kind}
+                {store.holderOf(p.id) ? ` · ${store.holderOf(p.id)?.name}` : ''}
                 {me ? ` · ${distanceText(me, p)}` : ''}
               </span>
             </span>
