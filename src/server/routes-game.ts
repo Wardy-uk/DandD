@@ -293,7 +293,7 @@ export function gameRouter(ctx: Ctx, game: Game): express.Router {
     res.json({ arcs: game.arcs.list(id) });
   }));
 
-  const arcStatus = (error: string): number => (error === 'no_such_offer' || error === 'no_such_arc' ? 404 : error === 'too_many_arcs' || error === 'not_enough' ? 409 : 400);
+  const arcStatus = (error: string): number => (error === 'no_such_offer' || error === 'no_such_arc' ? 404 : error === 'too_many_arcs' || error === 'not_enough' || error === 'same_target' ? 409 : 400);
   router.post('/adventurers/:id/arcs/:aid/:what', auth, (req: Authed, res) => {
     const aid = parseId(req.params.aid);
     const what = req.params.what;

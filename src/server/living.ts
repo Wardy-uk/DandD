@@ -336,8 +336,8 @@ export class Living {
     ]);
     this.broadcast(now, true);
     // Phase 4a: defending a faction's holding raises standing with it; arcs on this band move on; the nest it came from is a deed offer.
-    this.game.arcs.onBandGone(b.id, 'killed');
     const winners = s.combatants.filter((c) => c.side === 'hero' && c.status !== 'fled' && c.advId !== undefined).map((c) => this.game.adv(c.advId as number)).filter((x): x is NonNullable<typeof x> => x !== null);
+    this.game.arcs.onBandGone(b.id, 'killed', winners.map((w) => w.id));
     for (const w of winners) {
       if (holder) this.game.factions.change(w, holder.id, STANDING_EVENTS.defended, 'defended', `broke ${b.name}`);
       this.game.arcs.offerDeed(w, { k: 'band_broken', bandId: b.id, targetPlaceId: b.targetPlace, originPlaceId: b.originPlace, species: b.species });

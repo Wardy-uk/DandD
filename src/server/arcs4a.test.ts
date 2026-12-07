@@ -451,9 +451,9 @@ describe('deadlines (injected clock)', () => {
       const head = arc2.beats.find((b) => b.kind === 'talk');
       assert.ok(head, 'the headman is warned');
       assert.equal(t.game.arcs.onTalk(t.a, head.npcId as number).done, true);
-      t.game.arcs.onBandGone(9002, 'killed');
+      t.game.arcs.onBandGone(9002, 'killed', [t.a.id]);
       const got = t.game.arcs.get(arc2.id);
-      assert.notEqual(got?.beats.find((b) => b.kind === 'defeat')?.doneAt, null, 'broken by anyone: done');
+      assert.notEqual(got?.beats.find((b) => b.kind === 'defeat')?.doneAt, null, 'broken by a member: done');
       const arc3Raid = t.game.arcs.offer(t.a, { k: 'band', bandId: 9003, targetPlaceId: hamlet.id, originPlaceId: null, eta: t.env.clock().getTime() + 30 * HOUR, species: 'goblins' });
       assert.ok(arc3Raid);
       t.game.arcs.accept(t.a.id, arc3Raid.id);

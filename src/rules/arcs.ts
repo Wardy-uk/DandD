@@ -139,6 +139,8 @@ export const ARC_OFFER_MS = 3 * 86_400_000;
 /** At most this many offers waiting, and this many active arcs, per adventurer (the dead do not count). */
 export const MAX_PENDING_OFFERS = 3;
 export const MAX_ACTIVE_ARCS = 3;
+/** Invitations to join someone else's arc are counted apart from your own offers (review fix 11), at most this many. */
+export const MAX_PENDING_INVITES = 3;
 /** At most one offer spun from a deed per adventurer per (local) day. */
 export const DEED_OFFERS_PER_DAY = 1;
 /** At most this many arcs a player may have planned by the AI a (local) day; past it, plans are rules templates. */

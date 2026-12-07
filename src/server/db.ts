@@ -615,6 +615,8 @@ export const MIGRATIONS: Migration[] = [
         relic_item INTEGER,
         -- The place the arc is about (from the seed), for engine-written facts that never quote AI text.
         anchor TEXT,
+        -- When an AI plan was started (before the call): the per-player daily plan cap counts these, whatever became of the arc.
+        plan_started_at TEXT,
         outcome TEXT,
         created_at TEXT NOT NULL,
         accepted_at TEXT,
@@ -623,6 +625,11 @@ export const MIGRATIONS: Migration[] = [
       -- The same thing is never offered twice to one player (any of their adventurers).
       CREATE UNIQUE INDEX arcs_once ON arcs(player_id, origin_key);
       CREATE INDEX arcs_status ON arcs(status);
+      -- The lazy clock looks only at arcs that are due (review fix 10).
+      CREATE INDEX arcs_deadline ON arcs(status, deadline_at);
+      CREATE INDEX arcs_expiry ON arcs(status, offer_expires_at);
+      CREATE INDEX arcs_player_plan ON arcs(player_id, plan_started_at);
+      CREATE INDEX arcs_adv_created ON arcs(adventurer_id, origin, created_at);
       CREATE TABLE arc_beats (
         arc_id INTEGER NOT NULL REFERENCES arcs(id),
         idx INTEGER NOT NULL,
