@@ -165,6 +165,13 @@ describe('checks on AI output', () => {
     assert.equal(cleanProse('**bold** _x_', 100), 'bold x');
     assert.equal(cleanProse(7, 100), null);
     assert.equal(cleanProse('   ', 100), null);
+    // 7 Dec 2026: the DM quoted its briefing back to the player.
+    assert.equal(
+      cleanProse('Scene says "Around: woodland, open grass", so there are trees close by. Dead branches lie in the leaf-mould.', 300),
+      'Dead branches lie in the leaf-mould.',
+    );
+    assert.equal(cleanProse('The scene lists a smith.', 100), 'The scene lists a smith.', 'never emptied: kept whole if nothing would be left');
+    assert.equal(cleanProse('Rain on the thatch.\n\nA dog barks.', 100), 'Rain on the thatch.\n\nA dog barks.', 'paragraphs survive when nothing is dropped');
   });
 
   test('a naming pass keeps what is valid and drops the rest, entry by entry', () => {

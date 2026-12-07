@@ -137,6 +137,35 @@ describe('a DM turn: the tool loop', () => {
     }
   });
 
+  // 7 Dec 2026: standing deep in a wood, the DM put Wardy at a meadow's edge looking at "a dark line of woodland".
+  test('the scene names the ground underfoot first, then what is close and further out', async () => {
+    const t = setup([{ text: 'Trees all round.' }]);
+    try {
+      let spot: [number, number] | null = null;
+      for (let r = 20; r < 200 && !spot; r++) for (let dx = -r; dx <= r && !spot; dx++) {
+        const x = t.start.x + dx;
+        const y = t.start.y + r;
+        let all = true;
+        for (let j = -2; j <= 2 && all; j++) for (let i = -2; i <= 2 && all; i++) all = t.game.terrainAt(x + i, y + j) === T.FOREST;
+        if (all) spot = [x, y];
+      }
+      assert.ok(spot, 'a patch of wood near the start');
+      teleport(t.game, t.a, spot[0], spot[1]);
+      const ground = t.game.dm.groundOf(t.a);
+      assert.equal(ground.under, 'woodland');
+      assert.deepEqual(ground.close, ['woodland']);
+      assert.match(t.game.dm.lookText(t.a), /: you stand in woodland/);
+      t.game.dm.say(t.a.id, 'Any wood here?', null);
+      await t.game.dm.idle();
+      const scene = (t.fake.requests[0].messages[0].content as Array<{ text: string }>)[1].text;
+      assert.match(scene, /Underfoot: woodland \(the adventurer is standing in it\)\. Within 2 tiles: woodland\./);
+      const sys = (t.fake.requests[0].system as Array<{ text: string }>)[0].text;
+      assert.match(sys, /"Underfoot" line is the ground the adventurer is standing in right now/);
+    } finally {
+      t.env.cleanup();
+    }
+  });
+
   test('the request keeps the stable prefix cached and the volatile scene after the breakpoints', async () => {
     const t = setup([{ text: 'Rain on the thatch.' }]);
     try {

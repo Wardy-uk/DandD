@@ -13,6 +13,9 @@ export function validName(raw: unknown, max = 40): raw is string {
 }
 
 /** Prose: printable, no markup, within a length. Returns cleaned text or null. */
+/** A sentence about the DM's own briefing, not the world. */
+export const META_TALK = /\b(the )?scene (says|said|lists|listed|shows|notes|mentions|gives|tells)\b|\b(Underfoot|Around|Within \d+ tiles):|\bthe engine\b/i;
+
 export function cleanProse(raw: unknown, max: number): string | null {
   if (typeof raw !== 'string') return null;
   let t = raw
@@ -26,6 +29,12 @@ export function cleanProse(raw: unknown, max: number): string | null {
   // eslint-disable-next-line no-control-regex
   t = t.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '');
   if (!t) return null;
+  // 7 Dec 2026: the DM opened with 'Scene says "Around: woodland, open grass", so...'. Drop any sentence that
+  // talks about its own briefing; keep the text as it was if that would leave nothing.
+  if (META_TALK.test(t)) {
+    const kept = t.split(/(?<=[.!?]["”’']?)\s+/).filter((s) => !META_TALK.test(s));
+    if (kept.length) t = kept.join(' ');
+  }
   if ([...t].length > max) {
     const cut = [...t].slice(0, max).join('');
     const stop = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('! '), cut.lastIndexOf('? '));

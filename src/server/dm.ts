@@ -29,6 +29,8 @@ import { T, regionOfTile } from '../world/tiles.ts';
 import { placeOfPlane } from './dungeons.ts';
 import type { Adv, Game } from './game.ts';
 const WORLD = 'world';
+/** Plain words for ground, for the DM's scene and the templated look. */
+const TERRAIN_WORDS: Record<number, string> = { [T.FLOOR]: 'paving and floors', [T.WALL]: 'building walls', [T.GRASS]: 'open grass', [T.FOREST]: 'woodland', [T.WATER]: 'deep water', [T.SHALLOWS]: 'shallows', [T.FORD]: 'a ford', [T.SAND]: 'sand', [T.ROCK]: 'bare rock', [T.STONY]: 'stony ground', [T.MARSH]: 'marsh', [T.RIVER]: 'a river', [T.ROAD]: 'a road', [T.BRIDGE]: 'a bridge', [T.PASS]: 'a mountain pass' };
 import { ROLE_LABEL, SERVICE_ROLE, npcLabel } from './npcs.ts';
 import { HAIL_RANGE } from './life.ts';
 import type { Npc } from './npcs.ts';
@@ -796,7 +798,7 @@ export class DungeonMaster {
       if (inside) out.push(inside);
       const hist = g.naming.history(rx, ry);
       if (hist.length) out.push(`What people say about this region: ${hist.join(' ')}`);
-      out.push(`Around: ${this.terrainSummary(a)}.`);
+      out.push(`${this.terrainSummary(a)}.`);
       const within = g.localPlace(a)?.id ?? null;
       const near = g
         .discoveredPlaces()
@@ -950,19 +952,32 @@ export class DungeonMaster {
     return `The adventurer is IN ${home.name} (a ${home.kind}), ${indoors ? 'indoors, inside one of its buildings' : 'out among its buildings'}. Narrate them there, never out in open country.`;
   }
 
+  /**
+   * The ground: the tile they stand on, then the commonest ground close by and further out.
+   * 7 Dec 2026: with only a 13x13 count ("woodland, open grass") and the region's "meadow" theme, the DM put
+   * an adventurer standing deep in a wood at the edge of a meadow, looking at "a dark line of woodland".
+   */
+  groundOf(a: Adv): { under: string; close: string[]; wide: string[] } {
+    const name = (t: number): string | null => TERRAIN_WORDS[t] ?? null;
+    const top = (r: number, min: number): string[] => {
+      const counts = new Map<number, number>();
+      for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
+        const t = this.game.terrainAt(a.x + dx, a.y + dy);
+        counts.set(t, (counts.get(t) ?? 0) + 1);
+      }
+      return [...counts]
+        .filter(([t, n]) => name(t) && n >= min)
+        .sort((x, y) => y[1] - x[1])
+        .slice(0, 3)
+        .map(([t]) => name(t) as string);
+    };
+    return { under: name(this.game.terrainAt(a.x, a.y)) ?? 'open ground', close: top(2, 5), wide: top(6, 12) };
+  }
+
+  /** For the DM's scene. */
   private terrainSummary(a: Adv): string {
-    const counts = new Map<number, number>();
-    for (let dy = -6; dy <= 6; dy++) for (let dx = -6; dx <= 6; dx++) {
-      const t = this.game.terrainAt(a.x + dx, a.y + dy);
-      counts.set(t, (counts.get(t) ?? 0) + 1);
-    }
-    const names: Record<number, string> = { [T.FLOOR]: 'paving and floors', [T.WALL]: 'building walls', [T.GRASS]: 'open grass', [T.FOREST]: 'woodland', [T.WATER]: 'deep water', [T.SHALLOWS]: 'shallows', [T.SAND]: 'sand', [T.ROCK]: 'bare rock', [T.STONY]: 'stony ground', [T.MARSH]: 'marsh', [T.RIVER]: 'a river', [T.ROAD]: 'a road' };
-    const parts = [...counts]
-      .filter(([t, n]) => names[t] && n >= 6)
-      .sort((x, y) => y[1] - x[1])
-      .slice(0, 4)
-      .map(([t]) => names[t]);
-    return parts.join(', ') || 'nothing remarkable';
+    const g = this.groundOf(a);
+    return `Underfoot: ${g.under} (the adventurer is standing in it). Within 2 tiles: ${g.close.join(', ') || g.under}. Within 6 tiles: ${g.wide.join(', ') || g.under}. Describe their surroundings from these, nearest first; the region's theme is only its general character`;
   }
 
   private leadWhere(a: Adv, placeId: string): string {
@@ -1153,7 +1168,9 @@ export class DungeonMaster {
     const ry = regionOfTile(a.y);
     const region = g.regions().find((r) => r.rx === rx && r.ry === ry);
     const home = g.localPlace(a);
-    const parts = [home ? `${home.name}, ${region?.name ?? 'open country'}: ${this.terrainSummary(a)}.` : `${region?.name ?? 'Open country'}: ${this.terrainSummary(a)}.`];
+    const ground = this.groundOf(a);
+    const beyond = ground.wide.filter((w) => w !== ground.under);
+    const parts = [`${home ? `${home.name}, ${region?.name ?? 'open country'}` : (region?.name ?? 'Open country')}: you stand ${/^(woodland|marsh|shallows|deep water|a river|a ford)$/.test(ground.under) ? 'in' : 'on'} ${ground.under}${beyond.length ? `, with ${beyond.join(' and ')} further out` : ''}.`];
     const town = g.settlementAt(a);
     if (town) {
       const npcs = g.npcs.ensure(town.id).filter((n) => n.alive && n.role !== 'local' && n.role !== 'guard');
@@ -1270,7 +1287,7 @@ export class DungeonMaster {
       if (inside) out.push(inside);
       const hist = g.naming.history(rx, ry);
       if (hist.length) out.push(`What people say about this region: ${hist.join(' ')}`);
-      out.push(`Around: ${this.terrainSummary(a)}.`);
+      out.push(`${this.terrainSummary(a)}.`);
       const town = g.settlementAt(a);
       if (town) {
         const npcs = g.npcs.ensure(town.id);
