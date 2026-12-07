@@ -106,6 +106,12 @@ describe('offer seeds', () => {
     assert.deepEqual([...kinds].sort(), ['amends', 'avenge', 'clear', 'defend', 'errand', 'favour', 'peace', 'recover']);
   });
 
+  test('phase 4b: pitches read as English with any place name ("nesting at", never "made a nest of Ruins of ...")', () => {
+    const pitches = TRIGGERS.map((t) => seedArc(input(t))?.pitch ?? '');
+    assert.ok(pitches.every((p) => !/nest of/.test(p)));
+    assert.ok(pitches.some((p) => /^Something is nesting at \{place:[^}]+\}, and it is bleeding the roads\.$/.test(p)), pitches.join(' | '));
+  });
+
   test('deadlines: a band’s ETA, a killing’s amends; most arcs wait', () => {
     assert.equal(seedArc(input(TRIGGERS[5]))?.deadline, NOW + 36 * 3_600_000);
     assert.ok((seedArc(input(TRIGGERS[6]))?.deadline ?? 0) > NOW);

@@ -259,7 +259,7 @@ export function seedArc(inp: SeedInput): ArcSeed | null {
           success.push({ k: 'standing', faction: rule.id, delta: 1 });
           facs.push(rule.id);
         }
-        s = { ...base, kind: 'clear', goal: `Clear ${P(target.id)}.`, pitch: `Something has made a nest of ${P(target.id)}, and it is bleeding the roads.`, factions: facs, patron: rule?.id ?? null, beats, success, failure: [] };
+        s = { ...base, kind: 'clear', goal: `Clear ${P(target.id)}.`, pitch: `Something is nesting at ${P(target.id)}, and it is bleeding the roads.`, factions: facs, patron: rule?.id ?? null, beats, success, failure: [] };
       } else if (SITE_FIND.has(target.kind)) {
         const who = giver;
         if (!who) return null;
