@@ -172,38 +172,52 @@ export class WorldTick {
   }
 
   /**
-   * The world runs again. Every running clock moves on by the time it stood
-   * still (bands' march, burnt hamlets' rebuilding, arcs' deadlines and
-   * offers), so nothing fires the instant it resumes, and the bands that
-   * would have formed while it was paused never do.
+   * The world runs again. What was already due before the pause happens now,
+   * at its own time (bands that should have formed before it in regions
+   * nobody looked at since, raids due before it). Every clock still running
+   * then moves on by the time it stood still (bands' march, burnt hamlets'
+   * rebuilding, arcs' deadlines, offers and hold steps), so nothing fires
+   * the instant it resumes, and bands that would have formed while it was
+   * paused never do.
    */
   resume(): { ok: true } | { ok: false; error: 'already_running' } {
     if (!this.paused || this.pausedAt === null) return { ok: false, error: 'already_running' };
     const db = this.game.ctx.db;
+    const living = this.game.living;
     const now = this.now();
     const at = this.pausedAt;
     const d = Math.max(0, now - at);
     const shift = (col: string): string => `strftime('%Y-%m-%dT%H:%M:%fZ', ${col}, '+' || (? / 1000.0) || ' seconds')`;
-    tx(db, () => {
-      db.prepare(`UPDATE bands SET formed_at = ${shift('formed_at')}, arrive_at = ${shift('arrive_at')} WHERE status = 'roaming'`).run(d, d);
-      db.prepare(`UPDATE raids SET recovers_at = ${shift('recovers_at')} WHERE recovers_at > ?`).run(d, iso(at));
-      db.prepare(`UPDATE arcs SET deadline_at = ${shift('deadline_at')} WHERE status IN ('offered', 'active') AND deadline_at > ?`).run(d, iso(at));
-      db.prepare(`UPDATE arcs SET offer_expires_at = ${shift('offer_expires_at')} WHERE status = 'offered' AND offer_expires_at > ?`).run(d, iso(at));
-      // Bands due to form while it was paused never do (a region looked at when it was paused is up to date).
-      const today = dayOf(now);
-      const pausedDay = dayOf(at);
-      const up = db.prepare('UPDATE region_life SET band_day = ? WHERE rx = ? AND ry = ?');
-      for (const r of db.prepare('SELECT rx, ry, band_day FROM region_life WHERE band_day >= ?').all(pausedDay - 1) as Array<{ rx: number; ry: number; band_day: number }>) {
-        let day = r.band_day;
-        while (day < today && bandFormsAt(this.game.seed, r.rx, r.ry, day + 1) <= now) day++;
-        if (day !== r.band_day) up.run(day, r.rx, r.ry);
-      }
-      db.prepare('UPDATE living_state SET paused_at = NULL, updated_at = ? WHERE id = 1').run(iso(now));
-    });
     this.paused = false;
+    try {
+      for (const r of db.prepare('SELECT rx, ry FROM region_life WHERE band_day < ?').all(dayOf(at)) as Array<{ rx: number; ry: number }>) living.formBands(r.rx, r.ry, at);
+      living.resolveDue(at);
+      tx(db, () => {
+        db.prepare(`UPDATE bands SET formed_at = ${shift('formed_at')}, arrive_at = ${shift('arrive_at')} WHERE status = 'roaming' AND arrive_at > ?`).run(d, d, iso(at));
+        db.prepare(`UPDATE raids SET recovers_at = ${shift('recovers_at')} WHERE recovers_at > ?`).run(d, iso(at));
+        db.prepare(`UPDATE arcs SET deadline_at = ${shift('deadline_at')} WHERE status IN ('offered', 'active') AND deadline_at > ?`).run(d, iso(at));
+        db.prepare(`UPDATE arcs SET offer_expires_at = ${shift('offer_expires_at')} WHERE status = 'offered' AND offer_expires_at > ?`).run(d, iso(at));
+        // A hold step's time (ms in its spec) moves on like a deadline.
+        db.prepare(
+          "UPDATE arc_beats SET spec = json_set(spec, '$.until', json_extract(spec, '$.until') + ?) WHERE kind = 'hold' AND done_at IS NULL AND json_extract(spec, '$.until') > ? AND arc_id IN (SELECT id FROM arcs WHERE status IN ('offered', 'active'))",
+        ).run(d, at);
+        // Bands due to form while it was paused never do: every region's day moves past them.
+        const today = dayOf(now);
+        const up = db.prepare('UPDATE region_life SET band_day = ? WHERE rx = ? AND ry = ?');
+        for (const r of db.prepare('SELECT rx, ry, band_day FROM region_life').all() as Array<{ rx: number; ry: number; band_day: number }>) {
+          let day = r.band_day;
+          while (day < today && bandFormsAt(this.game.seed, r.rx, r.ry, day + 1) <= now) day++;
+          if (day !== r.band_day) up.run(day, r.rx, r.ry);
+        }
+        db.prepare('UPDATE living_state SET paused_at = NULL, updated_at = ? WHERE id = 1').run(iso(now));
+      });
+    } catch (err) {
+      this.paused = true;
+      throw err;
+    }
     this.pausedAt = null;
-    this.game.living.reload();
-    this.game.living.broadcast(now, true);
+    living.reload();
+    living.broadcast(now, true);
     return { ok: true };
   }
 

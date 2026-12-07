@@ -75,6 +75,10 @@ function holder(t: T, placeId: string): string | null {
   return t.game.factions.ownerOf(placeId)?.id ?? null;
 }
 
+function iso(ms: number): string {
+  return new Date(ms).toISOString();
+}
+
 function count(t: T, sql: string, ...args: Array<string | number>): number {
   return Number((t.env.ctx.db.prepare(sql).get(...args) as { n: number }).n);
 }
@@ -759,6 +763,53 @@ describe('review fixes', () => {
       const src = (id: number) => (db.prepare('SELECT source FROM recaps WHERE id = ?').get(id) as { source: string }).source;
       assert.equal(src(pending), 'template');
       assert.equal(src(told), 'dm', 'a told recap is left alone');
+    } finally {
+      await t.done();
+    }
+  });
+
+  test('resume moves an unfinished hold step on by the pause', async () => {
+    const t = setup();
+    try {
+      const db = t.env.ctx.db;
+      const now = t.env.clock().getTime();
+      const arc = Number(
+        db
+          .prepare("INSERT INTO arcs (adventurer_id, player_id, status, origin, origin_key, kind, rx, ry, danger, goal, pitch, created_at) VALUES (?, ?, 'active', 'lead', 'lead:h', 'clear', 0, 0, 1, 'g', 'p', ?)")
+          .run(t.a.id, t.pid, iso(now)).lastInsertRowid,
+      );
+      const beat = db.prepare("INSERT INTO arc_beats (arc_id, idx, kind, spec, text, clue, done_at) VALUES (?, ?, 'hold', ?, 't', 'c', ?)");
+      beat.run(arc, 0, JSON.stringify({ placeId: '0_0_s0', until: now - HOUR }), iso(now - HOUR));
+      beat.run(arc, 1, JSON.stringify({ placeId: '0_0_s0', until: now + DAY_MS }), null);
+      const until = (idx: number) => Number((db.prepare("SELECT json_extract(spec, '$.until') AS u FROM arc_beats WHERE arc_id = ? AND idx = ?").get(arc, idx) as { u: number }).u);
+      assert.ok(t.game.worldTick.pause().ok);
+      t.env.clock.advance(3 * DAY_MS);
+      assert.ok(t.game.worldTick.resume().ok);
+      assert.equal(until(1), now + DAY_MS + 3 * DAY_MS, 'the hold still to do moves on');
+      assert.equal(until(0), now - HOUR, 'a finished one does not');
+    } finally {
+      await t.done();
+    }
+  });
+
+  test('resume first forms a band that was due before the pause in a region nobody looked at; none due during it', async () => {
+    const t = setup();
+    try {
+      const g = t.game;
+      g.living.formBands(0, 0, t.env.clock().getTime());
+      let day = dayOf(t.env.clock().getTime()) + 2;
+      while (!bandFormsOn(g.seed, 0, 0, day)) day++;
+      // Looked at on the day before; the band forms the next day, and nobody looks before the pause.
+      g.living.formBands(0, 0, bandFormsAt(g.seed, 0, 0, day - 1) + 1000);
+      assert.equal(Number((t.env.ctx.db.prepare('SELECT band_day AS d FROM region_life WHERE rx = 0 AND ry = 0').get() as { d: number }).d), day - 1);
+      const n0 = count(t, 'SELECT COUNT(*) AS n FROM bands');
+      t.env.clock.set(new Date(bandFormsAt(g.seed, 0, 0, day) + 60_000));
+      assert.ok(g.worldTick.pause().ok);
+      t.env.clock.advance(4 * DAY_MS);
+      assert.ok(g.worldTick.resume().ok);
+      assert.equal(count(t, 'SELECT COUNT(*) AS n FROM bands'), n0 + 1, 'the band due before the pause formed');
+      g.living.formBands(0, 0, t.env.clock().getTime());
+      assert.equal(count(t, 'SELECT COUNT(*) AS n FROM bands'), n0 + 1, 'none due while it was paused');
     } finally {
       await t.done();
     }
