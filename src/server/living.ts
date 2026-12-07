@@ -521,6 +521,18 @@ export class Living {
       people,
       unfound: unfoundRow ? { kindLabel: KIND_LABEL[unfoundRow.kind] ?? 'something', dir: dirName(unfoundRow.x - p.x, unfoundRow.y - p.y), distance: Math.hypot(unfoundRow.x - p.x, unfoundRow.y - p.y) } : null,
       theme: regionTheme(this.game.seed, rx, ry),
+      // Phase 4a: faction-aware news (the holder and its aims; else a feud at war in the region).
+      ...(() => {
+        const holder = this.game.factions.ownerOf(placeId);
+        if (holder) return { holder: { name: holder.name, aims: holder.aims } };
+        const fs = this.game.factions.inRegion(rx, ry);
+        for (const f of fs) {
+          const war = this.game.factions.relations(f.id).find((r) => r.stance === 'war');
+          const other = war ? fs.find((x) => x.id === war.other) : null;
+          if (other) return { feud: { a: f.name, b: other.name } };
+        }
+        return {};
+      })(),
     });
     // Only the stable text is reworded (and keys the cache); relative times are added as it is read.
     const stable = items.map((i) => i.text);

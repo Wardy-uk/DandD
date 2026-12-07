@@ -114,6 +114,9 @@ describe('factions and standing on the live game', () => {
         if (f.seat) assert.ok(found.has(f.seat));
       }
       assert.ok(t.game.factions.holdings(fs[0].id).some((h) => !found.has(h)), 'positive control: some holdings are not found yet, and are hidden');
+      // Faction-aware news: who holds the town, and what they want.
+      const news = t.game.living.newsAt(t.start.id);
+      assert.ok(news?.lines.some((l) => l.includes(holder?.name ?? '?') && l.includes('mean to')), news?.lines.join(' | '));
       // Made once: a second look changes nothing.
       const before = t.env.ctx.db.prepare('SELECT COUNT(*) AS n FROM factions').get() as { n: number };
       t.game.factions.ensure(0, 0);

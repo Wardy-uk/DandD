@@ -107,6 +107,9 @@ export interface NewsInput {
   /** A place nearby nobody has found, for a rumour that points somewhere real (direction and rough distance only). */
   unfound: { kindLabel: string; dir: string; distance: number } | null;
   theme: string;
+  /** Phase 4a: who holds this place and what they want, and a feud nearby (faction-aware news). */
+  holder?: { name: string; aims: readonly string[] } | null;
+  feud?: { a: string; b: string } | null;
 }
 
 export function agoText(fromMs: number, now: number): string {
@@ -182,6 +185,8 @@ export function buildNewsItems(n: NewsInput): NewsItem[] {
   for (const e of n.events.slice(0, 4)) out.push({ text: e.text, when: agoText(Date.parse(e.ts), n.now) });
   // Local colour, by day.
   const h = mix(mix(n.seed, n.day), strHash(n.placeId));
+  if (n.holder && n.holder.aims.length) out.push({ text: `${cap(n.holder.name)} hold ${n.placeName}, and word is they mean to ${n.holder.aims[(h >>> 3) % n.holder.aims.length]}.`, when: null });
+  else if (n.feud) out.push({ text: `There is bad blood between ${n.feud.a} and ${n.feud.b}. Keep out of it if you can.`, when: null });
   const weather = WEATHER[n.theme] ?? WEATHER.meadow;
   out.push({ text: weather[h % weather.length], when: null });
   if (n.people.length) out.push({ text: GOSSIP[(h >>> 5) % GOSSIP.length].replace('{p}', n.people[(h >>> 9) % n.people.length]), when: null });

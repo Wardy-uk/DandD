@@ -558,6 +558,7 @@ export class DungeonMaster {
       }
       case 'scare_off': {
         outcome = this.scareOff(a);
+        if (outcome.ok) this.game.chronicle.write('talk', a.x, a.y, st.placeId, `${a.name} talked trouble out of a fight.`, [{ kind: 'adv', ref: String(a.id) }]);
         break;
       }
       case 'reveal_lead': {
@@ -580,6 +581,7 @@ export class DungeonMaster {
         const r = this.game.jobs.take(a.id, jobRaw);
         if (!r.ok) return { ok: false, text: `Could not take the job: ${r.message ?? r.error}.` };
         this.addLine([a], 'system', null, `Job taken: ${r.taken.job.title}.`, st.placeId);
+        if (npc) this.talkFact(a, npc, `${npc.name} handed ${a.name} work from the board.`, st.placeId);
         outcome = { ok: true, text: `Job taken: ${r.taken.job.title}.` };
         break;
       }
