@@ -785,6 +785,10 @@ export class Game {
         .run(input.calling, JSON.stringify(input.skills), input.deathMode, a.id);
       this.saveChar(a);
     });
+    // Phase 4a: whoever holds the town they start in is on their sheet from the first moment.
+    const home = this.settlementAt(a);
+    const holder = home ? this.factions.ownerOf(home.id) : null;
+    if (holder) this.factions.meet(a.id, holder.id);
     this.announce(a);
     this.sendSheet(a);
     // Phase 3b: a brand-new adventurer starts with a scene, not an empty story.

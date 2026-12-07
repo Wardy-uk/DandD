@@ -109,7 +109,7 @@ export function factionTemplateName(kind: FactionKind, h: number, seatName: stri
     case 'temple':
       return `the Brothers of ${pickH(SAINTS, h)}`;
     case 'guild':
-      return `the ${pickH(TRADES, h)} Guild${seatName ? ` of ${seatName}` : ''}`;
+      return `the ${pickH(TRADES, h)} Guild${seatName ? ` of ${seatName.replace(/^The /, 'the ')}` : ''}`;
     case 'cult':
       return pickH(CULT_NAMES, h);
     case 'coven':
