@@ -34,6 +34,9 @@ export const T = {
 export type Terrain = (typeof T)[keyof typeof T];
 export const TERRAIN_COUNT = 16;
 
+/** Plain words for ground: the DM's scene, the templated look and the side panel all use these. */
+export const TERRAIN_WORDS: Record<number, string> = { [T.FLOOR]: 'paving and floors', [T.WALL]: 'building walls', [T.GRASS]: 'open grass', [T.FOREST]: 'woodland', [T.WATER]: 'deep water', [T.SHALLOWS]: 'shallows', [T.FORD]: 'a ford', [T.SAND]: 'sand', [T.ROCK]: 'bare rock', [T.STONY]: 'stony ground', [T.MARSH]: 'marsh', [T.RIVER]: 'a river', [T.ROAD]: 'a road', [T.BRIDGE]: 'a bridge', [T.PASS]: 'a mountain pass' };
+
 export const TERRAIN_NAMES: readonly string[] = [
   'void', 'grass', 'forest', 'water', 'river', 'shallows', 'ford', 'sand',
   'rock', 'stony', 'road', 'bridge', 'floor', 'wall', 'marsh', 'pass',

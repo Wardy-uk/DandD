@@ -25,12 +25,10 @@ import { SPECIES } from '../rules/life.ts';
 import { regionDanger, regionPlan } from '../world/regions.ts';
 import { regionSites } from '../world/sites.ts';
 import { directionTarget } from '../world/direction.ts';
-import { T, regionOfTile } from '../world/tiles.ts';
+import { TERRAIN_WORDS, regionOfTile } from '../world/tiles.ts';
 import { placeOfPlane } from './dungeons.ts';
 import type { Adv, Game } from './game.ts';
 const WORLD = 'world';
-/** Plain words for ground, for the DM's scene and the templated look. */
-const TERRAIN_WORDS: Record<number, string> = { [T.FLOOR]: 'paving and floors', [T.WALL]: 'building walls', [T.GRASS]: 'open grass', [T.FOREST]: 'woodland', [T.WATER]: 'deep water', [T.SHALLOWS]: 'shallows', [T.FORD]: 'a ford', [T.SAND]: 'sand', [T.ROCK]: 'bare rock', [T.STONY]: 'stony ground', [T.MARSH]: 'marsh', [T.RIVER]: 'a river', [T.ROAD]: 'a road', [T.BRIDGE]: 'a bridge', [T.PASS]: 'a mountain pass' };
 import { ROLE_LABEL, SERVICE_ROLE, npcLabel } from './npcs.ts';
 import { HAIL_RANGE } from './life.ts';
 import type { Npc } from './npcs.ts';

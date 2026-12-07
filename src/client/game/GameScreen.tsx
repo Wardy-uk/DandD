@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'reac
 import type { CSSProperties, FormEvent, KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent, RefObject } from 'react';
 import { api } from '../api.ts';
 import type { Player } from '../api.ts';
-import { regionOfTile } from '../../world/tiles.ts';
+import { TERRAIN_WORDS, regionOfTile } from '../../world/tiles.ts';
 import { ChartView } from './ChartView.tsx';
 import { MapView } from './MapView.tsx';
 import { Connection } from './net.ts';
@@ -588,6 +588,8 @@ function Readout({ me, store, wide }: { me: Adventurer | null; store: WorldStore
   const sheet = store.sheet && store.sheet.id === me.id ? store.sheet : null;
   const below = me.plane !== WORLD;
   const settled = below ? null : (sheet?.settlement ?? null);
+  // The ground they stand on (7 Dec 2026: the panel said "meadow" with Wardy deep in a wood); the theme if the chunk is not loaded.
+  const underfoot = below ? null : (TERRAIN_WORDS[store.terrainAt(me.x, me.y)] ?? null);
   const fv = fightView(store);
   return (
     <span className={wide ? 'readout readout-wide' : 'readout'}>
@@ -600,7 +602,7 @@ function Readout({ me, store, wide }: { me: Adventurer | null; store: WorldStore
         <span className="readout-pos">{fv.myTurn ? <strong className="your-turn">Your turn</strong> : `Fighting, round ${fv.fight.round}`}</span>
       ) : (
         <span className="readout-pos">
-          {below ? `Below ground: ${store.dungeon?.name ?? 'a dungeon'} (danger ${store.dungeon?.danger ?? 'not known yet'})` : `${me.x}, ${me.y}${settled ? ` · in ${settled.name}${region ? `, ${region.name}` : ''}` : region ? ` · ${region.name} (${region.theme}, danger ${region.danger})` : ''}`}
+          {below ? `Below ground: ${store.dungeon?.name ?? 'a dungeon'} (danger ${store.dungeon?.danger ?? 'not known yet'})` : `${me.x}, ${me.y}${settled ? ` · in ${settled.name}${region ? `, ${region.name}` : ''}` : region ? ` · ${underfoot ? `${underfoot}, ${region.name} (danger ${region.danger})` : `${region.name} (${region.theme}, danger ${region.danger})`}` : ''}`}
         </span>
       )}
       {!fv && start && !below && wide && settled?.id !== start.id ? <span className="readout-home">{start.name}: {distanceText(me, start)}</span> : null}
