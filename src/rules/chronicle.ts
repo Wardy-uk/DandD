@@ -69,10 +69,16 @@ export const NEWS_KINDS: ReadonlySet<string> = new Set(['found', 'death', 'band'
 /**
  * Pruning (closes the 3b gap "world_events never pruned"): facts of weight 3
  * are kept for good; lighter ones older than CHRONICLE_PRUNE_DAYS go.
- * Measured (scripts/measure-chronicle.ts, 7 Dec 2026, see the spec 6.8): one
- * evening of play writes about 40 to 60 facts, most of them weight 1 or 2,
- * and fewer than 10 of weight 3; so a month of nightly play keeps the table
- * to a few thousand rows plus the weighty ones.
+ * Measured (scripts/measure-chronicle.ts, 7 Dec 2026, laptop; one adventurer
+ * walking 8 x 1,000 tiles out from the start through the real server, seeds
+ * 20261206, 7 and 42): 35 to 42 facts, 4.4 to 5.3 per 1,000 tiles walked,
+ * 1.8 to 1.9 tags a fact; almost all weight 2 (places found 27 to 34, bands
+ * 5 to 8), 1 or 2 of weight 1, none of weight 3 (no deaths or raids on those
+ * walks); 8 to 14 contact fights, of which 0 or 1 notable enough to be a fact.
+ * DM talk facts are not in that count (at most one per talk effect). So an
+ * evening of about 2,000 tiles and a dozen DM turns writes roughly 10 to 25
+ * facts; four players every night for 30 days is at most about 3,000 rows
+ * before pruning, which keeps it there. Re-measure from the live table.
  */
 export const CHRONICLE_KEEP_WEIGHT = 3;
 export const CHRONICLE_PRUNE_DAYS = 30;
