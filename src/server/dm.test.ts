@@ -93,6 +93,27 @@ describe('a DM turn: the tool loop', () => {
     }
   });
 
+  // 7 Dec 2026: the DM had Wynn Reeve "watching you the whole time" from across Thornbridge.
+  test('the scene says where each person is: beside you, within earshot, or out of sight', async () => {
+    const t = setup([{ text: 'You sit.' }]);
+    try {
+      const npcs = t.game.npcs.ensure(t.start.id).filter((n) => n.alive);
+      const near = npcs[0];
+      const far = npcs[1];
+      teleport(t.game, t.a, near.x, near.y);
+      t.env.ctx.db.prepare('UPDATE npcs SET x = ?, y = ? WHERE id = ?').run(near.x + 30, near.y, far.id);
+      t.game.dm.say(t.a.id, 'Meditate a while.', null);
+      await t.game.dm.idle();
+      const scene = (t.fake.requests[0].messages[0].content as Array<{ text: string }>)[1].text;
+      assert.match(scene, new RegExp(`- ${near.id} \\| ${near.name} \\| [^|]+ \\| beside you \\|`));
+      assert.match(scene, new RegExp(`- ${far.id} \\| ${far.name} \\| [^|]+ \\| out of sight, 30 tiles east \\|`));
+      const sys = (t.fake.requests[0].system as Array<{ text: string }>)[0].text;
+      assert.match(sys, /must stay out of the narration/);
+    } finally {
+      t.env.cleanup();
+    }
+  });
+
   test('the request keeps the stable prefix cached and the volatile scene after the breakpoints', async () => {
     const t = setup([{ text: 'Rain on the thatch.' }]);
     try {

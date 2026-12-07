@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import type { FormEvent } from 'react';
+import type { CSSProperties, FormEvent, KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent, RefObject } from 'react';
 import { api } from '../api.ts';
 import type { Player } from '../api.ts';
 import { regionOfTile } from '../../world/tiles.ts';
@@ -54,6 +54,9 @@ export function GameScreen({ player, onSignedOut }: { player: Player; onSignedOu
   const version = useSyncExternalStore(store.subscribe, store.getVersion);
   const [view, setView] = useState<'tiles' | 'chart'>('tiles');
   const [sheetOpen, setSheetOpen] = useState(false);
+  // Desktop: the story box's height, dragged by the player (7 Dec 2026, Nick: "need to be able to resize these").
+  const asideRef = useRef<HTMLElement>(null);
+  const [storyH, setStoryH] = useState<number | null>(readStoryHeight);
   const [busy, setBusy] = useState(false);
   const [panel, setPanel] = useState<'main' | 'sheet' | 'shop' | 'arcs'>('main');
   const [shopTab, setShopTab] = useState<ShopTab>('buy');
@@ -274,7 +277,12 @@ export function GameScreen({ player, onSignedOut }: { player: Player; onSignedOu
             </div>
           ) : null}
         </main>
-        <aside className={`side ${sheetOpen || inFight ? 'is-open' : ''}${panel !== 'main' ? ' is-full' : ''}${inFight ? ' in-fight' : ''}`} aria-label="Adventurers and places">
+        <aside
+          ref={asideRef}
+          className={`side ${sheetOpen || inFight ? 'is-open' : ''}${panel !== 'main' ? ' is-full' : ''}${inFight ? ' in-fight' : ''}${storyH !== null ? ' has-split' : ''}`}
+          style={storyH !== null ? ({ '--story-h': `${storyH}px` } as CSSProperties) : undefined}
+          aria-label="Adventurers and places"
+        >
           <button type="button" className="sheet-handle" aria-expanded={sheetOpen} onClick={() => setSheetOpen((o) => !o)}>
             <span className="grip" aria-hidden="true" />
             <Readout me={me} store={store} />
@@ -334,10 +342,94 @@ export function GameScreen({ player, onSignedOut }: { player: Player; onSignedOu
               </>
             )}
           </div>
+          {me && !inFight ? <SideSplit asideRef={asideRef} height={storyH} onChange={setStoryH} /> : null}
           {me ? <StoryPanel store={store} compact={inFight} /> : null}
         </aside>
       </div>
     </div>
+  );
+}
+
+const STORY_KEY = 'quest.storyHeight';
+const STORY_MIN = 180; // px: the story's own minimum (7rem of lines + the text box)
+const ABOVE_MIN = 140; // px: the readout and a row of actions stay visible above it
+
+/** The saved story height, or null for the default layout. Storage can be missing or blocked. */
+function readStoryHeight(): number | null {
+  try {
+    const v = Number(localStorage.getItem(STORY_KEY));
+    return Number.isFinite(v) && v >= STORY_MIN ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveStoryHeight(h: number | null): void {
+  try {
+    if (h === null) localStorage.removeItem(STORY_KEY);
+    else localStorage.setItem(STORY_KEY, String(h));
+  } catch {
+    // A per-browser convenience only: the layout still works without it.
+  }
+}
+
+/**
+ * The drag handle between the side panel's actions and the story (desktop
+ * only; hidden on phones by CSS). Drag it, or focus it and use the arrow
+ * keys; double-click puts the default layout back.
+ */
+function SideSplit({ asideRef, height, onChange }: { asideRef: RefObject<HTMLElement | null>; height: number | null; onChange: (h: number | null) => void }) {
+  const clamp = (h: number): number => {
+    const total = asideRef.current?.clientHeight ?? 800;
+    return Math.round(Math.max(STORY_MIN, Math.min(total - ABOVE_MIN, h)));
+  };
+  const current = (): number => height ?? (asideRef.current?.querySelector('.story') as HTMLElement | null)?.offsetHeight ?? 300;
+  const set = (h: number | null) => {
+    onChange(h);
+    saveStoryHeight(h);
+  };
+  const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const el = e.currentTarget;
+    const startY = e.clientY;
+    const startH = current();
+    let last = startH;
+    el.setPointerCapture(e.pointerId);
+    const move = (ev: PointerEvent) => {
+      last = clamp(startH + (startY - ev.clientY));
+      onChange(last);
+    };
+    const up = () => {
+      el.removeEventListener('pointermove', move);
+      el.removeEventListener('pointerup', up);
+      el.removeEventListener('pointercancel', up);
+      set(last);
+    };
+    el.addEventListener('pointermove', move);
+    el.addEventListener('pointerup', up);
+    el.addEventListener('pointercancel', up);
+  };
+  const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+      e.preventDefault();
+      set(clamp(current() + (e.key === 'ArrowUp' ? 40 : -40)));
+    } else if (e.key === 'Escape') {
+      set(null);
+    }
+  };
+  return (
+    <div
+      className="side-split"
+      role="separator"
+      aria-orientation="horizontal"
+      aria-label="Resize the story. Drag, or use the up and down arrow keys; double-click or Escape resets it."
+      title="Drag to resize the story. Double-click to reset."
+      tabIndex={0}
+      onPointerDown={onPointerDown}
+      onKeyDown={onKeyDown}
+      onDoubleClick={() => set(null)}
+    />
   );
 }
 

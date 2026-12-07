@@ -60,6 +60,9 @@ export const NARRATION_PER_PLAYER = 3;
 /** Story lines kept per adventurer (the oldest are pruned in batches). */
 export const STORY_KEEP = 2000;
 export const STORY_PRUNE_EVERY = 100;
+/** Within this many tiles a person is beside the adventurer; within EARSHOT_TILES they can see and hear (the shared table's range). */
+export const NEAR_TILES = 3;
+export const EARSHOT_TILES = 8;
 /** A rumour about a place nobody has found is shown as an area this wide (tiles), not a point. */
 export const RUMOUR_RADIUS = 12;
 
@@ -804,11 +807,19 @@ export class DungeonMaster {
     }
     const town = g.settlementAt(a);
     const local = g.localPlace(a);
+    // Where each person is from the adventurer (7 Dec 2026: the DM had a guard 30 tiles away "watching you the whole time").
+    const whereIs = (n: Npc): string => {
+      if (n.placeId === null) return 'beside you';
+      const d = Math.max(Math.abs(n.x - a.x), Math.abs(n.y - a.y));
+      if (d <= NEAR_TILES) return 'beside you';
+      if (d <= EARSHOT_TILES) return `within earshot, ${d} tiles ${dirName(n.x - a.x, n.y - a.y)}`;
+      return `out of sight, ${d} tiles ${dirName(n.x - a.x, n.y - a.y)}`;
+    };
     const people = (list: Npc[]): void => {
-      out.push('People here (id | name | what they are | manner | wants | feeling towards this adventurer -3..3 | what they remember):');
+      out.push('People here (id | name | what they are | where from the adventurer | manner | wants | feeling towards this adventurer -3..3 | what they remember):');
       for (const n of list) {
         const rel = g.npcs.relation(n.id, a.id);
-        out.push(`- ${n.id} | ${n.name} | ${npcLabel(n)} | ${n.traits.manner ?? '-'} | ${n.traits.wants ?? '-'} | ${rel.disposition} | ${rel.notes.length ? rel.notes.join('; ') : 'never met'}`);
+        out.push(`- ${n.id} | ${n.name} | ${npcLabel(n)} | ${whereIs(n)} | ${n.traits.manner ?? '-'} | ${n.traits.wants ?? '-'} | ${rel.disposition} | ${rel.notes.length ? rel.notes.join('; ') : 'never met'}`);
       }
     };
     if (local && !town) {
