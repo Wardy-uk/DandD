@@ -125,7 +125,9 @@ export function selectFacts(facts: readonly Fact[], want: Want, now: number, max
   for (const f of facts) {
     if (seen.has(f.id)) continue;
     seen.add(f.id);
-    if (want.publicOnly && PRIVATE_KINDS.has(f.kind)) continue;
+    // A private fact (one adventurer's standing, talk, notes, jobs, finds, arc steps) only ever reaches
+    // that adventurer's own DM turns: it must be tagged with the adventurer asking, and never in public.
+    if (PRIVATE_KINDS.has(f.kind) && (want.publicOnly || want.adv === undefined || want.adv === null || !f.tags.some((t) => t.kind === 'adv' && t.ref === String(want.adv)))) continue;
     let pull = 0;
     for (const t of f.tags) {
       const k = keys.get(`${t.kind}:${t.ref}`);

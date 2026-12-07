@@ -41,12 +41,27 @@ describe('retrieval', () => {
 
   test('narration for a whole table leaves private facts out (standing, talk, what an NPC thinks)', () => {
     const facts = [
-      fact(1, { kind: 'standing', tags: [{ kind: 'place', ref: 'p' }] }),
-      fact(2, { kind: 'remember', tags: [{ kind: 'place', ref: 'p' }] }),
+      fact(1, { kind: 'standing', tags: [{ kind: 'place', ref: 'p' }, { kind: 'adv', ref: '7' }] }),
+      fact(2, { kind: 'remember', tags: [{ kind: 'place', ref: 'p' }, { kind: 'adv', ref: '7' }] }),
       fact(3, { kind: 'raid', weight: 3, tags: [{ kind: 'place', ref: 'p' }] }),
     ];
-    assert.deepEqual(selectFacts(facts, { places: ['p'], publicOnly: true }, NOW).map((f) => f.id), [3]);
-    assert.deepEqual(selectFacts(facts, { places: ['p'] }, NOW).map((f) => f.id).sort(), [1, 2, 3], 'the adventurer’s own turn sees them');
+    assert.deepEqual(selectFacts(facts, { adv: 7, places: ['p'], publicOnly: true }, NOW).map((f) => f.id), [3]);
+    assert.deepEqual(selectFacts(facts, { adv: 7, places: ['p'] }, NOW).map((f) => f.id).sort(), [1, 2, 3], 'the adventurer’s own turn sees them');
+  });
+
+  test('review fix 4: another adventurer’s private facts never come in through a shared place, NPC or faction', () => {
+    const facts = [
+      fact(1, { kind: 'standing', tags: [{ kind: 'faction', ref: 'f' }, { kind: 'adv', ref: '8' }] }),
+      fact(2, { kind: 'talk', tags: [{ kind: 'npc', ref: '3' }, { kind: 'adv', ref: '8' }] }),
+      fact(3, { kind: 'job_done', tags: [{ kind: 'place', ref: 'p' }, { kind: 'adv', ref: '8' }] }),
+      fact(4, { kind: 'arc_beat', tags: [{ kind: 'place', ref: 'p' }] }),
+      fact(5, { kind: 'talk', tags: [{ kind: 'npc', ref: '3' }, { kind: 'adv', ref: '7' }] }),
+      fact(6, { kind: 'found', weight: 2, tags: [{ kind: 'place', ref: 'p' }, { kind: 'adv', ref: '8' }] }),
+    ];
+    const want = { places: ['p'], npcs: [3], factions: ['f'] };
+    assert.deepEqual(selectFacts(facts, { ...want, adv: 7 }, NOW).map((f) => f.id).sort(), [5, 6], 'only 7’s own private fact, and public ones');
+    assert.deepEqual(selectFacts(facts, { ...want, adv: 8 }, NOW).map((f) => f.id).sort(), [1, 2, 3, 6], '8 sees its own');
+    assert.deepEqual(selectFacts(facts, want, NOW).map((f) => f.id), [6], 'no adventurer: no private facts at all');
   });
 });
 
