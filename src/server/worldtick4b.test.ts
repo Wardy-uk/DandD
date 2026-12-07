@@ -14,8 +14,10 @@ import { DAY_MS, RECAP_GAP_MS, SNAPSHOT_KEEP_DAYS } from '../rules/worldtick.ts'
 import { Game } from './game.ts';
 import type { Adv } from './game.ts';
 import type { BandRow } from './living.ts';
+import { createSession } from './auth.ts';
 import { addPlayer, hero } from './phase2-helpers.ts';
-import { makeEnv } from './test-helpers.ts';
+import { createPublicApp } from './routes-public.ts';
+import { call, listen, makeEnv } from './test-helpers.ts';
 import type { TestEnv } from './test-helpers.ts';
 
 // Region (0, 0) of this seed: the House of Brannoc (lord, 0_0_f0) at war with the Mire Hands (bandits, 0_0_f1);
@@ -426,6 +428,37 @@ describe('while you were away', () => {
       t.game.attach(t.a.id, 1);
       assert.equal(t.game.recaps.current(t.a.id)?.source, 'template');
     } finally {
+      await t.done();
+    }
+  });
+  test('routes: GET the recap and dismiss it, your own adventurers only', async () => {
+    const t = setup();
+    const s = await listen(createPublicApp(t.env.ctx, { game: t.game }));
+    try {
+      const other = addPlayer(t.env, 'Kestrel');
+      const b = hero(t.game, other, 'Kes');
+      const mine = createSession(t.env.ctx, t.pid);
+      const theirs = createSession(t.env.ctx, other);
+      assert.deepEqual((await call(s.url, 'GET', `/api/adventurers/${t.a.id}/recap`, { cookie: mine })).body, { recap: null });
+      away(t, t.a, HOUR);
+      t.game.chronicle.write('raid', 10, 10, '0_0_s0', 'Raiders burnt {place:0_0_s0}.', [], {}, t.env.clock().getTime());
+      t.env.clock.advance(RECAP_GAP_MS);
+      t.game.attach(t.a.id, 1);
+      const r = await call(s.url, 'GET', `/api/adventurers/${t.a.id}/recap`, { cookie: mine });
+      assert.equal(r.status, 200);
+      assert.deepEqual(Object.keys(r.body.recap).sort(), ['id', 'lines', 'narration', 'since', 'source']);
+      assert.equal((await call(s.url, 'GET', `/api/adventurers/${t.a.id}/recap`, { cookie: theirs })).status, 404, 'not theirs');
+      assert.equal((await call(s.url, 'GET', `/api/adventurers/${t.a.id}/recap`)).status, 401);
+      assert.equal((await call(s.url, 'POST', `/api/adventurers/${b.id}/recap/${r.body.recap.id}/dismiss`, { cookie: theirs })).status, 404, 'not their recap');
+      assert.equal((await call(s.url, 'POST', `/api/adventurers/${t.a.id}/recap/${r.body.recap.id}/dismiss`, { cookie: mine, json: { all: true } })).status, 400, 'no body');
+      assert.equal((await call(s.url, 'POST', `/api/adventurers/${t.a.id}/recap/abc/dismiss`, { cookie: mine })).status, 404);
+      const d = await call(s.url, 'POST', `/api/adventurers/${t.a.id}/recap/${r.body.recap.id}/dismiss`, { cookie: mine });
+      assert.equal(d.status, 200);
+      assert.deepEqual(d.body, { ok: true });
+      assert.equal((await call(s.url, 'POST', `/api/adventurers/${t.a.id}/recap/${r.body.recap.id}/dismiss`, { cookie: mine })).status, 404, 'once');
+      assert.deepEqual((await call(s.url, 'GET', `/api/adventurers/${t.a.id}/recap`, { cookie: mine })).body, { recap: null });
+    } finally {
+      await s.close();
       await t.done();
     }
   });

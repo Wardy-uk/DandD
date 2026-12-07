@@ -29,6 +29,41 @@ function Line({ l }: { l: StoryLine }) {
   return <p className="story-line story-dm">{l.text}</p>;
 }
 
+/** Phase 4b: "while you were away", at the top of the story until dismissed. */
+function RecapCard({ store }: { store: WorldStore }) {
+  const r = store.recap;
+  const [open, setOpen] = useState(false);
+  if (!r || store.recapFor !== store.myAdvId) return null;
+  const told = r.narration !== null;
+  return (
+    <aside className="recap" aria-label="While you were away">
+      <div className="recap-head">
+        <h2 className="recap-title">While you were away</h2>
+        <button type="button" className="button button-quiet recap-x" onClick={() => void store.dismissRecap()}>
+          Got it
+        </button>
+      </div>
+      {told ? <p className="recap-told">{r.narration}</p> : null}
+      {r.source === 'pending' ? (
+        <p className="story-thinking recap-told">
+          The DM is gathering the news<span className="dots" aria-hidden="true" />
+        </p>
+      ) : null}
+      {!told || open ? (
+        <ul className="recap-lines">
+          {r.lines.map((l, i) => (
+            <li key={i}>{l}</li>
+          ))}
+        </ul>
+      ) : (
+        <button type="button" className="button button-quiet recap-more" onClick={() => setOpen(true)}>
+          What happened, line by line
+        </button>
+      )}
+    </aside>
+  );
+}
+
 export function StoryPanel({ store, compact, onFocus }: { store: WorldStore; compact?: boolean; onFocus?: () => void }) {
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
@@ -75,6 +110,7 @@ export function StoryPanel({ store, compact, onFocus }: { store: WorldStore; com
 
   return (
     <section className={`story${compact ? ' story-compact' : ''}`} aria-label="Story">
+      <RecapCard store={store} />
       <div
         className="story-lines"
         ref={listRef}

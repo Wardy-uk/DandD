@@ -85,6 +85,8 @@ export function GameScreen({ player, onSignedOut }: { player: Player; onSignedOu
     store.dmThinking = false;
     store.arcs = [];
     store.arcsFor = null;
+    store.recap = null;
+    store.recapFor = null;
     void store.loadSheet();
     void store.loadStory();
     void store.loadLeads();
@@ -101,9 +103,10 @@ export function GameScreen({ player, onSignedOut }: { player: Player; onSignedOu
     }
   }, [version]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Phase 4a: the arcs follow the adventurer being played.
+  // Phase 4a: the arcs follow the adventurer being played (4b: and "while you were away").
   useEffect(() => {
     if (store.myAdvId !== null && store.arcsFor !== store.myAdvId) void store.loadArcs();
+    if (store.myAdvId !== null && store.recapFor !== store.myAdvId) void store.loadRecap();
   }, [version]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // The DM opened a service: show the town panel on that tab.

@@ -185,6 +185,15 @@ export interface FactionView {
 }
 
 /** Phase 4a: an arc as this adventurer sees it. */
+/** Phase 4b: "while you were away" (engine lines told from where you stand; the DM's telling when there is one). */
+export interface RecapView {
+  id: number;
+  since: string;
+  lines: string[];
+  narration: string | null;
+  source: 'template' | 'pending' | 'dm';
+}
+
 export interface ArcView {
   id: number;
   status: string;
@@ -379,6 +388,9 @@ export class WorldStore {
   arcs: ArcView[] = [];
   arcsFor: number | null = null;
   factions: FactionView[] = [];
+  /** Phase 4b: what changed while my adventurer was away, until dismissed. */
+  recap: RecapView | null = null;
+  recapFor: number | null = null;
   /** Phase 3b: roamers my adventurer can see, Ranger tracks, my happening, bands and burnt hamlets. */
   roamers = new Map<number, Roamer>();
   roamerAnims = new Map<number, Anim>();
@@ -518,6 +530,28 @@ export class WorldStore {
       this.arcsFor = id;
       this.changed();
     }
+  }
+
+  /** Phase 4b: my adventurer's recap, if one is waiting. */
+  async loadRecap(): Promise<void> {
+    const id = this.myAdvId;
+    if (id === null) return;
+    this.recapFor = id;
+    const r = await api<{ recap: RecapView | null }>('GET', `adventurers/${id}/recap`);
+    if (r.status === 200 && r.data && this.myAdvId === id) {
+      this.recap = r.data.recap;
+      this.changed();
+    }
+  }
+
+  /** Seen: it goes for good (on every device). */
+  async dismissRecap(): Promise<void> {
+    const id = this.myAdvId;
+    const recap = this.recap;
+    if (id === null || !recap) return;
+    this.recap = null;
+    this.changed();
+    await api('POST', `adventurers/${id}/recap/${recap.id}/dismiss`);
   }
 
   /** The faction holding a found place (from the world's faction list), if any. */
@@ -836,6 +870,14 @@ export class WorldStore {
         if (msg.advId === this.myAdvId) {
           this.arcs = msg.arcs ?? [];
           this.arcsFor = msg.advId;
+          this.changed();
+        }
+        break;
+      // Phase 4b: a recap for my adventurer (made on return, or the DM's telling arriving).
+      case 'recap':
+        if (msg.advId === this.myAdvId) {
+          this.recap = msg.recap ?? null;
+          this.recapFor = msg.advId;
           this.changed();
         }
         break;

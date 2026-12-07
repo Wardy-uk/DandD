@@ -320,6 +320,28 @@ export function gameRouter(ctx: Ctx, game: Game): express.Router {
     })(req, res);
   });
 
+  // ---------------------------------------------------------------------------
+  // Phase 4b: "while you were away". Shown once per return until dismissed.
+
+  router.get('/adventurers/:id/recap', auth, mine([], (id, _b, res) => {
+    res.json({ recap: game.recaps.current(id) });
+  }));
+
+  router.post('/adventurers/:id/recap/:rid/dismiss', auth, (req: Authed, res) => {
+    const rid = parseId(req.params.rid);
+    if (rid === null) {
+      res.status(404).json({ error: 'not_found' });
+      return;
+    }
+    mine([], (id, _b, r2) => {
+      if (!game.recaps.dismiss(id, rid)) {
+        r2.status(404).json({ error: 'not_found' });
+        return;
+      }
+      r2.json({ ok: true });
+    })(req, res);
+  });
+
   /** Leads this adventurer has heard, with where each points (the rumour markers). */
   router.get('/adventurers/:id/leads', auth, mine([], (id, _b, res) => {
     res.json({ leads: game.dm.leadsOf(id) });
