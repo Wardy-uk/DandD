@@ -17,8 +17,10 @@ import type { BandRow } from './living.ts';
 import { createSession } from './auth.ts';
 import { addPlayer, hero } from './phase2-helpers.ts';
 import { createPublicApp } from './routes-public.ts';
+import { Snap, conflicts } from './snapshot.ts';
 import { call, listen, makeEnv } from './test-helpers.ts';
 import type { TestEnv } from './test-helpers.ts';
+import { ROLLBACK_MARCH_MS } from './worldtick.ts';
 
 // Region (0, 0) of this seed: the House of Brannoc (lord, 0_0_f0) at war with the Mire Hands (bandits, 0_0_f1);
 // its first band marches on the hamlet 0_0_s0, held by the lord.
@@ -473,6 +475,188 @@ describe('while you were away', () => {
       assert.deepEqual((await call(s.url, 'GET', `/api/adventurers/${t.a.id}/recap`, { cookie: mine })).body, { recap: null });
     } finally {
       await s.close();
+      await t.done();
+    }
+  });
+});
+
+// Review fixes (7 Dec 2026): one test each, every one checked against the old code.
+describe('review fixes', () => {
+  /** Runs one tick with the story half on the fake AI, doing `play` while it waits for the planner. */
+  async function tickWithPlay(t: T, play: () => void) {
+    const r = t.game.worldTick.start('admin');
+    assert.ok(r.ok, JSON.stringify(r));
+    play();
+    await t.game.worldTick.idle();
+    const d = t.game.worldTick.detail(r.summary.id);
+    assert.ok(d);
+    return d;
+  }
+
+  test('play while the tick waits on the planner stays play: a holding changed then is a conflict, not the tick\'s after-image', async () => {
+    const t = setup({ ai: true });
+    try {
+      const b = bandSetup(t.env, t.game);
+      t.env.clock.set(new Date(b.arriveAt + HOUR));
+      const d = await tickWithPlay(t, () => {
+        assert.equal(holder(t, '0_0_s0'), BANDITS, 'the rules half gave it to the outlaws');
+        t.env.clock.advance(60_000);
+        t.game.factions.setHolding('0_0_s0', LORD, 'retaken by adventurers');
+      });
+      assert.ok(d.changes.some((c) => c.rx === 0 && c.ry === 0), 'the story half ran in this region');
+      const r = t.game.worldTick.rollback(d.id, 0, 0);
+      assert.ok(!r.ok && r.error === 'conflicts', JSON.stringify(r));
+      const c = r.conflicts.find((x) => x.table === 'faction_holdings');
+      assert.ok(c, JSON.stringify(r.conflicts));
+      assert.equal(c.by, 'play');
+      assert.equal(holder(t, '0_0_s0'), LORD, "the players' deed stands");
+    } finally {
+      await t.done();
+    }
+  });
+
+  test('a band the tick formed and a player broke while it waited is a conflict, never deleted by rollback', async () => {
+    const t = setup({ ai: true });
+    try {
+      t.game.living.formBands(0, 0, t.env.clock().getTime());
+      let day = dayOf(t.env.clock().getTime()) + 1;
+      while (!bandFormsOn(t.game.seed, 0, 0, day)) day++;
+      t.env.clock.set(new Date(bandFormsAt(t.game.seed, 0, 0, day) + 60_000));
+      assert.equal(count(t, 'SELECT COUNT(*) AS n FROM bands'), 0);
+      let band = 0;
+      const d = await tickWithPlay(t, () => {
+        band = Number((t.env.ctx.db.prepare("SELECT id FROM bands WHERE status = 'roaming'").get() as { id: number }).id);
+        t.env.ctx.db.prepare("UPDATE bands SET status = 'killed', resolved_at = ?, killed_by = ? WHERE id = ?").run(t.env.clock().toISOString(), t.a.id, band);
+        t.game.living.reload();
+      });
+      assert.equal(count(t, 'SELECT COUNT(*) AS n FROM tick_rows WHERE tick_id = ? AND tbl = ? AND before IS NULL', d.id, 'bands'), 1, 'the tick formed it');
+      const r = t.game.worldTick.rollback(d.id, 0, 0);
+      assert.ok(!r.ok && r.error === 'conflicts', JSON.stringify(r));
+      assert.ok(r.conflicts.some((x) => x.table === 'bands' && x.by === 'play'), JSON.stringify(r.conflicts));
+      assert.equal(t.game.living.bandStatus(band), 'killed');
+    } finally {
+      await t.done();
+    }
+  });
+
+  test('a row sealed in one step, changed by play, then touched by a later step of the same tick is a conflict by play', async () => {
+    const t = setup();
+    try {
+      const db = t.env.ctx.db;
+      const at = t.env.clock().toISOString();
+      db.prepare('INSERT INTO region_world (rx, ry, roads, prices, updated_at) VALUES (0, 0, 0, 0, ?)').run(at);
+      const tickId = Number(db.prepare("INSERT INTO world_ticks (trigger, status, started_at) VALUES ('admin', 'running', ?)").run(at).lastInsertRowid);
+      const snap = new Snap(db, tickId, () => t.env.clock().toISOString());
+      const roads = (v: number) => db.prepare('UPDATE region_world SET roads = ? WHERE rx = 0 AND ry = 0').run(v);
+      snap.touch(0, 0, 'region_world', { rx: 0, ry: 0 });
+      roads(1);
+      snap.seal();
+      // Between the steps (the tick waits on the AI): play.
+      t.env.clock.advance(60_000);
+      const playedAt = t.env.clock().toISOString();
+      roads(-1);
+      t.env.clock.advance(60_000);
+      snap.touch(0, 0, 'region_world', { rx: 0, ry: 0 });
+      roads(2);
+      snap.seal();
+      const found = conflicts(db, tickId, 0, 0);
+      // Seen when the later step touched it (a minute after play).
+      assert.deepEqual(found.map((c) => [c.table, c.by, c.at]), [['region_world', 'play', new Date(Date.parse(playedAt) + 60_000).toISOString()]]);
+      // Untouched by play: no conflict.
+      const t2 = Number(db.prepare("INSERT INTO world_ticks (trigger, status, started_at) VALUES ('admin', 'running', ?)").run(at).lastInsertRowid);
+      const s2 = new Snap(db, t2, () => t.env.clock().toISOString());
+      s2.touch(0, 0, 'region_world', { rx: 0, ry: 0 });
+      roads(1);
+      s2.seal();
+      s2.touch(0, 0, 'region_world', { rx: 0, ry: 0 });
+      roads(0);
+      s2.seal();
+      assert.deepEqual(conflicts(db, t2, 0, 0), []);
+    } finally {
+      await t.done();
+    }
+  });
+
+  test('a raid rolled back marches again, arriving 12 hours after the rollback (never raiding again at once)', async () => {
+    const t = setup();
+    try {
+      const b = bandSetup(t.env, t.game);
+      t.env.clock.set(new Date(b.arriveAt + HOUR));
+      const d = await runTick(t);
+      t.env.clock.advance(HOUR);
+      const at = t.env.clock().getTime();
+      const r = t.game.worldTick.rollback(d.id, 0, 0);
+      assert.ok(r.ok, JSON.stringify(r));
+      assert.equal(t.game.living.activeBands().find((x) => x.id === b.id)?.arriveAt, at + ROLLBACK_MARCH_MS);
+      t.game.living.resolveDue(at);
+      assert.equal(t.game.living.bandStatus(b.id), 'roaming', 'not raiding again the moment it is put back');
+      assert.equal(count(t, 'SELECT COUNT(*) AS n FROM raids WHERE band_id = ?', b.id), 0);
+      t.game.living.resolveDue(at + ROLLBACK_MARCH_MS);
+      assert.equal(t.game.living.bandStatus(b.id), 'raided', 'it does arrive, 12 hours on');
+    } finally {
+      await t.done();
+    }
+  });
+
+  test("an abandoned arc's settlement rolled back is never applied again by a later tick", async () => {
+    const t = setup();
+    try {
+      const now = t.env.clock().toISOString();
+      t.env.ctx.db
+        .prepare("INSERT INTO arcs (adventurer_id, player_id, status, origin, origin_key, kind, rx, ry, danger, goal, pitch, success, anchor, outcome, created_at) VALUES (?, ?, 'abandoned', 'lead', 'lead:x', 'clear', 0, 0, 1, 'g', 'p', ?, '0_0_s7', ?, ?)")
+        .run(t.a.id, t.pid, JSON.stringify([{ k: 'holding', placeId: '0_0_s7', faction: LORD }]), JSON.stringify({ by: 'rules', result: 'others_succeeded', text: 'Someone else got there first.' }), now);
+      const before = holder(t, '0_0_s7');
+      const d = await runTick(t);
+      assert.equal(holder(t, '0_0_s7'), LORD);
+      assert.ok(t.game.worldTick.rollback(d.id, 0, 0).ok);
+      assert.equal(holder(t, '0_0_s7'), before);
+      assert.equal(count(t, "SELECT COUNT(*) AS n FROM arcs WHERE origin_key = 'lead:x' AND world_tick = ?", -d.id), 1, 'marked: rolled back');
+      t.env.clock.advance(DAY_MS);
+      const d2 = await runTick(t);
+      assert.equal(holder(t, '0_0_s7'), before, 'not settled again');
+      assert.ok(!d2.changes.some((c) => c.kind === 'arc'));
+    } finally {
+      await t.done();
+    }
+  });
+
+  test('rollback marks the region rolled back in the same transaction: if that fails, nothing is reverted', async () => {
+    const t = setup();
+    try {
+      const b = bandSetup(t.env, t.game);
+      t.env.clock.set(new Date(b.arriveAt + HOUR));
+      const d = await runTick(t);
+      const db = t.env.ctx.db;
+      db.exec("CREATE TRIGGER fail_mark BEFORE UPDATE OF rolled_back_at ON tick_regions BEGIN SELECT RAISE(ABORT, 'disk full'); END");
+      assert.throws(() => t.game.worldTick.rollback(d.id, 0, 0), /disk full/);
+      assert.equal(holder(t, '0_0_s0'), BANDITS, 'nothing reverted');
+      assert.equal(t.game.living.bandStatus(b.id), 'raided');
+      assert.equal(count(t, 'SELECT COUNT(*) AS n FROM tick_regions WHERE tick_id = ? AND rolled_back_at IS NOT NULL', d.id), 0);
+      db.exec('DROP TRIGGER fail_mark');
+      assert.ok(t.game.worldTick.rollback(d.id, 0, 0).ok);
+      assert.equal(holder(t, '0_0_s0'), LORD);
+    } finally {
+      await t.done();
+    }
+  });
+
+  test('after a rollback, clients are told: the people of the raided place, and a world reload for the holding', async () => {
+    const t = setup();
+    try {
+      const b = bandSetup(t.env, t.game);
+      t.env.clock.set(new Date(b.arriveAt + HOUR));
+      const d = await runTick(t);
+      const sent: Array<Record<string, unknown>> = [];
+      const off = t.game.onEvent((e) => {
+        if ('msg' in e) sent.push(e.msg as unknown as Record<string, unknown>);
+      });
+      assert.ok(t.game.worldTick.rollback(d.id, 0, 0).ok);
+      off();
+      const npcs = sent.find((m) => m.t === 'npcs' && m.placeId === '0_0_s0') as { npcs: unknown[] } | undefined;
+      assert.ok(npcs, JSON.stringify(sent.map((m) => m.t)));
+      assert.ok(npcs.npcs.length > 0, 'its people, alive again');
+      assert.ok(sent.some((m) => m.t === 'renamed'), 'a world reload (holdings and relations)');
+    } finally {
       await t.done();
     }
   });

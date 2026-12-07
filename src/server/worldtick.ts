@@ -260,7 +260,7 @@ export class WorldTick {
     const prev = this.lastStartedAt();
     const tickId = Number(db.prepare("INSERT INTO world_ticks (trigger, status, started_at, story) VALUES (?, 'running', ?, ?)").run(trigger, iso(now), story).lastInsertRowid);
     this.running = { tickId };
-    const snap = new Snap(db, tickId);
+    const snap = new Snap(db, tickId, () => iso(this.now()));
     const since = Math.max(prev ?? now - DAY_MS, now - ACTIVE_DAYS * DAY_MS);
     const active = this.activeRegions(now);
     try {
@@ -753,13 +753,36 @@ export class WorldTick {
     if (t.pruned === 1) return { ok: false, error: 'snapshot_pruned' };
     const found = conflicts(db, tickId, rx, ry);
     if (found.length) return { ok: false, error: 'conflicts', conflicts: found };
-    const n = revert(db, tickId, rx, ry);
-    db.prepare('UPDATE tick_regions SET rolled_back_at = ? WHERE tick_id = ? AND rx = ? AND ry = ?').run(iso(this.now()), tickId, rx, ry);
+    const now = this.now();
+    const npcPlaces = new Set<string>();
+    let factions = false;
+    const n = revert(db, tickId, rx, ry, (rows) => {
+      db.prepare('UPDATE tick_regions SET rolled_back_at = ? WHERE tick_id = ? AND rx = ? AND ry = ?').run(iso(now), tickId, rx, ry);
+      for (const r of rows) {
+        // A band put back on the march gets a fresh arrival (it would otherwise raid again at once), so players can meet it.
+        if (r.tbl === 'bands' && r.before !== null) {
+          db.prepare("UPDATE bands SET arrive_at = ? WHERE id = ? AND status = 'roaming' AND arrive_at <= ?").run(iso(now + ROLLBACK_MARCH_MS), Number(r.key.id), iso(now));
+        }
+        // An abandoned arc's settlement rolled back stays undone: no later tick applies it again (Nick rolled it back on purpose).
+        if (r.tbl === 'arcs') db.prepare("UPDATE arcs SET world_tick = ? WHERE id = ? AND world_tick IS NULL AND status = 'abandoned'").run(-tickId, Number(r.key.id));
+        if (r.tbl === 'npcs' && r.before) {
+          const place = (JSON.parse(r.before) as { place_id?: string | null }).place_id;
+          if (place) npcPlaces.add(place);
+        }
+        if (r.tbl === 'faction_holdings' || r.tbl === 'factions' || r.tbl === 'faction_relations') factions = true;
+      }
+    });
     this.game.living.reload();
-    this.game.living.broadcast(this.now(), true);
+    this.game.living.broadcast(now, true);
+    // The messages clients already understand: the people of a place, and a world reload for holdings and relations.
+    for (const p of npcPlaces) this.game.emit({ to: 'all', msg: { t: 'npcs', placeId: p, npcs: this.game.npcs.publicAt(p) } });
+    if (factions) this.game.emit({ to: 'all', msg: { t: 'renamed' } });
     return { ok: true, reverted: n };
   }
 }
+
+/** A band a rollback puts back on the march arrives this long after the rollback. */
+export const ROLLBACK_MARCH_MS = 12 * 3_600_000;
 
 const STEP: Record<Stance, [Stance | null, Stance | null]> = { war: [null, 'rival'], rival: ['war', 'neutral'], neutral: ['rival', 'ally'], ally: ['neutral', null] };
 

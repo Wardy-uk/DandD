@@ -63,12 +63,18 @@ export class Snap {
   readonly tickId: number;
   private db: DatabaseSync;
   private rows = new Map<string, { rx: number; ry: number; tbl: string; key: Key }>();
+  /** Rows touched in the current synchronous step, not yet sealed. */
+  private dirty = new Set<string>();
+  /** The after-image each sealed row was left with (to spot play between two steps). */
+  private sealed = new Map<string, string | null>();
+  private now: () => string;
   /** Lines (engine wording) and counts per region, written as they come. */
   regions = new Map<string, { rx: number; ry: number; rules: number; story: number }>();
 
-  constructor(db: DatabaseSync, tickId: number) {
+  constructor(db: DatabaseSync, tickId: number, now: () => string = () => new Date().toISOString()) {
     this.db = db;
     this.tickId = tickId;
+    this.now = now;
   }
 
   private region(rx: number, ry: number): { rx: number; ry: number; rules: number; story: number } {
@@ -89,8 +95,17 @@ export class Snap {
   private add(rx: number, ry: number, tbl: string, key: Key, before: string | null, note: string | null): void {
     const rk = rowKey(tbl, key);
     const k = `${tbl}|${rk}`;
-    if (this.rows.has(k)) return; // the first before-image stands
+    if (this.rows.has(k)) {
+      // Touched again in a later step: if play changed it since the last step sealed it, rollback must refuse it.
+      if (!this.dirty.has(k) && this.sealed.has(k) && readRow(this.db, tbl, key) !== this.sealed.get(k)) {
+        this.db.prepare('UPDATE tick_rows SET played_at = ? WHERE tick_id = ? AND tbl = ? AND row_key = ? AND played_at IS NULL').run(this.now(), this.tickId, tbl, rk);
+      }
+      if (note) this.db.prepare('UPDATE tick_rows SET note = ? WHERE tick_id = ? AND tbl = ? AND row_key = ? AND note IS NULL').run(note, this.tickId, tbl, rk);
+      this.dirty.add(k);
+      return; // the first before-image stands
+    }
     this.rows.set(k, { rx, ry, tbl, key });
+    this.dirty.add(k);
     this.region(rx, ry);
     this.db.prepare('INSERT OR IGNORE INTO tick_rows (tick_id, rx, ry, tbl, row_key, before, note) VALUES (?, ?, ?, ?, ?, ?, ?)').run(this.tickId, rx, ry, tbl, rk, before, note);
   }
@@ -113,10 +128,22 @@ export class Snap {
     this.db.prepare('INSERT INTO tick_changes (tick_id, rx, ry, kind, line, story) VALUES (?, ?, ?, ?, ?, ?)').run(this.tickId, rx, ry, kind, line, story ? 1 : 0);
   }
 
-  /** The after-image of every row touched so far (re-read: a row touched again later is sealed again). */
+  /**
+   * At the end of each synchronous step: the after-image of the rows THIS
+   * step touched, and only those. A row sealed earlier is never re-read, so
+   * what players do while the tick waits on the AI stays theirs (rollback
+   * sees it as a conflict instead of restoring over it).
+   */
   seal(): void {
     const up = this.db.prepare('UPDATE tick_rows SET after = ? WHERE tick_id = ? AND tbl = ? AND row_key = ?');
-    for (const r of this.rows.values()) up.run(readRow(this.db, r.tbl, r.key), this.tickId, r.tbl, rowKey(r.tbl, r.key));
+    for (const k of this.dirty) {
+      const r = this.rows.get(k);
+      if (!r) continue;
+      const after = readRow(this.db, r.tbl, r.key);
+      up.run(after, this.tickId, r.tbl, rowKey(r.tbl, r.key));
+      this.sealed.set(k, after);
+    }
+    this.dirty.clear();
   }
 }
 
@@ -135,6 +162,7 @@ interface TickRow {
   before: string | null;
   after: string | null;
   note: string | null;
+  played_at: string | null;
 }
 
 /** What changed between the tick's after-image and the row now, in words (column names as stored). */
@@ -173,7 +201,7 @@ function referencedBy(db: DatabaseSync, tbl: string, key: Key): { what: string; 
  * conflict (they are simply removed).
  */
 export function conflicts(db: DatabaseSync, tickId: number, rx: number, ry: number): Conflict[] {
-  const rows = db.prepare('SELECT id, tbl, row_key, before, after, note FROM tick_rows WHERE tick_id = ? AND rx = ? AND ry = ? ORDER BY id').all(tickId, rx, ry) as unknown as TickRow[];
+  const rows = db.prepare('SELECT id, tbl, row_key, before, after, note, played_at FROM tick_rows WHERE tick_id = ? AND rx = ? AND ry = ? ORDER BY id').all(tickId, rx, ry) as unknown as TickRow[];
   const out: Conflict[] = [];
   const later = db.prepare('SELECT t.started_at FROM tick_rows r JOIN world_ticks t ON t.id = r.tick_id WHERE r.tbl = ? AND r.row_key = ? AND r.tick_id > ? ORDER BY r.tick_id LIMIT 1');
   for (const r of rows) {
@@ -181,6 +209,10 @@ export function conflicts(db: DatabaseSync, tickId: number, rx: number, ry: numb
     const row = `${r.tbl} ${r.row_key}`;
     if (r.note) {
       out.push({ table: r.tbl, row, what: r.note, at: null, by: 'unknown' });
+      continue;
+    }
+    if (r.played_at) {
+      out.push({ table: r.tbl, row, what: 'changed by play while the tick was running', at: r.played_at, by: 'play' });
       continue;
     }
     const key = keyOf(r.tbl, r.row_key);
@@ -203,11 +235,12 @@ export function conflicts(db: DatabaseSync, tickId: number, rx: number, ry: numb
 /**
  * Puts back every row of one (tick, region) as it was before the tick, in
  * reverse order: inserted rows deleted, changed rows restored, the tick's
- * facts removed. The caller has checked conflicts() first, in the same
- * synchronous step. Returns how many rows were reverted.
+ * facts removed; then `also` runs in the same transaction. The caller has
+ * checked conflicts() first, in the same synchronous step. Returns how many
+ * rows were reverted.
  */
-export function revert(db: DatabaseSync, tickId: number, rx: number, ry: number): number {
-  const rows = db.prepare('SELECT id, tbl, row_key, before, after, note FROM tick_rows WHERE tick_id = ? AND rx = ? AND ry = ? ORDER BY id DESC').all(tickId, rx, ry) as unknown as TickRow[];
+export function revert(db: DatabaseSync, tickId: number, rx: number, ry: number, also: (rows: ReadonlyArray<{ tbl: string; key: Key; before: string | null }>) => void = () => {}): number {
+  const rows = db.prepare('SELECT id, tbl, row_key, before, after, note, played_at FROM tick_rows WHERE tick_id = ? AND rx = ? AND ry = ? ORDER BY id DESC').all(tickId, rx, ry) as unknown as TickRow[];
   let n = 0;
   tx(db, () => {
     for (const r of rows) {
@@ -234,6 +267,8 @@ export function revert(db: DatabaseSync, tickId: number, rx: number, ry: number)
       }
       n++;
     }
+    // In the same transaction: the caller's own bookkeeping (marking the region rolled back, and so on).
+    also(rows.map((r) => ({ tbl: r.tbl, key: keyOf(r.tbl, r.row_key), before: r.before })));
   });
   return n;
 }

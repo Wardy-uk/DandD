@@ -711,6 +711,8 @@ export const MIGRATIONS: Migration[] = [
         after TEXT,
         -- Set when the change cannot be undone (rollback refuses and says why).
         note TEXT,
+        -- Set when play changed the row between two steps of the same tick (rollback refuses it as play).
+        played_at TEXT,
         UNIQUE (tick_id, tbl, row_key)
       );
       CREATE INDEX tick_rows_region ON tick_rows(tick_id, rx, ry);
