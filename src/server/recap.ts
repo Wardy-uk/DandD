@@ -11,6 +11,7 @@ import { NEWS_KINDS, PRIVATE_KINDS } from '../rules/chronicle.ts';
 import { RECAP_GAP_MS, RECAP_LINES_MAX } from '../rules/worldtick.ts';
 import { flavourBand } from '../ai/bands.ts';
 import { regionOfTile } from '../world/tiles.ts';
+import { quoteInput } from './dm.ts';
 import type { Game } from './game.ts';
 
 /** Fewer lines than this are shown as they are: not worth a DM call. */
@@ -46,6 +47,8 @@ export class Recaps {
 
   constructor(game: Game) {
     this.game = game;
+    // A telling a restart cut short never lands: the list stands alone.
+    game.ctx.db.prepare("UPDATE recaps SET source = 'template' WHERE source = 'pending'").run();
   }
 
   /** From attach: the adventurer came online. `lastSeenAt` is when they were last online. */
@@ -171,10 +174,11 @@ export class Recaps {
           { type: 'text', text: DM_SYSTEM, cache_control: { type: 'ephemeral' } },
           { type: 'text', text: RECAP_NOTE },
         ],
+        // Names are players' words: quoted the way the DM's prompt quotes them.
         messages: [
           {
             role: 'user',
-            content: `Adventurer: ${a.name}. Flavour band ${flavourBand(regionOfTile(pos.x), regionOfTile(pos.y))}.\nWhat changed while they were away, oldest first:\n${recap.lines.map((l) => `- ${l}`).join('\n')}`,
+            content: `Adventurer: ${quoteInput(a.name)}. Flavour band ${flavourBand(regionOfTile(pos.x), regionOfTile(pos.y))}.\nWhat changed while they were away, oldest first:\n${recap.lines.map((l) => `- ${quoteInput(l)}`).join('\n')}`,
           },
         ],
         maxTokens: 600,

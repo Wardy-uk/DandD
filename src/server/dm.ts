@@ -91,7 +91,7 @@ interface TurnState {
 }
 
 /** Text that is never shown to the model as an instruction: angle brackets are neutralised. */
-function quoteInput(s: string): string {
+export function quoteInput(s: string): string {
   return s.replace(/</g, '‹').replace(/>/g, '›');
 }
 

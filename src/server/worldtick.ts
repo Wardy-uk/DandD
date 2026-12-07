@@ -56,7 +56,8 @@ import { regionDanger, regionTheme } from '../world/regions.ts';
 import { regionOfTile } from '../world/tiles.ts';
 import { tx } from './db.ts';
 import type { Game } from './game.ts';
-import { npcLabel, strHash } from './npcs.ts';
+import { quoteInput } from './dm.ts';
+import { KEY_ROLES, npcLabel, strHash } from './npcs.ts';
 import { Snap, conflicts, pruneSnapshots, revert } from './snapshot.ts';
 import type { Conflict } from './snapshot.ts';
 
@@ -498,12 +499,10 @@ export class WorldTick {
     const places = db.prepare('SELECT id, kind, is_start FROM places WHERE rx = ? AND ry = ? ORDER BY id').all(rx, ry) as Array<{ id: string; kind: string; is_start: number }>;
     const holder = new Map((db.prepare('SELECT h.place_id, h.faction_id FROM faction_holdings h JOIN places p ON p.id = h.place_id WHERE p.rx = ? AND p.ry = ?').all(rx, ry) as Array<{ place_id: string; faction_id: string }>).map((h) => [h.place_id, h.faction_id]));
     const stanceOf = (a: string, b: string): Stance | null => g.factions.relations(a).find((r) => r.other === b)?.stance ?? null;
-    // People: alive, placed in this region, never someone an active arc still needs.
-    const onArcs = new Set(
-      (db.prepare("SELECT DISTINCT json_extract(b.spec, '$.npcId') AS n FROM arc_beats b JOIN arcs a ON a.id = b.arc_id WHERE a.status IN ('offered', 'active') AND b.done_at IS NULL AND json_extract(b.spec, '$.npcId') IS NOT NULL").all() as Array<{ n: number }>).map((r) => Number(r.n)),
-    );
-    const npcs = (db.prepare('SELECT n.id, n.place_id, n.role FROM npcs n JOIN places p ON p.id = n.place_id WHERE p.rx = ? AND p.ry = ? AND n.alive = 1 ORDER BY n.id').all(rx, ry) as Array<{ id: number; place_id: string; role: string }>)
-      .filter((n) => !onArcs.has(Number(n.id)) && !touched('npcs', { id: Number(n.id) }))
+    // People: alive, placed in this region; never the starting town's people, never a smith, healer,
+    // shopkeeper or board-keeper anywhere (a town's services), never someone an open arc still needs.
+    const npcs = (db.prepare('SELECT n.id, n.place_id, n.role FROM npcs n JOIN places p ON p.id = n.place_id WHERE p.rx = ? AND p.ry = ? AND n.alive = 1 AND p.is_start = 0 ORDER BY n.id').all(rx, ry) as Array<{ id: number; place_id: string; role: string }>)
+      .filter((n) => !(KEY_ROLES as readonly string[]).includes(n.role) && !this.arcNeeds(Number(n.id)) && !touched('npcs', { id: Number(n.id) }))
       .sort((a, b) => order(`npc${a.id}`) - order(`npc${b.id}`))
       .slice(0, 3)
       .map((n, i): Move => ({ id: '', k: 'npc_dies', npcId: Number(n.id), placeId: n.place_id, why: DEATHS[(order(`why${n.id}`) + i) % DEATHS.length] }));
@@ -552,6 +551,13 @@ export class WorldTick {
     return out;
   }
 
+  /** Whether an offered or active arc still has a step with this NPC. */
+  private arcNeeds(npcId: number): boolean {
+    return !!this.game.ctx.db
+      .prepare("SELECT 1 FROM arc_beats b JOIN arcs a ON a.id = b.arc_id WHERE a.status IN ('offered', 'active') AND b.done_at IS NULL AND json_extract(b.spec, '$.npcId') = ? LIMIT 1")
+      .get(npcId);
+  }
+
   /** A move in words: plain names for the admin, place words for the planner (an unfound place is never named to it). */
   describe(m: Move, rx: number, ry: number, plain: boolean): string {
     const g = this.game;
@@ -595,7 +601,8 @@ export class WorldTick {
         return `- ${f.id} | ${f.name} | ${FACTION_DEFS[f.kind]?.label ?? f.kind} | ${f.seat ? g.living.placeWords(f.seat, c) : 'none'} | ${f.aims.join('; ')} | ${rel}`;
       }),
       facts.length ? 'What the world remembers here lately (engine facts, newest first):' : 'Nothing remembered here lately.',
-      ...facts.map((f) => `- ${g.living.render(f.text, c)}`),
+      // Facts carry adventurers' names: quoted the way the DM's prompt quotes them.
+      ...facts.map((f) => `- ${quoteInput(g.living.render(f.text, c))}`),
       'Moves the engine can make here tonight (id | what):',
       ...cands.map((m) => `- ${m.id} | ${this.describe(m, rx, ry, false)}`),
       `Pick 1 to ${max} moves that follow from what has happened. Reply as JSON: {"moves": [{"id": "m1", "text": "one sentence"}]}.`,
@@ -614,10 +621,14 @@ export class WorldTick {
     const max = lean ? 1 : STORY_MOVES_MAX;
     for (const r of regions) {
       if (this.paused) return;
+      // The budget can move while the tick runs (players play, and each region's call costs): look again.
+      const st = story === 'on' ? this.storyState() : story;
+      if (st === 'paused_cap') g.ai.skipped('world_tick', null, null);
+      if (st === 'paused_cap' || st === 'paused_band') return;
       const cands = this.candidates(r.rx, r.ry, snap, now);
       if (!cands.length) continue;
       let picked: Array<{ move: Move; text: string | null }> | null = null;
-      if (story === 'on') {
+      if (st === 'on') {
         const map = new Map(cands.map((m) => [m.id, m]));
         const prompt = this.prompt(r.rx, r.ry, cands, max, now);
         for (let attempt = 0; attempt < 2 && !picked; attempt++) {
@@ -637,6 +648,8 @@ export class WorldTick {
           else console.warn(`[quest] world tick ${snap.tickId} region ${r.rx},${r.ry}: moves dropped: ${v.why}`);
         }
       }
+      // Paused while the planner was thinking: nothing more is applied.
+      if (this.paused) return;
       if (!picked) {
         const m = rulesPick(g.seed, r.rx, r.ry, dayOf(now), cands);
         picked = m ? [{ move: m, text: null }] : [];
@@ -664,7 +677,8 @@ export class WorldTick {
       case 'npc_dies': {
         const n = g.npcs.get(m.npcId);
         const p = g.placeInfo(m.placeId);
-        if (!n || !n.alive || n.placeId !== m.placeId || !p) return false;
+        // Checked again after the AI's wait: an arc may need them now.
+        if (!n || !n.alive || n.placeId !== m.placeId || !p || this.arcNeeds(n.id)) return false;
         snap.touch(rx, ry, 'npcs', { id: n.id });
         db.prepare('UPDATE npcs SET alive = 0, died_at = ?, killed_by = NULL WHERE id = ? AND alive = 1').run(iso(this.now()), n.id);
         const holder = g.factions.ownerOf(p.id);
