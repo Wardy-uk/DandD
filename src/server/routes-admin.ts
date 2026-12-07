@@ -4,6 +4,7 @@ import { safeEqual } from './auth.ts';
 import type { Ctx } from './db.ts';
 import type { Game } from './game.ts';
 import { checkBody, errorHandler, jsonOnly, parseId, sendBodyError } from './http.ts';
+import { adminChartSvg } from './worldchart.ts';
 import { monthKey, round4 } from '../ai/budget.ts';
 import { report } from '../ai/ledger.ts';
 import { ALLOWED_MODELS } from '../ai/pricing.ts';
@@ -225,6 +226,112 @@ export function createAdminApp(ctx: Ctx, game?: Game): express.Express {
       return;
     }
     res.json({ at: ctx.clock().toISOString(), factions: game.factions.admin(), arcs: game.arcs.counts(), chronicle: game.chronicle.counts() });
+  });
+
+  // -------------------------------------------------------------------------
+  // Phase 4b: the world turns (for NEURO's World tab). Contract in the README.
+
+  /** The whole world's chart, explored ground in ink, with the region grid, active regions, adventurers and bands. */
+  app.get('/admin/world/chart', (_req, res) => {
+    const svg = game ? adminChartSvg(game) : null;
+    if (!svg) {
+      res.status(404).json({ error: 'not_found' });
+      return;
+    }
+    res.type('image/svg+xml').send(svg);
+  });
+
+  app.get('/admin/world/living', (_req, res) => {
+    if (!game) {
+      res.status(404).json({ error: 'not_found' });
+      return;
+    }
+    res.json(game.worldTick.livingView());
+  });
+
+  /** Pause or resume the living world: exactly {"paused": true|false}. */
+  app.put('/admin/world/living', (req, res) => {
+    if (!game) {
+      res.status(404).json({ error: 'not_found' });
+      return;
+    }
+    const body = req.body as unknown;
+    if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+      res.status(400).json({ error: 'invalid_body', fields: [] });
+      return;
+    }
+    const b = body as Record<string, unknown>;
+    const fields = [...Object.keys(b).filter((k) => k !== 'paused'), ...(typeof b.paused === 'boolean' ? [] : ['paused'])];
+    if (fields.length) {
+      res.status(400).json({ error: 'invalid_body', fields });
+      return;
+    }
+    const r = b.paused ? game.worldTick.pause() : game.worldTick.resume();
+    if (!r.ok) {
+      res.status(409).json({ error: r.error });
+      return;
+    }
+    res.json(game.worldTick.livingView());
+  });
+
+  /** Runs a tick now: 202 with its summary (the story half goes on in the background). */
+  app.post('/admin/world/ticks', noBody, (_req, res) => {
+    if (!game) {
+      res.status(404).json({ error: 'not_found' });
+      return;
+    }
+    const r = game.worldTick.start('admin');
+    if (!r.ok) {
+      res.status(409).json(r.error === 'tick_running' ? { error: r.error, tickId: r.tickId } : { error: r.error });
+      return;
+    }
+    res.status(202).json(r.summary);
+  });
+
+  app.get('/admin/world/ticks', (req, res) => {
+    if (!game) {
+      res.status(404).json({ error: 'not_found' });
+      return;
+    }
+    const raw = req.query.limit;
+    const unknown = Object.keys(req.query).filter((k) => k !== 'limit');
+    const limit = raw === undefined ? 20 : typeof raw === 'string' && /^[1-9][0-9]{0,2}$/.test(raw) && Number(raw) <= 100 ? Number(raw) : null;
+    if (limit === null || unknown.length) {
+      res.status(400).json({ error: 'invalid_query', fields: [...(limit === null ? ['limit'] : []), ...unknown] });
+      return;
+    }
+    res.json({ ticks: game.worldTick.list(limit) });
+  });
+
+  app.get('/admin/world/ticks/:id', (req, res) => {
+    const id = parseId(req.params.id);
+    const d = game && id !== null ? game.worldTick.detail(id) : null;
+    if (!d) {
+      res.status(404).json({ error: 'not_found' });
+      return;
+    }
+    res.json(d);
+  });
+
+  /** Rolls back one tick's changes in one region (refused, naming every conflict, when anything has changed since). */
+  app.post('/admin/world/ticks/:id/regions/:rx/:ry/rollback', noBody, (req, res) => {
+    const id = parseId(req.params.id);
+    const coord = (v: string): number | null => (/^-?(0|[1-9][0-9]{0,6})$/.test(v) ? Number(v) : null);
+    const rx = coord(String(req.params.rx));
+    const ry = coord(String(req.params.ry));
+    if (!game || id === null || rx === null || ry === null) {
+      res.status(404).json({ error: 'not_found' });
+      return;
+    }
+    const r = game.worldTick.rollback(id, rx, ry);
+    if (!r.ok) {
+      if (r.error === 'not_found') res.status(404).json({ error: 'not_found' });
+      else if (r.error === 'conflicts') res.status(409).json({ error: 'conflicts', conflicts: r.conflicts });
+      else if (r.error === 'tick_running') res.status(409).json({ error: 'tick_running', tickId: r.tickId });
+      else res.status(409).json({ error: r.error });
+      return;
+    }
+    res.json({ tick: game.worldTick.detail(id), reverted: r.reverted });
   });
 
   app.use((_req, res) => {
