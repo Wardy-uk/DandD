@@ -143,6 +143,8 @@ export const MAX_ACTIVE_ARCS = 3;
 export const DEED_OFFERS_PER_DAY = 1;
 /** At most this many arcs a player may have planned by the AI a (local) day; past it, plans are rules templates. */
 export const ARC_PLANS_PER_DAY = 3;
+/** At most this many offer pitches a player gets from the fast model a (local) day; past it, the template pitch (offer churn costs nothing more). */
+export const ARC_PITCHES_PER_DAY = 10;
 /** A race for the same prize: the deadline on a third of recover arcs. */
 export const RACE_MS = 2 * 86_400_000;
 /** Amends for a killing must be made before the kin come looking. */
@@ -436,6 +438,38 @@ export function seedArc(inp: SeedInput): ArcSeed | null {
   }
   if (!s || s.beats.length < MIN_BEATS || s.beats.length > MAX_BEATS) return null;
   return s;
+}
+
+/**
+ * What an arc is, in engine words only (for chronicle facts and leads, which
+ * must never quote the planner's text): its kind, and its place or faction.
+ */
+export function arcLabel(kind: GoalKind, place: string | null, faction: string | null): string {
+  const p = place ? `{place:${place}}` : 'a place nearby';
+  const f = faction ?? 'their patrons';
+  switch (kind) {
+    case 'clear':
+      return `the clearing of ${p}`;
+    case 'recover':
+      return `the search at ${p}`;
+    case 'errand':
+      return `an errand at ${p}`;
+    case 'defend':
+      return `the defence of ${p}`;
+    case 'avenge':
+      return `vengeance for ${p}`;
+    case 'amends':
+      return `amends for a killing at ${p}`;
+    case 'favour':
+      return `work for ${f}`;
+    case 'peace':
+      return `making peace with ${f}`;
+  }
+}
+
+/** The first place a seed's goal names: the arc's anchor. */
+export function anchorOf(seed: { goal: string; beats: readonly Beat[] }): string | null {
+  return /\{place:([^}]+)\}/.exec(seed.goal)?.[1] ?? seed.beats.find((b) => b.placeId)?.placeId ?? null;
 }
 
 /** A board's posting: the nearest undone thing worth doing (a dungeon, a lair or a site) in the region, chosen per board and day. */

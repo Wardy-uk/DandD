@@ -14,12 +14,15 @@ import { ARC_SYSTEM } from '../ai/prompts.ts';
 import { cleanProse, parseJson } from '../ai/validate.ts';
 import {
   ARC_OFFER_MS,
+  ARC_PITCHES_PER_DAY,
   ARC_PLANS_PER_DAY,
   DEED_OFFERS_PER_DAY,
   MAX_ACTIVE_ARCS,
   MAX_PENDING_OFFERS,
   PLAN_SCHEMA,
   abandonOutcome,
+  anchorOf,
+  arcLabel,
   arcReward,
   beatDone,
   beatLost,
@@ -69,6 +72,7 @@ export interface Arc {
   failure: Effect[];
   planner: string;
   relicItem: number | null;
+  anchor: string | null;
   outcome: { result: string; text: string } | null;
   createdAt: string;
   acceptedAt: string | null;
@@ -128,6 +132,7 @@ interface ArcRowDb {
   failure: string;
   planner: string;
   relic_item: number | null;
+  anchor: string | null;
   outcome: string | null;
   created_at: string;
   accepted_at: string | null;
@@ -165,6 +170,8 @@ export class Arcs {
   private chain: Promise<void> = Promise.resolve();
   private pending = 0;
   private lastTick = 0;
+  /** True while the clock is being looked at (a list read inside it must not start another look). */
+  private checking = false;
 
   constructor(game: Game) {
     this.game = game;
@@ -240,6 +247,7 @@ export class Arcs {
       failure: json<Effect[]>(r.failure, []),
       planner: r.planner,
       relicItem: r.relic_item,
+      anchor: r.anchor,
       outcome: json<{ result: string; text: string } | null>(r.outcome, null),
       createdAt: r.created_at,
       acceptedAt: r.accepted_at,
@@ -470,10 +478,10 @@ export class Arcs {
         id = Number(
           db
             .prepare(
-              `INSERT INTO arcs (adventurer_id, player_id, status, origin, origin_key, kind, rx, ry, danger, goal, pitch, factions, patron, deadline_at, offer_expires_at, beat_index, success, failure, planner, created_at)
-               VALUES (?, ?, 'offered', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 'template', ?)`,
+              `INSERT INTO arcs (adventurer_id, player_id, status, origin, origin_key, kind, rx, ry, danger, goal, pitch, factions, patron, deadline_at, offer_expires_at, beat_index, success, failure, planner, anchor, created_at)
+               VALUES (?, ?, 'offered', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 'template', ?, ?)`,
             )
-            .run(a.id, a.playerId, seed.origin, seed.key, seed.kind, seed.rx, seed.ry, danger, seed.goal, seed.pitch, JSON.stringify(seed.factions), seed.patron, iso(seed.deadline), new Date(expires).toISOString(), JSON.stringify(seed.success.filter(ok)), JSON.stringify(seed.failure.filter(ok)), nowIso)
+            .run(a.id, a.playerId, seed.origin, seed.key, seed.kind, seed.rx, seed.ry, danger, seed.goal, seed.pitch, JSON.stringify(seed.factions), seed.patron, iso(seed.deadline), new Date(expires).toISOString(), JSON.stringify(seed.success.filter(ok)), JSON.stringify(seed.failure.filter(ok)), anchorOf(seed), nowIso)
             .lastInsertRowid,
         );
         this.writeBeats(id, seed.beats);
@@ -516,6 +524,9 @@ export class Arcs {
       if (pb.band === 'capped') ai.skipped('arc_offer', a.playerId, a.id);
       return;
     }
+    const today = dayKey(new Date(this.now()));
+    const pitched = Number((this.game.ctx.db.prepare("SELECT COUNT(*) AS n FROM ai_ledger WHERE feature = 'arc_offer' AND player_id = ? AND day = ?").get(a.playerId, today) as { n: number }).n);
+    if (pitched >= ARC_PITCHES_PER_DAY) return;
     const band = bandBrief(arc.rx, arc.ry);
     const facts = this.game.living.render(arc.pitch, a);
     this.later(async () => {
@@ -569,7 +580,7 @@ export class Arcs {
     }
     const fresh = this.get(arc.id) as Arc;
     const cur = fresh.beats[fresh.beatIndex];
-    this.game.chronicle.write('arc_accepted', a.x, a.y, cur?.placeId ?? null, `${a.name} took on: ${this.game.living.render(fresh.goal, a)}`, [
+    this.game.chronicle.write('arc_accepted', a.x, a.y, cur?.placeId ?? null, `${a.name} took on ${this.label(fresh)}.`, [
       { kind: 'adv', ref: String(a.id) },
       { kind: 'arc', ref: String(arc.id) },
     ]);
@@ -650,7 +661,34 @@ export class Arcs {
     // Only the world moves (holdings): nobody on it is paid or blamed beyond walking away.
     for (const e of out.result === 'others_succeeded' ? arc.success : arc.failure) if (e.k === 'holding') this.game.factions.setHolding(e.placeId, e.faction, 'someone else saw to it');
     const at = this.anchor(arc);
-    this.game.chronicle.write('arc_abandoned', at.x, at.y, at.placeId, `Nobody saw it through: ${arc.goal} ${out.text}`, this.tagsOf(arc));
+    this.game.chronicle.write('arc_abandoned', at.x, at.y, at.placeId, `Nobody saw ${this.label(arc)} through. ${out.text}`, this.tagsOf(arc));
+  }
+
+  /** The arc in engine words (kind, place, patron), for facts: never the planner's text. */
+  private label(arc: Arc): string {
+    return arcLabel(arc.kind, arc.anchor, arc.patron ? (this.game.factions.get(arc.patron)?.name ?? null) : null);
+  }
+
+  /** A beat in engine words, for facts. */
+  private beatLabel(b: Beat): string {
+    const npc = b.npcId !== null ? (this.game.npcs.get(b.npcId)?.name ?? 'someone') : 'someone';
+    const p = b.placeId ? `{place:${b.placeId}}` : 'a place';
+    switch (b.kind) {
+      case 'reach':
+        return `reached ${p}`;
+      case 'talk':
+        return `spoke with ${npc}`;
+      case 'defeat':
+        return b.foe?.k === 'arc' ? `beat the ${b.foe.label} at ${p}` : b.foe?.k === 'band' ? 'broke a war band' : `beat what waited at ${p}`;
+      case 'find':
+        return `found what was hidden at ${p}`;
+      case 'deliver':
+        return b.relic ? `handed over a find to ${npc}` : `paid ${b.gold ?? 0} gold to ${npc}`;
+      case 'choice':
+        return 'made a choice';
+      case 'hold':
+        return `held ${p}`;
+    }
   }
 
   /** Where an arc is, for facts: its current beat's place, else its region's middle. */
@@ -998,7 +1036,7 @@ export class Arcs {
     }
     const next = idx + 1;
     const from = by ?? this.joined(arc.id)[0] ?? { x: arc.rx * 256, y: arc.ry * 256 };
-    this.game.chronicle.write('arc_beat', from.x, from.y, b.placeId, `${by ? by.name : 'Someone'} did a step of "${this.game.living.render(arc.goal, from)}": ${this.game.living.render(b.text, from)}`, this.tagsOf(arc));
+    this.game.chronicle.write('arc_beat', from.x, from.y, b.placeId, `${by ? by.name : 'Someone'} ${this.beatLabel(b)}, for ${this.label(arc)}.`, this.tagsOf(arc));
     if (next >= arc.beats.length) {
       this.complete(arc);
       return;
@@ -1053,7 +1091,7 @@ export class Arcs {
         if (!p) continue;
         const db = this.game.ctx.db;
         const nowIso = new Date(this.now()).toISOString();
-        const lead = Number(db.prepare("INSERT INTO leads (rx, ry, place_id, text, source, created_at) VALUES (?, ?, ?, ?, 'template', ?)").run(regionOfTile(p.x), regionOfTile(p.y), p.id, `Word from the end of "${arc.goal}": there is more to be found at {place:${p.id}}.`, nowIso).lastInsertRowid);
+        const lead = Number(db.prepare("INSERT INTO leads (rx, ry, place_id, text, source, created_at) VALUES (?, ?, ?, ?, 'template', ?)").run(regionOfTile(p.x), regionOfTile(p.y), p.id, `Word from the end of ${this.label(arc)}: there is more to be found at {place:${p.id}}.`, nowIso).lastInsertRowid);
         for (const m of members) {
           db.prepare('INSERT OR IGNORE INTO leads_heard (adventurer_id, lead_id, heard_at, from_npc) VALUES (?, ?, ?, NULL)').run(m.id, lead, nowIso);
           this.game.emit({ to: 'player', playerId: m.playerId, msg: { t: 'leads', advId: m.id, leads: this.game.dm.leadsOf(m.id) } });
@@ -1103,7 +1141,7 @@ export class Arcs {
     this.apply(arc, arc.success.filter((e) => e.k !== 'reward'), 'saw it through');
     const at = this.anchor(arc);
     const names = members.map((m) => m.name).join(' and ') || 'Someone';
-    this.game.chronicle.write('arc_done', at.x, at.y, at.placeId, `${names} saw it through: ${arc.goal}`, this.tagsOf(arc));
+    this.game.chronicle.write('arc_done', at.x, at.y, at.placeId, `${names} saw ${this.label(arc)} through.`, this.tagsOf(arc));
     this.game.dm.addLine(members, 'system', null, `It is done: ${members[0] ? this.game.living.render(arc.goal, members[0]) : ''}`, at.placeId);
     this.pushAll(arc.id);
   }
@@ -1118,7 +1156,7 @@ export class Arcs {
     this.apply(arc, arc.failure, 'let it slip');
     const at = this.anchor(arc);
     const members = this.joined(arc.id);
-    this.game.chronicle.write('arc_failed', at.x, at.y, at.placeId, `Too late: ${arc.goal} ${why}`, this.tagsOf(arc));
+    this.game.chronicle.write('arc_failed', at.x, at.y, at.placeId, `${cap(this.label(arc))} failed: ${why}`, this.tagsOf(arc));
     if (members.length) this.game.dm.addLine(members, 'system', null, `Too late. ${why} (${this.game.living.render(arc.goal, members[0])})`, at.placeId);
     this.pushAll(arc.id);
   }
@@ -1134,6 +1172,16 @@ export class Arcs {
   }
 
   check(now: number): void {
+    if (this.checking) return;
+    this.checking = true;
+    try {
+      this.checkNow(now);
+    } finally {
+      this.checking = false;
+    }
+  }
+
+  private checkNow(now: number): void {
     const db = this.game.ctx.db;
     const rows = db.prepare("SELECT id FROM arcs WHERE status IN ('offered', 'active')").all() as Array<{ id: number }>;
     for (const { id } of rows) {
@@ -1199,4 +1247,8 @@ export class Arcs {
     const rows = this.game.ctx.db.prepare('SELECT status, COUNT(*) AS n FROM arcs GROUP BY status').all() as Array<{ status: string; n: number }>;
     return Object.fromEntries(rows.map((r) => [r.status, Number(r.n)]));
   }
+}
+
+function cap(s: string): string {
+  return s.charAt(0).toUpperCase() + s.slice(1);
 }

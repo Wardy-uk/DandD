@@ -613,6 +613,8 @@ export const MIGRATIONS: Migration[] = [
         -- 'template', 'pending' (an AI plan is on its way) or the model that planned it.
         planner TEXT NOT NULL DEFAULT 'template',
         relic_item INTEGER,
+        -- The place the arc is about (from the seed), for engine-written facts that never quote AI text.
+        anchor TEXT,
         outcome TEXT,
         created_at TEXT NOT NULL,
         accepted_at TEXT,

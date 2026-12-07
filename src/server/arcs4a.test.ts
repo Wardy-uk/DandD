@@ -312,6 +312,12 @@ describe('planning at accept', () => {
       assert.equal(got?.beats.length, seedBeats + 1);
       assert.equal(got?.beats[0].npcId, npc);
       assert.deepEqual(got?.beats.slice(1).map((b) => b.kind), arc.beats.map((b) => b.kind), 'the engine’s beats are kept');
+      // The planner's words are shown to members, but never written into the chronicle (engine text only).
+      standAt(t, t.a, t.start);
+      assert.equal(t.game.arcs.onTalk(t.a, npc).done, true, 'the planner’s added beat is done on a real talk');
+      const written = (t.env.ctx.db.prepare("SELECT text FROM world_events WHERE kind LIKE 'arc_%'").all() as Array<{ text: string }>).map((r) => r.text).join(' | ');
+      assert.ok(written.length > 0);
+      assert.ok(!/Burn them out|Ask about the camp|Planned step/.test(written), written);
       // An invalid plan (a made-up NPC), twice: the template stands.
       const arc2 = offerLead(t, t.a, placeOfKind(t, ['dungeon']).id);
       assert.ok(arc2);
