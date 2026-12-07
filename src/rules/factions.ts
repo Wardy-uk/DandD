@@ -100,7 +100,7 @@ export function pickH<T>(list: readonly T[], h: number): T {
 }
 
 /** A template name for a faction (named_by 'template' until the region naming pass). */
-export function factionTemplateName(kind: FactionKind, h: number, seatName: string | null): string {
+export function factionTemplateName(kind: FactionKind, h: number): string {
   switch (kind) {
     case 'lord':
       return `the House of ${pickH(LORD_NAMES, h)}`;
@@ -109,7 +109,8 @@ export function factionTemplateName(kind: FactionKind, h: number, seatName: stri
     case 'temple':
       return `the Brothers of ${pickH(SAINTS, h)}`;
     case 'guild':
-      return `the ${pickH(TRADES, h)} Guild${seatName ? ` of ${seatName.replace(/^The /, 'the ')}` : ''}`;
+      // Never "of <its seat>": the seat may not be found yet, and an unfound place is never named to a client.
+      return `the ${pickH(TRADES, h)} Guild`;
     case 'cult':
       return pickH(CULT_NAMES, h);
     case 'coven':
@@ -182,9 +183,8 @@ export function regionFactions(seed: number, rx: number, ry: number, band: numbe
     const slot = out.length;
     const fh = hashStr(`${seed}:faction:${rx},${ry}:${slot}`);
     const seat = mine[0];
-    const seatName = sorted.find((p) => p.id === seat)?.name ?? null;
     const aims = [pickH(def.aims, fh), pickH(def.aims, Math.floor(fh / 7) + 1)].filter((v, i, arr) => arr.indexOf(v) === i);
-    out.push({ id: `${rx}_${ry}_f${slot}`, slot, kind, name: capitalise(factionTemplateName(kind, fh, seatName)), seat, holdings: mine, aims });
+    out.push({ id: `${rx}_${ry}_f${slot}`, slot, kind, name: capitalise(factionTemplateName(kind, fh)), seat, holdings: mine, aims });
   }
   const relations: RegionFactions['relations'] = [];
   for (let i = 0; i < out.length; i++) {

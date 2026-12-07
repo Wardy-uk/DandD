@@ -235,7 +235,7 @@ export class Naming {
       ...places.map((p) => `- ${p.id}: ${p.kind}, now called "${p.name}"`),
       npcs.length ? 'People in its settlements (rename every one):' : 'No people met here yet (npcs: []).',
       ...npcs.map((n) => `- ${n.id}: the ${ROLE_LABEL[n.role]} of ${places.find((p) => p.id === n.place_id)?.name ?? 'a settlement'}, now called "${n.name}"`),
-      factions.length ? 'Factions here (rename every one; a name fit for what they are):' : 'No factions to name (factions: []).',
+      factions.length ? 'Factions here (rename every one; a name fit for what they are, never containing a place’s name):' : 'No factions to name (factions: []).',
       ...factions.map((f) => `- ${f.id}: ${f.kind}, now called "${f.name}"`),
       'Places a lead may point at (this region and its neighbours; use these ids only):',
       ...neighbours.map((p) => `- ${p.id}: ${p.kind} "${p.name}"`),
