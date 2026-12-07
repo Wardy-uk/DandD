@@ -78,7 +78,7 @@ describe('admin AI: the contract', () => {
     assert.deepEqual(b.daily[0], { day: '2026-12-01', spentGbp: 0, calls: 0 });
     assert.equal(b.daily[5].day, '2026-12-06');
     assert.deepEqual(b.outcomes, { ok: 2, refusal: 0, error: 0, skipped_budget: 1 });
-    assert.deepEqual(b.settings, { dmModel: 'claude-sonnet-5-5', fastModel: 'claude-haiku-5-5', dmEffort: 'low', fastEffort: 'low', usdToGbp: 0.79, usdToGbpIsAssumption: true });
+    assert.deepEqual(b.settings, { dmModel: 'claude-sonnet-5-5', fastModel: 'claude-haiku-5-5', dmEffort: 'low', fastEffort: 'low', plannerModel: 'claude-opus-5-5', plannerEffort: 'low', usdToGbp: 0.79, usdToGbpIsAssumption: true });
     assert.deepEqual(b.allowedModels, ['claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-opus-5-5']);
     assert.deepEqual(b.allowedEfforts, ['low', 'medium', 'high']);
     assert.deepEqual(b.queue, { pending: 0 });
@@ -97,6 +97,11 @@ describe('admin AI: the contract', () => {
     await bad({ capGbp: '20' }, ['capGbp']);
     await bad({ dmModel: 'claude-sonnet-4-5' }, ['dmModel']);
     await bad({ fastEffort: 'max' }, ['fastEffort']);
+    // Phase 4a: the planner tier, with the same allowed lists.
+    await bad({ plannerModel: 'claude-opus-4-8' }, ['plannerModel']);
+    await bad({ plannerModel: null }, ['plannerModel']);
+    await bad({ plannerEffort: 'max' }, ['plannerEffort']);
+    await bad({ plannerEffort: 3 }, ['plannerEffort']);
     await bad({ usdToGbp: 5.5 }, ['usdToGbp']);
     await bad({ usdToGbp: null }, ['usdToGbp']);
     await bad({ capGbp: 10, extra: true }, ['extra']);
@@ -117,8 +122,14 @@ describe('admin AI: the contract', () => {
     assert.equal(typeof h.body.aiCapPct, 'number');
     assert.equal(h.body.aiBand, 'lean');
     assert.ok(h.body.aiCapPct > 80);
+    const planner = await call(admin.url, 'PUT', '/admin/ai/settings', { headers: H, json: { plannerModel: 'claude-sonnet-5-5', plannerEffort: 'medium' } });
+    assert.equal(planner.status, 200);
+    assert.equal(planner.body.settings.plannerModel, 'claude-sonnet-5-5');
+    assert.equal(planner.body.settings.plannerEffort, 'medium');
+    assert.equal(planner.body.settings.dmModel, 'claude-opus-5-5', 'omitted fields keep their values');
+    assert.equal((await call(admin.url, 'GET', '/admin/ai', { headers: H })).body.settings.plannerModel, 'claude-sonnet-5-5', 'stored, and read back');
     // Put things back for the tests below.
-    await call(admin.url, 'PUT', '/admin/ai/settings', { headers: H, json: { capGbp: 30, dmModel: 'claude-sonnet-5-5' } });
+    await call(admin.url, 'PUT', '/admin/ai/settings', { headers: H, json: { capGbp: 30, dmModel: 'claude-sonnet-5-5', plannerModel: 'claude-opus-5-5', plannerEffort: 'low' } });
   });
 });
 

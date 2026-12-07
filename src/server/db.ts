@@ -514,6 +514,141 @@ export const MIGRATIONS: Migration[] = [
       );
     `,
   },
+  {
+    // Phase 4a: arcs and factions. Additive only: no existing table is rebuilt.
+    // The chronicle is 3b's world_events with a weight and tags (one store of
+    // facts, not a second log); factions with holdings, relations and each
+    // adventurer's standing; arcs with their beats and members.
+    version: 6,
+    sql: `
+      ALTER TABLE world_events ADD COLUMN weight INTEGER NOT NULL DEFAULT 1;
+      UPDATE world_events SET weight = 3 WHERE kind IN ('death', 'raid', 'boss', 'band_killed', 'npc_death');
+      UPDATE world_events SET weight = 2 WHERE kind IN ('found', 'band');
+      CREATE INDEX world_events_ts ON world_events(ts);
+      CREATE TABLE event_tags (
+        event_id INTEGER NOT NULL REFERENCES world_events(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL CHECK (kind IN ('adv', 'place', 'npc', 'faction', 'arc')),
+        ref TEXT NOT NULL,
+        PRIMARY KEY (event_id, kind, ref)
+      );
+      CREATE INDEX event_tags_ref ON event_tags(kind, ref, event_id);
+      -- Facts written before 4a are tagged with the place they name.
+      INSERT OR IGNORE INTO event_tags (event_id, kind, ref) SELECT id, 'place', place_id FROM world_events WHERE place_id IS NOT NULL;
+
+      CREATE TABLE factions (
+        id TEXT PRIMARY KEY,
+        rx INTEGER NOT NULL,
+        ry INTEGER NOT NULL,
+        slot INTEGER NOT NULL,
+        kind TEXT NOT NULL,
+        name TEXT NOT NULL,
+        named_by TEXT NOT NULL CHECK (named_by IN ('template', 'dm')),
+        seat TEXT REFERENCES places(id),
+        aims TEXT NOT NULL DEFAULT '[]',
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX factions_region ON factions(rx, ry);
+      -- 1 row per region whose factions are made (a region may have none to make).
+      CREATE TABLE region_factions (
+        rx INTEGER NOT NULL,
+        ry INTEGER NOT NULL,
+        made_at TEXT NOT NULL,
+        PRIMARY KEY (rx, ry)
+      );
+      CREATE TABLE faction_holdings (
+        place_id TEXT PRIMARY KEY REFERENCES places(id),
+        faction_id TEXT NOT NULL REFERENCES factions(id),
+        since TEXT NOT NULL
+      );
+      CREATE INDEX faction_holdings_faction ON faction_holdings(faction_id);
+      CREATE TABLE faction_relations (
+        a TEXT NOT NULL REFERENCES factions(id),
+        b TEXT NOT NULL REFERENCES factions(id),
+        stance TEXT NOT NULL CHECK (stance IN ('war', 'rival', 'neutral', 'ally')),
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (a, b),
+        CHECK (a < b)
+      );
+      CREATE TABLE standing (
+        adventurer_id INTEGER NOT NULL REFERENCES adventurers(id),
+        faction_id TEXT NOT NULL REFERENCES factions(id),
+        value INTEGER NOT NULL DEFAULT 0 CHECK (value BETWEEN -3 AND 3),
+        met_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (adventurer_id, faction_id)
+      );
+      -- Every change, for the daily caps (gains per faction per day; one talk nudge a day).
+      CREATE TABLE standing_log (
+        id INTEGER PRIMARY KEY,
+        adventurer_id INTEGER NOT NULL REFERENCES adventurers(id),
+        faction_id TEXT NOT NULL REFERENCES factions(id),
+        delta INTEGER NOT NULL,
+        source TEXT NOT NULL,
+        day TEXT NOT NULL,
+        ts TEXT NOT NULL
+      );
+      CREATE INDEX standing_log_day ON standing_log(adventurer_id, faction_id, day);
+
+      CREATE TABLE arcs (
+        -- AUTOINCREMENT: an arc id is never reused, so a stale request never lands on another arc.
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        adventurer_id INTEGER NOT NULL REFERENCES adventurers(id),
+        player_id INTEGER NOT NULL REFERENCES players(id),
+        status TEXT NOT NULL CHECK (status IN ('offered', 'active', 'done', 'failed', 'abandoned', 'expired', 'declined')),
+        origin TEXT NOT NULL CHECK (origin IN ('lead', 'deed')),
+        origin_key TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        rx INTEGER NOT NULL,
+        ry INTEGER NOT NULL,
+        danger INTEGER NOT NULL,
+        goal TEXT NOT NULL,
+        pitch TEXT NOT NULL,
+        factions TEXT NOT NULL DEFAULT '[]',
+        patron TEXT,
+        deadline_at TEXT,
+        offer_expires_at TEXT,
+        beat_index INTEGER NOT NULL DEFAULT 0,
+        success TEXT NOT NULL DEFAULT '[]',
+        failure TEXT NOT NULL DEFAULT '[]',
+        -- 'template', 'pending' (an AI plan is on its way) or the model that planned it.
+        planner TEXT NOT NULL DEFAULT 'template',
+        relic_item INTEGER,
+        outcome TEXT,
+        created_at TEXT NOT NULL,
+        accepted_at TEXT,
+        resolved_at TEXT
+      );
+      -- The same thing is never offered twice to one player (any of their adventurers).
+      CREATE UNIQUE INDEX arcs_once ON arcs(player_id, origin_key);
+      CREATE INDEX arcs_status ON arcs(status);
+      CREATE TABLE arc_beats (
+        arc_id INTEGER NOT NULL REFERENCES arcs(id),
+        idx INTEGER NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('reach', 'talk', 'defeat', 'find', 'deliver', 'choice', 'hold')),
+        spec TEXT NOT NULL,
+        text TEXT NOT NULL,
+        clue TEXT NOT NULL,
+        done_at TEXT,
+        choice TEXT,
+        reached INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (arc_id, idx)
+      );
+      CREATE TABLE arc_members (
+        arc_id INTEGER NOT NULL REFERENCES arcs(id),
+        adventurer_id INTEGER NOT NULL REFERENCES adventurers(id),
+        player_id INTEGER NOT NULL REFERENCES players(id),
+        status TEXT NOT NULL CHECK (status IN ('invited', 'joined', 'left', 'declined')),
+        invited_at TEXT NOT NULL,
+        joined_at TEXT,
+        left_at TEXT,
+        rewarded_at TEXT,
+        PRIMARY KEY (arc_id, adventurer_id)
+      );
+      CREATE INDEX arc_members_adv ON arc_members(adventurer_id, status);
+      -- One adventurer per player in an arc at a time (no paying one player twice).
+      CREATE UNIQUE INDEX arc_members_player ON arc_members(arc_id, player_id) WHERE status IN ('invited', 'joined');
+    `,
+  },
 ];
 
 export function openDb(path: string): DatabaseSync {

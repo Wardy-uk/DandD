@@ -9,7 +9,7 @@ import type { ModelId } from './pricing.ts';
 
 export type AiSettings = AiDefaults;
 
-export const SETTING_FIELDS = ['capGbp', 'dmModel', 'fastModel', 'dmEffort', 'fastEffort', 'usdToGbp'] as const;
+export const SETTING_FIELDS = ['capGbp', 'dmModel', 'fastModel', 'dmEffort', 'fastEffort', 'plannerModel', 'plannerEffort', 'usdToGbp'] as const;
 export type SettingField = (typeof SETTING_FIELDS)[number];
 export type SettingsPatch = Partial<Pick<AiSettings, SettingField>>;
 
@@ -39,9 +39,11 @@ function validateValue(key: string, v: unknown): boolean {
       return typeof v === 'number' && Number.isFinite(v) && v > 0 && v <= 5;
     case 'dmModel':
     case 'fastModel':
+    case 'plannerModel':
       return typeof v === 'string' && (ALLOWED_MODELS as readonly string[]).includes(v);
     case 'dmEffort':
     case 'fastEffort':
+    case 'plannerEffort':
       return typeof v === 'string' && (ALLOWED_EFFORTS as readonly string[]).includes(v);
     default:
       return false;

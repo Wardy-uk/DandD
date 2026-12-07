@@ -16,7 +16,8 @@ import type { ModelId } from './pricing.ts';
 import { readSettings } from './settings.ts';
 import type { AiSettings } from './settings.ts';
 
-export type Tier = 'dm' | 'fast';
+/** dm: conversation and scenes; fast: routine lines and naming; planner (phase 4a): arc plans at accept. */
+export type Tier = 'dm' | 'fast' | 'planner';
 
 export interface CallOptions {
   feature: string;
@@ -108,8 +109,8 @@ export class Ai {
       return { ok: false, outcome: 'skipped_budget', band };
     }
     const s = this.settings();
-    const model = o.tier === 'dm' ? s.dmModel : s.fastModel;
-    const effort = o.tier === 'dm' ? s.dmEffort : s.fastEffort;
+    const model = o.tier === 'dm' ? s.dmModel : o.tier === 'planner' ? s.plannerModel : s.fastModel;
+    const effort = o.tier === 'dm' ? s.dmEffort : o.tier === 'planner' ? s.plannerEffort : s.fastEffort;
     const params: AiParams = {
       model,
       max_tokens: o.maxTokens,

@@ -12,6 +12,9 @@ export interface AiDefaults {
   fastModel: ModelId;
   dmEffort: Effort;
   fastEffort: Effort;
+  /** Phase 4a: arc planning (one call when an arc is accepted). */
+  plannerModel: ModelId;
+  plannerEffort: Effort;
   usdToGbp: number;
   /** True when usdToGbp is the built-in assumption (no env value). */
   usdToGbpIsAssumption: boolean;
@@ -23,6 +26,8 @@ export const AI_DEFAULTS: AiDefaults = {
   fastModel: 'claude-haiku-5-5',
   dmEffort: 'low',
   fastEffort: 'low',
+  plannerModel: 'claude-opus-5-5',
+  plannerEffort: 'low',
   usdToGbp: 0.79,
   usdToGbpIsAssumption: true,
 };
@@ -153,6 +158,8 @@ function readAiDefaults(env: Env, problems: string[]): AiDefaults {
   ai.fastModel = model('QUEST_AI_FAST_MODEL') ?? ai.fastModel;
   ai.dmEffort = effort('QUEST_AI_DM_EFFORT') ?? ai.dmEffort;
   ai.fastEffort = effort('QUEST_AI_FAST_EFFORT') ?? ai.fastEffort;
+  ai.plannerModel = model('QUEST_AI_PLANNER_MODEL') ?? ai.plannerModel;
+  ai.plannerEffort = effort('QUEST_AI_PLANNER_EFFORT') ?? ai.plannerEffort;
   ai.capGbp = num('QUEST_AI_CAP_GBP', 1000) ?? ai.capGbp;
   const rate = num('QUEST_AI_USD_TO_GBP', 5);
   if (rate !== null) {

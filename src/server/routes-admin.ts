@@ -85,7 +85,7 @@ export function createAdminApp(ctx: Ctx, game?: Game): express.Express {
       byFeature: r.byFeature,
       daily: r.daily,
       outcomes: r.outcomes,
-      settings: { dmModel: s.dmModel, fastModel: s.fastModel, dmEffort: s.dmEffort, fastEffort: s.fastEffort, usdToGbp: s.usdToGbp, usdToGbpIsAssumption: s.usdToGbpIsAssumption },
+      settings: { dmModel: s.dmModel, fastModel: s.fastModel, dmEffort: s.dmEffort, fastEffort: s.fastEffort, plannerModel: s.plannerModel, plannerEffort: s.plannerEffort, usdToGbp: s.usdToGbp, usdToGbpIsAssumption: s.usdToGbpIsAssumption },
       allowedModels: [...ALLOWED_MODELS],
       allowedEfforts: [...ALLOWED_EFFORTS],
       queue: { pending: g.naming.pending() },

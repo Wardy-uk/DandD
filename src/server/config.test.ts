@@ -68,3 +68,14 @@ test('unrelated v1 keys in the environment are ignored', () => {
   assert.equal(c.production, true);
   assert.ok(!JSON.stringify(c).includes('ANTHROPIC'));
 });
+
+test('phase 4a: the planner tier defaults to Opus 5.5 at low effort; the env may set it; junk is refused by name', () => {
+  const c = loadConfig({});
+  assert.equal(c.ai.plannerModel, 'claude-opus-5-5');
+  assert.equal(c.ai.plannerEffort, 'low');
+  const set = loadConfig({ QUEST_AI_PLANNER_MODEL: 'claude-sonnet-5-5', QUEST_AI_PLANNER_EFFORT: 'medium' });
+  assert.equal(set.ai.plannerModel, 'claude-sonnet-5-5');
+  assert.equal(set.ai.plannerEffort, 'medium');
+  assert.throws(() => loadConfig({ QUEST_AI_PLANNER_MODEL: 'gpt-5' }), /QUEST_AI_PLANNER_MODEL must be one of/);
+  assert.throws(() => loadConfig({ QUEST_AI_PLANNER_EFFORT: 'max' }), /QUEST_AI_PLANNER_EFFORT must be one of/);
+});
