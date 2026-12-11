@@ -13,7 +13,7 @@ import { CreateCharacter, FightEndCard, FightHud, HpBar, RestBar, RestMini, Shee
 import { combatantAt, fightView } from './overlays.ts';
 import { chebyshev } from '../../rules/battlemap.ts';
 import { LeadsList, StoryPanel } from './story.tsx';
-import { ArcStrip, ArcsView } from './arcs.tsx';
+import { ArcsView, WhatNow } from './arcs.tsx';
 import type { ShopTab } from './panels.tsx';
 
 const SERVICE_TAB: Record<string, ShopTab> = { shop: 'buy', healer: 'healer', forge: 'forge', board: 'board', courier: 'courier' };
@@ -339,7 +339,16 @@ export function GameScreen({ player, onSignedOut }: { player: Player; onSignedOu
               if (p === 'shop') setShopTab('buy');
               setPanel(p);
             }} /> : null}
-            {me?.created ? <ArcStrip store={store} onOpen={() => setPanel('arcs')} /> : null}
+            {me?.created ? (
+              <WhatNow
+                store={store}
+                onOpenArcs={() => setPanel('arcs')}
+                onTravel={(placeId) => {
+                  conn.send({ t: 'travel', placeId });
+                  setSheetOpen(false);
+                }}
+              />
+            ) : null}
             <MoreLists
               store={store}
               me={me}
@@ -353,7 +362,20 @@ export function GameScreen({ player, onSignedOut }: { player: Player; onSignedOu
             )}
           </div>
           {me && !inFight ? <SideSplit asideRef={asideRef} height={storyH} onChange={setStoryH} /> : null}
-          {me ? <StoryPanel store={store} compact={inFight} /> : null}
+          {me ? (
+            <StoryPanel
+              store={store}
+              compact={inFight}
+              onOpenArcs={() => {
+                setPanel('arcs');
+                setSheetOpen(true);
+              }}
+              onTravel={(placeId) => {
+                conn.send({ t: 'travel', placeId });
+                setSheetOpen(false);
+              }}
+            />
+          ) : null}
         </aside>
       </div>
     </div>
@@ -696,10 +718,7 @@ function Actions({ store, me, send, onPanel }: { store: WorldStore; me: Adventur
           Sheet{sheet?.pending ? ' (level up!)' : ''}
         </button>
         <button type="button" className="button button-quiet" onClick={() => onPanel('arcs')}>
-          Arcs{(() => {
-            const waiting = store.arcs.filter((a) => a.relation === 'offer' || a.relation === 'invite').length;
-            return waiting ? ` (${waiting} offered)` : '';
-          })()}
+          Arcs
         </button>
         {town ? (
           <button type="button" className="button button-quiet" onClick={() => onPanel('shop')}>
