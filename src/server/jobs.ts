@@ -4,7 +4,8 @@
 // everyone holding them, and pays out on turn-in in one transaction.
 import { dayOf, generateBoard } from '../rules/jobs.ts';
 import type { Job } from '../rules/jobs.ts';
-import { lootItem } from '../rules/items.ts';
+import { BASES, lootItem } from '../rules/items.ts';
+import type { MaterialId } from '../rules/crafting.ts';
 import type { FightState } from '../rules/fight.ts';
 import { MONSTERS, bandFor } from '../rules/monsters.ts';
 import { JOB_FIRST_SHARE, MAX_JOBS } from '../rules/tuning.ts';
@@ -15,6 +16,8 @@ import { insertItem, loadItems } from './characters.ts';
 import { tx } from './db.ts';
 import { placeOfPlane } from './dungeons.ts';
 import type { Adv, Game, Result } from './game.ts';
+
+const NO_PARCEL = 'You do not have the parcel. If you fell, it is where you fell.';
 
 export interface TakenJob {
   id: number;
@@ -153,8 +156,38 @@ export class JobManager {
     return { ok: true };
   }
 
-  /** Turns a finished job in at the right board. One transaction: never twice. */
-  turnIn(advId: number, takenId: number): Result<{ gold: number; xp: number; item: string | null }> {
+  /**
+   * Where a taken job is handed in and how far along it is. The turn-in
+   * checks and the DM's scene both read this, so the DM is told exactly what
+   * the engine will accept (11 Dec 2026: the DM had a smith take wood the
+   * engine never saw).
+   */
+  readiness(a: Adv, t: TakenJob): { at: string; atName: string; ready: boolean; status: string; error: string | null; message: string | null } {
+    const job = t.job;
+    const delivery = job.type === 'delivery';
+    const base = { at: delivery ? (job.target.destId as string) : job.board, atName: delivery ? (job.target.destName ?? 'its destination') : job.boardName };
+    if (job.type === 'bounty') {
+      const need = job.target.count ?? 0;
+      const ready = t.progress >= need;
+      return { ...base, ready, status: `${t.progress} of ${need} ${(MONSTERS[job.target.kind ?? '']?.name ?? job.target.kind ?? 'foes').toLowerCase()} killed`, error: ready ? null : 'not_done', message: ready ? null : `${t.progress} of ${job.target.count} so far.` };
+    }
+    if (job.type === 'clear') {
+      const why = job.target.bandId !== undefined ? `${job.target.bandName ?? 'The band'} still march.` : `The master of ${job.target.dungeonName} still lives.`;
+      return { ...base, ready: t.resolved, status: t.resolved ? (t.share < 1 ? 'done by someone else (pays a share)' : 'done') : why, error: t.resolved ? null : 'not_done', message: t.resolved ? null : why };
+    }
+    if (job.type === 'gather') {
+      const material = job.target.material as MaterialId;
+      const have = a.char ? (this.game.forge.totals(a.char)[material] ?? 0) : 0;
+      const need = job.target.amount ?? 0;
+      const ready = have >= need;
+      return { ...base, ready, status: `has ${have} of ${need} ${(BASES[material]?.name ?? material).toLowerCase()}`, error: ready ? null : 'not_done', message: ready ? null : `You have ${have} of ${need}.` };
+    }
+    const carrying = t.itemId !== null && (a.char?.items.some((i) => i.id === t.itemId) ?? false);
+    return { ...base, ready: carrying, status: carrying ? 'carrying the parcel' : 'the parcel is not in the pack (lost where they fell?)', error: carrying ? null : 'no_parcel', message: carrying ? null : NO_PARCEL };
+  }
+
+  /** Turns a finished job in at the right board (or, from the DM, to someone there). One transaction: never twice. */
+  turnIn(advId: number, takenId: number): Result<{ gold: number; xp: number; item: string | null; title: string }> {
     const a = this.game.adv(advId);
     if (!a || !a.char) return { ok: false, error: 'create_first' };
     if (a.fightId !== null) return { ok: false, error: 'in_fight' };
@@ -162,14 +195,32 @@ export class JobManager {
     if (!t) return { ok: false, error: 'no_such_job' };
     const here = this.game.settlementAt(a);
     const job = t.job;
-    const at = job.type === 'delivery' ? job.target.destId : job.board;
-    if (!here || here.id !== at) return { ok: false, error: 'wrong_board', message: job.type === 'delivery' ? `Deliver it at ${job.target.destName}.` : `Turn it in at ${job.boardName}.` };
-    if (job.type === 'bounty' && t.progress < (job.target.count ?? 0)) return { ok: false, error: 'not_done', message: `${t.progress} of ${job.target.count} so far.` };
-    if (job.type === 'clear' && !t.resolved) return { ok: false, error: 'not_done', message: job.target.bandId !== undefined ? `${job.target.bandName ?? 'The band'} still march.` : `The master of ${job.target.dungeonName} still lives.` };
-    if (job.type === 'gather') {
-      const have = this.game.forge.totals(a.char)[job.target.material as keyof ReturnType<Game['forge']['totals']>] ?? 0;
-      if (have < (job.target.amount ?? 0)) return { ok: false, error: 'not_done', message: `You have ${have} of ${job.target.amount}.` };
-    }
+    const r = this.readiness(a, t);
+    if (!here || here.id !== r.at) return { ok: false, error: 'wrong_board', message: job.type === 'delivery' ? `Deliver it at ${job.target.destName}.` : `Turn it in at ${job.boardName}.` };
+    if (!r.ready) return { ok: false, error: r.error ?? 'not_done', ...(r.message ? { message: r.message } : {}) };
+    return this.payOut(a, t, true);
+  }
+
+  /**
+   * Admin repair (a DM slip): completes a taken job that is not done or given
+   * up as if it had been handed in, with its full reward, but without the
+   * place or materials checks and without taking any materials. A delivery's
+   * parcel is taken back wherever it is (it is the job's, and the job is over).
+   */
+  credit(advId: number, takenId: number): Result<{ gold: number; xp: number; item: string | null; title: string }> {
+    const a = this.game.adv(advId);
+    if (!a || !a.char) return { ok: false, error: 'not_found' };
+    const row = this.game.ctx.db.prepare('SELECT * FROM jobs_taken WHERE id = ? AND adventurer_id = ?').get(takenId, advId) as (Row & { done_at: string | null; abandoned_at: string | null }) | undefined;
+    if (!row) return { ok: false, error: 'not_found' };
+    if (row.done_at !== null) return { ok: false, error: 'already_done' };
+    if (row.abandoned_at !== null) return { ok: false, error: 'abandoned' };
+    return this.payOut(a, this.fromRow(row), false);
+  }
+
+  /** The one place a job pays: the reward, the chronicle, standing, the notice and XP. `handIn`: take the parcel or materials it asked for. */
+  private payOut(a: Adv, t: TakenJob, handIn: boolean): Result<{ gold: number; xp: number; item: string | null; title: string }> {
+    if (!a.char) return { ok: false, error: 'create_first' };
+    const job = t.job;
     const share = job.type === 'clear' ? t.share : 1;
     const gold = Math.round(job.reward.gold * share);
     const xp = Math.round(job.reward.xp * share);
@@ -180,11 +231,14 @@ export class JobManager {
       tx(db, () => {
         const r = db.prepare('UPDATE jobs_taken SET done_at = ? WHERE id = ? AND adventurer_id = ? AND done_at IS NULL AND abandoned_at IS NULL').run(this.game.ctx.clock().toISOString(), t.id, a.id);
         if (Number(r.changes) !== 1) throw new Error('done');
-        if (job.type === 'delivery') {
+        if (job.type === 'delivery' && handIn) {
           const gone = db.prepare("DELETE FROM items WHERE id = ? AND holder = 'adventurer' AND holder_id = ?").run(t.itemId, a.id);
           if (Number(gone.changes) !== 1) throw new Error('no_parcel');
+        } else if (job.type === 'delivery' && t.itemId !== null) {
+          db.prepare('DELETE FROM ground WHERE item_id = ?').run(t.itemId);
+          db.prepare('DELETE FROM items WHERE id = ?').run(t.itemId);
         }
-        if (job.type === 'gather') this.game.forge.takeMaterials(a, { [job.target.material as string]: job.target.amount ?? 0 });
+        if (job.type === 'gather' && handIn) this.game.forge.takeMaterials(a, { [job.target.material as string]: job.target.amount ?? 0 });
         a.gold += gold;
         if (giveItem) {
           const spec = lootItem(this.game.rng, job.danger);
@@ -196,7 +250,7 @@ export class JobManager {
     } catch (err) {
       const m = err instanceof Error ? err.message : '';
       if (a.char) a.char.items = loadItems(db, 'adventurer', a.id);
-      if (m === 'no_parcel') return { ok: false, error: 'no_parcel', message: 'You do not have the parcel. If you fell, it is where you fell.' };
+      if (m === 'no_parcel') return { ok: false, error: 'no_parcel', message: NO_PARCEL };
       if (m === 'not_enough_materials') return { ok: false, error: 'not_done' };
       return { ok: false, error: 'already_done' };
     }
@@ -212,7 +266,7 @@ export class JobManager {
     if (holder) this.game.factions.change(a, holder.id, STANDING_EVENTS.jobDone, 'job', `work for ${job.boardName}`);
     this.game.gainXp(a, xp);
     this.game.sendSheet(a);
-    return { ok: true, gold, xp, item: itemName };
+    return { ok: true, gold, xp, item: itemName, title: job.title };
   }
 
   /** After a fight: bounty kills for those who took part, and shared Clear jobs resolved for everyone. */

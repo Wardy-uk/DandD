@@ -430,7 +430,7 @@ export class DungeonMaster {
       case 'request_check':
         return this.toolCheck(st, i.stat, i.skill, i.difficulty, i.reason);
       case 'talk_effect':
-        return this.toolTalk(st, i.kind, i.npc_id, i.lead_id, i.job_id, i.service, i.direction);
+        return this.toolTalk(st, i.kind, i.npc_id, i.lead_id, i.job_id, i.service, i.direction, i.taken_job_id);
       case 'start_fight':
         return this.toolFight(st, i.npc_id, i.monsters);
       case 'remember':
@@ -446,6 +446,8 @@ export class DungeonMaster {
         return this.restNow(a, i.mode);
       case 'drink_potion':
         return this.drinkNow(a);
+      case 'gather':
+        return this.gatherNow(st);
       default:
         return { ok: false, text: `Unknown tool ${name}.` };
     }
@@ -535,7 +537,7 @@ export class DungeonMaster {
     return { ok: true, text: JSON.stringify({ passed: r.passed, total: r.total, dc: r.dc, roll: r.kept, bonus: r.bonus }) };
   }
 
-  private toolTalk(st: TurnState, kindRaw: unknown, npcRaw: unknown, leadRaw: unknown, jobRaw: unknown, serviceRaw: unknown, directionRaw: unknown = null): { ok: boolean; text: string } {
+  private toolTalk(st: TurnState, kindRaw: unknown, npcRaw: unknown, leadRaw: unknown, jobRaw: unknown, serviceRaw: unknown, directionRaw: unknown = null, takenRaw: unknown = null): { ok: boolean; text: string } {
     const a = st.speaker;
     if (typeof kindRaw !== 'string' || !(TALK_KINDS as readonly string[]).includes(kindRaw)) return { ok: false, text: 'Unknown kind of effect.' };
     const kind = kindRaw as TalkKind;
@@ -616,6 +618,19 @@ export class DungeonMaster {
         const r = this.game.factions.talkNudge(a, owner.id, directionRaw === 'up' ? 1 : -1);
         if (!r.ok) return { ok: false, text: r.why };
         outcome = { ok: true, text: `${owner.name}: the adventurer is now ${standingTier(r.value)} to them.` };
+        break;
+      }
+      case 'turn_in_job': {
+        // 11 Dec 2026: the DM had a smith take five lengths of wood the engine never saw. The same checks and payout as the board's button.
+        if (typeof takenRaw !== 'number' || !Number.isInteger(takenRaw)) return { ok: false, text: 'Which job? Use a taken job id from the scene.' };
+        if (!npc || npc.placeId === null) return { ok: false, text: 'A job is handed in to someone of the place where it is paid.' };
+        const d = Math.max(Math.abs(npc.x - a.x), Math.abs(npc.y - a.y));
+        if (d > EARSHOT_TILES) return { ok: false, text: `${npc.name} is out of sight, ${d} tiles away: the adventurer must go over to them first.` };
+        const r = this.game.jobs.turnIn(a.id, takenRaw);
+        if (!r.ok) return { ok: false, text: `Not handed in: ${r.message ?? r.error}` };
+        this.addLine([a], 'system', null, `Job done: ${r.title}. ${r.gold} gold, ${r.xp} XP${r.item ? `, ${r.item}` : ''}.`, st.placeId);
+        this.talkFact(a, npc, `${a.name} handed finished work to ${npc.name}.`, st.placeId);
+        outcome = { ok: true, text: `Handed in and paid: ${r.title}. ${r.gold} gold and ${r.xp} XP${r.item ? `, and ${r.item}` : ''}.` };
         break;
       }
     }
@@ -741,6 +756,19 @@ export class DungeonMaster {
     const r = this.game.drink(a.id, potion.id);
     if (!r.ok) return { ok: false, text: r.error === 'already_full' ? 'Already at full health: the potion stays corked.' : r.error === 'in_fight' ? 'In a fight, a potion is an action from the fight bar.' : 'Cannot drink it just now.' };
     return { ok: true, text: `Drank the ${potion.name}: ${r.healed} HP back.` };
+  }
+
+  /** A real search of the ground (11 Dec 2026: "pick up any wood laying around" was narrated and nothing happened). The same engine path as the Gather button. */
+  private gatherNow(st: TurnState): { ok: boolean; text: string } {
+    const a = st.speaker;
+    const r = this.game.gathering.gather(a.id);
+    if (!r.ok) return { ok: false, text: `Nothing gathered: ${r.message ?? r.error}` };
+    this.addLine(this.tableOf(a), 'roll', a.name, checkText(a.name, r.check), st.placeId);
+    const more = r.left > 0 ? `${r.left} more search${r.left === 1 ? '' : 'es'} in this country today.` : 'No more searching in this country today.';
+    return {
+      ok: true,
+      text: r.amount > 0 ? `Searched for ${r.what}: found ${r.amount} ${r.name}. The adventurer now carries ${r.carried} ${r.name}. ${more}` : `Searched for ${r.what}: found nothing worth carrying (the check failed). ${more}`,
+    };
   }
 
   private toolService(st: TurnState, service: unknown): { ok: boolean; text: string } {
@@ -887,6 +915,15 @@ export class DungeonMaster {
       if (avail.length) {
         out.push('Leads the people here know and could share (lead id | rumour | where it points), for reveal_lead:');
         for (const l of avail) out.push(`- ${l.id} | ${l.text} | ${this.leadWhere(a, l.placeId)}`);
+      }
+    }
+    // 11 Dec 2026: the jobs this adventurer holds, where each is paid and how far along it is, so the DM steers honestly.
+    const held = g.jobs.list(a.id);
+    if (held.length) {
+      out.push('Jobs this adventurer has taken (taken job id | title | handed in at | ready?), for talk_effect turn_in_job:');
+      for (const t of held) {
+        const r = g.jobs.readiness(a, t);
+        out.push(`- ${t.id} | ${g.naming.overlay([t.job])[0]?.title ?? t.job.title} | ${r.atName}${town?.id === r.at ? ' (here)' : ''} | ${r.ready ? 'ready' : 'not yet'}: ${r.status}`);
       }
     }
     const heard = this.leadsOf(a.id);
@@ -1101,6 +1138,12 @@ export class DungeonMaster {
       case 'potion': {
         const r = this.drinkNow(a);
         reply(r.text);
+        return;
+      }
+      case 'gather': {
+        const r = this.game.gathering.gather(a.id);
+        if (!r.ok) reply(r.message ?? 'Not now.');
+        else reply(r.amount > 0 ? `You search for ${r.what} and come away with ${r.amount} ${r.name}.` : `You search for ${r.what}, but find nothing worth carrying.`);
         return;
       }
       case 'look':

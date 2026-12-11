@@ -44,9 +44,12 @@ export function rollCheck(rng: Rng, c: Character, stat: Stat, skill: Skill | nul
   return { stat, skill, difficulty, dc, rolls: r.rolls, kept: r.kept, bonus, total, passed: total >= dc };
 }
 
-/** Phase 4a adds standing: one step with the faction that holds an NPC's place, after a passed check, once a day. */
-export type TalkKind = 'discount' | 'scare_off' | 'reveal_lead' | 'give_job' | 'reward' | 'standing';
-export const TALK_KINDS: readonly TalkKind[] = ['discount', 'scare_off', 'reveal_lead', 'give_job', 'reward', 'standing'];
+/**
+ * Phase 4a adds standing: one step with the faction that holds an NPC's place, after a passed check, once a day.
+ * 11 Dec 2026 adds turn_in_job: a taken job handed to someone present where it is paid (the same checks and payout as the board).
+ */
+export type TalkKind = 'discount' | 'scare_off' | 'reveal_lead' | 'give_job' | 'reward' | 'standing' | 'turn_in_job';
+export const TALK_KINDS: readonly TalkKind[] = ['discount', 'scare_off', 'reveal_lead', 'give_job', 'reward', 'standing', 'turn_in_job'];
 
 /**
  * Which outcomes need a passed check earlier in the same DM turn, and how hard
@@ -61,6 +64,8 @@ export const TALK_RULES: Record<TalkKind, { check: boolean; minDc: number; needs
   give_job: { check: false, minDc: 0, needsNpc: true },
   reward: { check: true, minDc: DIFFICULTY.normal, needsNpc: true },
   standing: { check: true, minDc: DIFFICULTY.normal, needsNpc: true },
+  // Finished work is paid, not haggled for: no check, but the engine's turn-in checks decide.
+  turn_in_job: { check: false, minDc: 0, needsNpc: true },
 };
 
 /** A small reward in gold, scaled by level and capped. */

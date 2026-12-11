@@ -191,6 +191,28 @@ export function createAdminApp(ctx: Ctx, game?: Game): express.Express {
     res.status(201).json({ ticket: r.ticket, url: `${ctx.config.publicUrl}/play?ticket=${r.ticket}`, expiresAt: r.expiresAt });
   });
 
+  /**
+   * Repairs a DM slip (11 Dec 2026: a job "handed in" only in the story): completes a
+   * taken job that is not done or given up as if it had been turned in, paying its
+   * reward, without the place or materials checks and taking no materials.
+   */
+  app.post('/admin/adventurers/:id/jobs/:takenId/credit', noBody, (req, res) => {
+    const id = parseId(req.params.id);
+    const takenId = parseId(req.params.takenId);
+    if (!game || id === null || takenId === null) {
+      res.status(404).json({ error: 'not_found' });
+      return;
+    }
+    const r = game.jobs.credit(id, takenId);
+    if (!r.ok) {
+      res.status(r.error === 'not_found' ? 404 : 409).json({ error: r.error });
+      return;
+    }
+    // Audit: which job was paid out by hand, and what it paid.
+    console.log(`[quest] admin: job credited for adventurer ${id} (${game.adv(id)?.name ?? '?'}), taken job ${takenId} (${r.title}): ${r.gold} gold, ${r.xp} XP${r.item ? `, ${r.item}` : ''}`);
+    res.json({ ok: true, gold: r.gold, xp: r.xp, item: r.item, title: r.title });
+  });
+
   app.delete('/admin/players/:id', noBody, (req, res) => {
     const id = parseId(req.params.id);
     if (id === null) {

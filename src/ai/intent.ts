@@ -10,6 +10,7 @@ export type Intent =
   | { k: 'service'; service: Service }
   | { k: 'rest'; mode: 'plain' | 'meditate' | 'pray' }
   | { k: 'potion' }
+  | { k: 'gather' }
   | { k: 'look' }
   | { k: 'talk'; npcId: number }
   // Phase 3b: questions people actually type when there is no AI.
@@ -95,6 +96,8 @@ export function parseIntent(text: string, w: IntentWorld): Intent {
   if (/\b(drink|quaff|swig|use)\b.*\bpotion|\bpotion\b.*\b(drink|quaff|swig)\b/.test(t)) return { k: 'potion' };
   if (/\b(meditat\w*|clear my mind|centre myself|center myself)\b/.test(t)) return { k: 'rest', mode: 'meditate' };
   if (/\b(pray|prays|praying|prayer|prayers)\b/.test(t)) return { k: 'rest', mode: 'pray' };
+  // 11 Dec 2026: "pick up any wood laying around" is a real search of the ground, not a look around.
+  if (/\b(gather|forage|scavenge)\b|\b(collect|chop|cut|pick up|pick some|dig|mine|snare|hunt for|look for|search for)\b.*\b(wood|timber|logs?|branch(es)?|kindling|firewood|deadwood|hides?|pelts?|skins?|leather|metal|ore|iron|scrap|gems?|stones?|crystals?|materials?)\b/.test(t)) return { k: 'gather' };
   const talking = /\b(talk|speak|ask|greet|chat|say|tell|hello|hail)\b/.test(t);
   if (talking || w.target !== null) {
     for (const n of w.npcs) {
