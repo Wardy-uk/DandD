@@ -198,3 +198,32 @@ test('phase 4b: schema 7 migrates a schema 6 database additively (every table ke
     db.close();
   }
 });
+
+test('phase 5a: schema 9 migrates a schema 8 database additively (offers waiting are not parked or reminded, the DM may mention each once, old story lines are plain lines)', () => {
+  const db = openDb(join(dir, 'from8.db'));
+  try {
+    const clock = pinnedClock();
+    assert.equal(migrate(db, clock, MIGRATIONS.filter((m) => m.version <= 8)), 8);
+    const now = clock().toISOString();
+    db.prepare("INSERT INTO players (username, password_hash, created_at) VALUES ('wren', 'x', ?)").run(now);
+    db.prepare("INSERT INTO adventurers (player_id, name, x, y, created_at, last_seen_at) VALUES (1, 'Ada', 0, 0, ?, ?)").run(now, now);
+    db.prepare("INSERT INTO arcs (adventurer_id, player_id, status, origin, origin_key, kind, rx, ry, danger, goal, pitch, offer_expires_at, created_at) VALUES (1, 1, 'offered', 'lead', 'lead:1', 'clear', 0, 0, 1, 'g', 'p', ?, ?)").run(now, now);
+    db.prepare("INSERT INTO arcs (adventurer_id, player_id, status, origin, origin_key, kind, rx, ry, danger, goal, pitch, created_at) VALUES (1, 1, 'active', 'lead', 'lead:2', 'clear', 0, 0, 1, 'g', 'p', ?)").run(now);
+    db.prepare("INSERT INTO story_lines (adventurer_id, ts, kind, speaker, text) VALUES (1, ?, 'system', NULL, 'Something to take on.')").run(now);
+    const tables = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all() as Array<{ name: string }>).map((r) => r.name);
+    const count = (t: string): number => Number((db.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get() as { n: number }).n);
+    const before = Object.fromEntries(tables.map((t) => [t, count(t)]));
+    assert.ok(before.arcs === 2 && before.story_lines === 1, 'the fixture has rows to keep');
+    assert.equal(migrate(db, clock), MIGRATIONS[MIGRATIONS.length - 1].version);
+    assert.equal(schemaVersion(db), 9);
+    for (const t of tables) assert.equal(count(t), before[t] + (t === 'schema_version' ? 1 : 0), `${t} kept`);
+    const arcs = db.prepare('SELECT status, parked_at, reminded_at, dm_left FROM arcs ORDER BY id').all() as Array<{ status: string; parked_at: string | null; reminded_at: string | null; dm_left: number }>;
+    assert.deepEqual(arcs.map((a) => [a.status, a.parked_at, a.reminded_at, a.dm_left]), [['offered', null, null, 1], ['active', null, null, 1]]);
+    const line = db.prepare('SELECT text, card, arc_id FROM story_lines').get() as { text: string; card: string | null; arc_id: number | null };
+    assert.deepEqual([line.text, line.card, line.arc_id], ['Something to take on.', null, null]);
+    assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+    assert.equal(migrate(db, clock), 9, 'idempotent');
+  } finally {
+    db.close();
+  }
+});
