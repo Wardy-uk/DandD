@@ -6,6 +6,7 @@ import type { FormEvent, KeyboardEvent as ReactKeyboardEvent, PointerEvent as Re
 import { api } from '../api.ts';
 import { ROLE_NAMES, direction, errorText } from './store.ts';
 import type { Lead, StoryLine, WorldStore } from './store.ts';
+import { StoryOfferCard, WhatNow } from './arcs.tsx';
 
 const MAX_CHARS = 500;
 
@@ -157,7 +158,19 @@ function RecapCard({ store }: { store: WorldStore }) {
   );
 }
 
-export function StoryPanel({ store, compact, onFocus }: { store: WorldStore; compact?: boolean; onFocus?: () => void }) {
+export function StoryPanel({
+  store,
+  compact,
+  onFocus,
+  onOpenArcs,
+  onTravel,
+}: {
+  store: WorldStore;
+  compact?: boolean;
+  onFocus?: () => void;
+  onOpenArcs?: () => void;
+  onTravel?: (placeId: string) => void;
+}) {
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -229,7 +242,9 @@ export function StoryPanel({ store, compact, onFocus }: { store: WorldStore; com
           </p>
         ) : null}
       </div>
+      {!compact ? <StoryOfferCard store={store} /> : null}
       <form className="story-form" onSubmit={send}>
+        {!compact ? <WhatNow store={store} onOpenArcs={onOpenArcs} onTravel={onTravel} compact /> : null}
         {store.talkTo ? (
           <span className="story-to">
             To {store.talkTo.name} ({ROLE_NAMES[store.talkTo.role] ?? store.talkTo.role})
@@ -253,7 +268,7 @@ export function StoryPanel({ store, compact, onFocus }: { store: WorldStore; com
             value={text}
             onChange={(e) => setText(e.target.value)}
             onFocus={onFocus}
-            placeholder={store.talkTo ? `Say something to ${store.talkTo.name.split(' ')[0]}...` : 'What do you do?'}
+            placeholder={store.talkTo ? `Say something to ${store.talkTo.name.split(' ')[0]}...` : 'Say or do anything'}
             aria-label="Type to the DM"
             maxLength={MAX_CHARS + 50}
             disabled={!created}
