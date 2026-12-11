@@ -87,6 +87,7 @@ export interface Member {
   status: 'invited' | 'joined' | 'left' | 'declined';
   name: string;
   alive: boolean;
+  parkedAt: string | null;
 }
 
 export interface ArcView {
@@ -109,6 +110,8 @@ export interface ArcView {
   /** Phase 5a: the current/seed target, only named when that place is already discovered. */
   targetPlaceId: string | null;
   targetPlaceName: string | null;
+  /** Phase 5a: the owner pressed Not now; it remains an offer until expiry. */
+  parked: boolean;
   done: string[];
   outcome: string | null;
   resolvedAt: string | null;
@@ -279,8 +282,8 @@ export class Arcs {
 
   members(arcId: number): Member[] {
     return (this.game.ctx.db
-      .prepare('SELECT m.adventurer_id, m.player_id, m.status, a.name, a.died_at FROM arc_members m JOIN adventurers a ON a.id = m.adventurer_id WHERE m.arc_id = ? ORDER BY m.invited_at, m.adventurer_id')
-      .all(arcId) as Array<{ adventurer_id: number; player_id: number; status: Member['status']; name: string; died_at: string | null }>).map((m) => ({ advId: m.adventurer_id, playerId: m.player_id, status: m.status, name: m.name, alive: m.died_at === null }));
+      .prepare('SELECT m.adventurer_id, m.player_id, m.status, m.parked_at, a.name, a.died_at FROM arc_members m JOIN adventurers a ON a.id = m.adventurer_id WHERE m.arc_id = ? ORDER BY m.invited_at, m.adventurer_id')
+      .all(arcId) as Array<{ adventurer_id: number; player_id: number; status: Member['status']; parked_at: string | null; name: string; died_at: string | null }>).map((m) => ({ advId: m.adventurer_id, playerId: m.player_id, status: m.status, name: m.name, alive: m.died_at === null, parkedAt: m.parked_at }));
   }
 
   /** Living joined members who are in the game now (the dead are not in the live map). */
@@ -378,16 +381,16 @@ export class Arcs {
     const out: ArcView[] = [];
     for (const r of rows) {
       const arc = this.get(Number(r.id));
-      if (arc) out.push(this.view(arc, r.ms === 'joined' ? 'member' : arc.status === 'offered' ? 'offer' : 'invite', from));
+      if (arc) out.push(this.view(arc, r.ms === 'joined' ? 'member' : arc.status === 'offered' ? 'offer' : 'invite', from, this.members(arc.id).find((m) => m.advId === advId)?.parkedAt !== null));
     }
     for (const r of past) {
       const arc = this.get(Number(r.id));
-      if (arc) out.push(this.view(arc, 'past', from));
+      if (arc) out.push(this.view(arc, 'past', from, false));
     }
     return out;
   }
 
-  private view(arc: Arc, relation: ArcView['relation'], from: { x: number; y: number }): ArcView {
+  private view(arc: Arc, relation: ArcView['relation'], from: { x: number; y: number }, parked = false): ArcView {
     const render = (t: string): string => this.game.living.render(t, from);
     const owner = this.members(arc.id).find((m) => m.advId === arc.adventurerId);
     const cur = arc.status === 'active' || arc.status === 'offered' ? (arc.beats[arc.beatIndex] ?? null) : null;
@@ -415,6 +418,7 @@ export class Arcs {
         : null,
       targetPlaceId: targetPlace?.discovered ? targetPlaceId : null,
       targetPlaceName: targetPlace?.discovered ? targetPlace.name : null,
+      parked,
       done: arc.beats.filter((b) => b.doneAt !== null).map((b) => render(b.text)),
       outcome: arc.outcome ? arc.outcome.text : null,
       resolvedAt: arc.resolvedAt,
@@ -653,7 +657,7 @@ export class Arcs {
     if (this.clashes(a.playerId, arc)) return { ok: false, error: 'same_target', message: 'You are already on something aimed at the same place or foe. Finish or abandon it first.' };
     try {
       tx(db, () => {
-        const r = db.prepare("UPDATE arc_members SET status = 'joined', joined_at = ? WHERE arc_id = ? AND adventurer_id = ? AND status = 'invited'").run(nowIso, arc.id, advId);
+        const r = db.prepare("UPDATE arc_members SET status = 'joined', joined_at = ?, parked_at = NULL WHERE arc_id = ? AND adventurer_id = ? AND status = 'invited'").run(nowIso, arc.id, advId);
         if (Number(r.changes) !== 1) throw new Error('gone');
         if (owner) {
           const s = db.prepare("UPDATE arcs SET status = 'active', accepted_at = ?, planner = ? WHERE id = ? AND status = 'offered'").run(nowIso, 'pending', arc.id);
@@ -698,7 +702,20 @@ export class Arcs {
     }
   }
 
-  /** Not now: an offer is declined for good; an invitation to join is turned down. */
+  /** Phase 5a: Not now parks the owner's offer. It remains valid and can resurface at its target. */
+  park(advId: number, arcId: unknown): { ok: true } | { ok: false; error: string } {
+    if (typeof arcId !== 'number' || !Number.isInteger(arcId)) return { ok: false, error: 'invalid_arc' };
+    this.check(this.now());
+    const arc = this.get(arcId);
+    const me = arc ? this.members(arc.id).find((m) => m.advId === advId) : null;
+    if (!arc || arc.status !== 'offered' || arc.adventurerId !== advId || !me || me.status !== 'invited') return { ok: false, error: 'no_such_offer' };
+    if (arc.offerExpires !== null && this.now() >= arc.offerExpires) return { ok: false, error: 'no_such_offer' };
+    this.game.ctx.db.prepare("UPDATE arc_members SET parked_at = ? WHERE arc_id = ? AND adventurer_id = ? AND status = 'invited'").run(new Date(this.now()).toISOString(), arc.id, advId);
+    this.push(advId);
+    return { ok: true };
+  }
+
+  /** A shared-arc invitation can still be declined for good. */
   decline(advId: number, arcId: unknown): { ok: true } | { ok: false; error: string } {
     if (typeof arcId !== 'number' || !Number.isInteger(arcId)) return { ok: false, error: 'invalid_arc' };
     const arc = this.get(arcId);
