@@ -2,7 +2,7 @@
 // and a text box that is always there. Type anything: a question, a plan, or
 // words for someone. Lines arrive over the WebSocket.
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { FormEvent } from 'react';
+import type { FormEvent, KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent, RefObject } from 'react';
 import { api } from '../api.ts';
 import { ROLE_NAMES, direction, errorText } from './store.ts';
 import type { Lead, StoryLine, WorldStore } from './store.ts';
@@ -29,20 +29,111 @@ function Line({ l }: { l: StoryLine }) {
   return <p className="story-line story-dm">{l.text}</p>;
 }
 
+const RECAP_KEY = 'quest.recapHeight';
+const RECAP_MIN = 64; // px: the title row and a line of text
+const RECAP_LEAVE = 160; // px: the story lines and the text box below always keep this much
+const RECAP_STEP = 40; // px per arrow key
+
+function readRecapHeight(): number | null {
+  try {
+    const v = Number(localStorage.getItem(RECAP_KEY));
+    return Number.isFinite(v) && v >= RECAP_MIN ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveRecapHeight(h: number | null): void {
+  try {
+    if (h === null) localStorage.removeItem(RECAP_KEY);
+    else localStorage.setItem(RECAP_KEY, String(h));
+  } catch {
+    // A per-browser convenience only: the card still works without it.
+  }
+}
+
+/**
+ * The drag handle along the recap card's bottom edge: drag it to make the card
+ * taller or shorter, or focus it and use the up and down arrow keys; double-click
+ * or Escape puts the default size back.
+ */
+function RecapGrip({ cardRef, height, onChange }: { cardRef: RefObject<HTMLElement | null>; height: number | null; onChange: (h: number | null) => void }) {
+  const clamp = (h: number): number => {
+    const story = cardRef.current?.parentElement?.clientHeight ?? window.innerHeight;
+    return Math.round(Math.max(RECAP_MIN, Math.min(story - RECAP_LEAVE, h)));
+  };
+  const current = (): number => height ?? cardRef.current?.offsetHeight ?? RECAP_MIN;
+  const set = (h: number | null) => {
+    onChange(h);
+    saveRecapHeight(h);
+  };
+  const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const el = e.currentTarget;
+    const startY = e.clientY;
+    const startH = current();
+    let last = startH;
+    el.setPointerCapture(e.pointerId);
+    const move = (ev: PointerEvent) => {
+      last = clamp(startH + (ev.clientY - startY));
+      onChange(last);
+    };
+    const up = () => {
+      el.removeEventListener('pointermove', move);
+      el.removeEventListener('pointerup', up);
+      el.removeEventListener('pointercancel', up);
+      set(last);
+    };
+    el.addEventListener('pointermove', move);
+    el.addEventListener('pointerup', up);
+    el.addEventListener('pointercancel', up);
+  };
+  const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+      e.preventDefault();
+      set(clamp(current() + (e.key === 'ArrowDown' ? RECAP_STEP : -RECAP_STEP)));
+    } else if (e.key === 'Escape') {
+      set(null);
+    }
+  };
+  return (
+    <div
+      className="recap-grip"
+      role="separator"
+      aria-orientation="horizontal"
+      aria-label="Resize the While you were away card. Drag, or use the up and down arrow keys; double-click or Escape resets it."
+      title="Drag to resize. Double-click to reset."
+      tabIndex={0}
+      onPointerDown={onPointerDown}
+      onKeyDown={onKeyDown}
+      onDoubleClick={() => set(null)}
+    />
+  );
+}
+
 /** Phase 4b: "while you were away", at the top of the story until dismissed. */
 function RecapCard({ store }: { store: WorldStore }) {
   const r = store.recap;
   const [open, setOpen] = useState(false);
+  const [height, setHeight] = useState<number | null>(readRecapHeight);
+  const cardRef = useRef<HTMLElement | null>(null);
   if (!r || store.recapFor !== store.myAdvId) return null;
   const told = r.narration !== null;
   return (
-    <aside className="recap" aria-label="While you were away">
+    <aside
+      className={`recap${height !== null ? ' recap-sized' : ''}`}
+      aria-label="While you were away"
+      ref={cardRef}
+      style={height !== null ? { height } : undefined}
+    >
       <div className="recap-head">
         <h2 className="recap-title">While you were away</h2>
         <button type="button" className="button button-quiet recap-x" onClick={() => void store.dismissRecap()}>
           Got it
         </button>
       </div>
+      <div className="recap-body">
       {told ? <p className="recap-told">{r.narration}</p> : null}
       {r.source === 'pending' ? (
         <p className="story-thinking recap-told">
@@ -60,6 +151,8 @@ function RecapCard({ store }: { store: WorldStore }) {
           What happened, line by line
         </button>
       )}
+      </div>
+      <RecapGrip cardRef={cardRef} height={height} onChange={setHeight} />
     </aside>
   );
 }
