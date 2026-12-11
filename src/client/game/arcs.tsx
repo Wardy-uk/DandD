@@ -5,8 +5,9 @@
 // finished. A compact strip shows the current step on the main panel.
 import { useEffect, useState } from 'react';
 import { api } from '../api.ts';
-import { errorText } from './store.ts';
+import { direction, errorText } from './store.ts';
 import type { ArcView, WorldStore } from './store.ts';
+import { jobProgress } from './town.tsx';
 
 /** "due in 5 hours", "due in 2 days", "overdue". */
 export function dueText(iso: string | null, now: number): string | null {
@@ -175,27 +176,182 @@ export function ArcsView({ store, onClose, onTalk }: { store: WorldStore; onClos
   );
 }
 
-/** The current step of my arcs, on the main panel; a tap opens the Arcs panel. */
-export function ArcStrip({ store, onOpen }: { store: WorldStore; onOpen: () => void }) {
+/**
+ * Phase 5a: one pending offer in the story itself. If an offer was parked and
+ * the adventurer later reaches its target, prefer that card so it asks again
+ * naturally at the place rather than through a global notification.
+ */
+export function StoryOfferCard({ store }: { store: WorldStore }) {
   const now = useNow();
-  const mine = store.arcs.filter((a) => a.relation === 'member');
-  const offers = store.arcs.filter((a) => a.relation === 'offer' || a.relation === 'invite').length;
-  if (!mine.length && !offers) return null;
+  const me = store.myAdventurer();
+  const offers = store.arcs.filter((a) => a.relation === 'offer' || a.relation === 'invite');
+  if (!offers.length) return null;
+  const here = (a: ArcView): boolean => {
+    if (!me || !a.targetPlaceId) return false;
+    const p = store.places.get(a.targetPlaceId);
+    return !!p && p.x === me.x && p.y === me.y;
+  };
+  const arc = offers.find(here) ?? offers[0];
   return (
-    <button type="button" className="arc-strip" onClick={onOpen} aria-label="Open your arcs">
-      {mine.slice(0, 2).map((a) => {
-        const due = dueText(a.deadline, now);
-        return (
-          <span key={a.id} className="arc-strip-row">
-            <span className="arc-strip-goal">{a.goal}</span>
-            <span className="small muted">
-              {a.beat ? `Step ${a.step} of ${a.steps}: ${a.beat.text}` : ''}
-              {due ? ` · ${due}` : ''}
+    <div className="story-offer-card">
+      <ArcCard store={store} arc={arc} now={now} onTalk={() => undefined} onDone={() => void store.loadSheet()} />
+    </div>
+  );
+}
+
+interface AwarenessItem {
+  key: string;
+  text: string;
+  detail: string;
+  kind: 'danger' | 'offer' | 'arc' | 'job' | 'place' | 'quiet';
+  placeId?: string;
+}
+
+/** Engine-owned, fixed-template situational awareness. No AI call and no menu semantics. */
+export function awarenessItems(store: WorldStore): AwarenessItem[] {
+  const me = store.myAdventurer();
+  if (!me) return [];
+  const items: AwarenessItem[] = [];
+
+  const hostile = [...store.roamers.values()]
+    .filter((r) => r.hostile)
+    .map((r) => ({ r, d: Math.max(Math.abs(r.x - me.x), Math.abs(r.y - me.y)) }))
+    .sort((a, b) => a.d - b.d)[0];
+  if (hostile) {
+    const dx = hostile.r.x - me.x;
+    const dy = hostile.r.y - me.y;
+    const name = hostile.r.name || hostile.r.label;
+    items.push({
+      key: `danger:${hostile.r.id}`,
+      kind: 'danger',
+      text: `${name} ${direction(dx, dy)} of you`,
+      detail: `${hostile.d} tile${hostile.d === 1 ? '' : 's'} away`,
+    });
+  }
+
+  const offer = store.arcs.find((a) => a.relation === 'offer' || a.relation === 'invite');
+  if (offer) {
+    const due = dueText(offer.offerExpires ?? offer.deadline, Date.now());
+    items.push({
+      key: `offer:${offer.id}`,
+      kind: 'offer',
+      text: offer.targetPlaceName ? `${offer.targetPlaceName} is waiting for you` : 'An offer is waiting for you',
+      detail: [offer.goal, due].filter(Boolean).join(' · '),
+      ...(offer.targetPlaceId ? { placeId: offer.targetPlaceId } : {}),
+    });
+  }
+
+  for (const arc of store.arcs.filter((a) => a.relation === 'member').slice(0, 2)) {
+    const due = dueText(arc.deadline, Date.now());
+    const text = arc.beat?.npcName
+      ? `${arc.beat.npcName} is waiting for you`
+      : arc.targetPlaceName
+        ? `Something at ${arc.targetPlaceName} needs your attention`
+        : arc.goal;
+    items.push({
+      key: `arc:${arc.id}`,
+      kind: 'arc',
+      text,
+      detail: [arc.beat?.text ?? `Step ${arc.step} of ${arc.steps}`, due].filter(Boolean).join(' · '),
+      ...(arc.targetPlaceId ? { placeId: arc.targetPlaceId } : {}),
+    });
+  }
+
+  for (const t of (store.sheet?.jobs ?? []).filter((j) => !j.resolved).slice(0, 2)) {
+    const j = t.job;
+    const text =
+      j.type === 'delivery'
+        ? `${j.target.destName} is waiting for the parcel`
+        : `${j.boardName} still has work for you`;
+    items.push({ key: `job:${t.id}`, kind: 'job', text, detail: jobProgress(t) });
+  }
+
+  const near = [...store.places.values()]
+    .filter((p) => p.discoveredAt !== null && !(p.x === me.x && p.y === me.y))
+    .map((p) => ({ p, d: Math.round(Math.hypot(p.x - me.x, p.y - me.y)) }))
+    .filter((x) => x.d <= 12)
+    .sort((a, b) => a.d - b.d)[0];
+  if (near) {
+    const dx = near.p.x - me.x;
+    const dy = near.p.y - me.y;
+    items.push({
+      key: `place:${near.p.id}`,
+      kind: 'place',
+      text: `${near.p.name} nearby`,
+      detail: `${near.d} tile${near.d === 1 ? '' : 's'} ${direction(dx, dy)}`,
+      placeId: near.p.id,
+    });
+  }
+
+  const unique = items.filter((x, i) => items.findIndex((y) => y.text === x.text) === i).slice(0, 4);
+  if (unique.length === 0) {
+    unique.push({ key: 'quiet:1', kind: 'quiet', text: 'Nothing urgent is pulling at you', detail: 'The road is open.' });
+  }
+  if (unique.length === 1) {
+    unique.push({ key: 'quiet:2', kind: 'quiet', text: 'There is room to look around', detail: 'Your next move is yours.' });
+  }
+  return unique;
+}
+
+/**
+ * "What now" is awareness, never an allowed-action list. The wording is
+ * deterministic and immediate; buttons are conveniences only.
+ */
+export function WhatNow({
+  store,
+  onOpenArcs,
+  onTravel,
+  compact = false,
+}: {
+  store: WorldStore;
+  onOpenArcs?: () => void;
+  onTravel?: (placeId: string) => void;
+  compact?: boolean;
+}) {
+  const items = awarenessItems(store);
+  if (!items.length) return null;
+  if (compact) {
+    return (
+      <div className="what-now-mobile" aria-label="What now ideas">
+        <span className="what-now-mobile-label">What now</span>
+        <div className="what-now-chips">
+          {items.map((item) => (
+            <button
+              key={item.key}
+              type="button"
+              className="what-now-chip"
+              onClick={item.kind === 'offer' || item.kind === 'arc' ? onOpenArcs : item.placeId && onTravel ? () => onTravel(item.placeId as string) : undefined}
+            >
+              {item.text}
+            </button>
+          ))}
+        </div>
+      </div>
+    );
+  }
+  return (
+    <section className="what-now" aria-label="What now">
+      <h2>What now?</h2>
+      <ul className="what-now-list">
+        {items.map((item) => (
+          <li key={item.key} className={`what-now-item what-now-${item.kind}`}>
+            <span className="what-now-copy">
+              <span className="what-now-text">{item.text}</span>
+              <span className="small muted">{item.detail}</span>
             </span>
-          </span>
-        );
-      })}
-      {offers ? <span className="small arc-strip-offers">{offers === 1 ? 'Something is offered to you' : `${offers} things are offered to you`}: see Arcs</span> : null}
-    </button>
+            {item.kind === 'offer' || item.kind === 'arc' ? (
+              <button type="button" className="button button-quiet what-now-action" onClick={onOpenArcs}>
+                {item.kind === 'offer' ? 'See' : 'Open'}
+              </button>
+            ) : item.placeId && onTravel ? (
+              <button type="button" className="button button-quiet what-now-action" onClick={() => onTravel(item.placeId as string)}>
+                Go
+              </button>
+            ) : null}
+          </li>
+        ))}
+      </ul>
+      <p className="what-now-hint">Ideas, not a menu: type anything below</p>
+    </section>
   );
 }
