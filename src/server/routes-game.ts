@@ -299,7 +299,7 @@ export function gameRouter(ctx: Ctx, game: Game): express.Router {
   router.post('/adventurers/:id/arcs/:aid/:what', auth, (req: Authed, res) => {
     const aid = parseId(req.params.aid);
     const what = req.params.what;
-    if (aid === null || !['accept', 'decline', 'abandon', 'choose', 'handover'].includes(what as string)) {
+    if (aid === null || !['accept', 'park', 'decline', 'abandon', 'choose', 'handover'].includes(what as string)) {
       res.status(404).json({ error: 'not_found' });
       return;
     }
@@ -307,8 +307,10 @@ export function gameRouter(ctx: Ctx, game: Game): express.Router {
       const r =
         what === 'accept'
           ? game.arcs.accept(id, aid)
-          : what === 'decline'
-            ? game.arcs.decline(id, aid)
+          : what === 'park'
+            ? game.arcs.park(id, aid)
+            : what === 'decline'
+              ? game.arcs.decline(id, aid)
             : what === 'abandon'
               ? game.arcs.abandon(id, aid)
               : what === 'choose'
