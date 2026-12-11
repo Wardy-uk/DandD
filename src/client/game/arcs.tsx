@@ -237,7 +237,7 @@ export function awarenessItems(store: WorldStore): AwarenessItem[] {
       kind: 'offer',
       text: offer.targetPlaceName ? `${offer.targetPlaceName} is waiting for you` : 'An offer is waiting for you',
       detail: [offer.goal, due].filter(Boolean).join(' · '),
-      ...(offer.targetPlaceId ? { placeId: offer.targetPlaceId } : {}),
+      ...(offer.targetPlaceId && offer.targetPlaceName ? { placeId: offer.targetPlaceId } : {}),
     });
   }
 
