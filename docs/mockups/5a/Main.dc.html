@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<title>Quest desktop: What now</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#111318}
+.b{min-height:36px;padding:0 14px;font:600 14px/1 Inter,system-ui,sans-serif;border-radius:6px;cursor:pointer;color:#1a1408;background:#e0a44a;border:1px solid #e0a44a}
+.q{color:#e9e6df;background:transparent;border:1px solid #2a2f3a}
+.wn{display:grid;grid-template-columns:22px minmax(0,1fr) auto;gap:10px;align-items:center;padding:5px 0;border-top:1px solid #2a2f3a}
+.wn b{font-weight:600}
+.k{font-size:13px;color:#a7a39a}
+.dm{margin:0;font:500 17px/1.45 'Cormorant Garamond',Georgia,serif;color:#efe9dc}
+</style>
+</helmet>
+<div style="width:1440px;height:900px;display:flex;flex-direction:column;background:#111318;color:#e9e6df;font:15px/1.5 Inter,system-ui,sans-serif;overflow:hidden">
+<header style="height:52px;flex:none;display:flex;align-items:center;gap:16px;padding:0 14px;border-bottom:1px solid #2a2f3a;background:#1a1d24">
+<span style="font:700 22px/1 'Cormorant Garamond',serif;letter-spacing:0.2em">QUEST</span>
+<span style="display:inline-flex;border:1px solid #2a2f3a;border-radius:6px;overflow:hidden">
+<button style="min-height:38px;padding:0 16px;font:600 14px Inter,sans-serif;border:0;background:#e0a44a;color:#1a1408">Map</button>
+<button style="min-height:38px;padding:0 16px;font:600 14px Inter,sans-serif;border:0;background:transparent;color:#a7a39a">Chart</button>
+</span>
+<span style="margin-left:auto;color:#a7a39a;font-size:14px">Nick</span>
+<button class="b q">Sign out</button>
+</header>
+<div style="flex:1;display:flex;min-height:0">
+<main style="flex:1;position:relative;background:#0b0d11;overflow:hidden">
+<svg width="1040" height="848" viewBox="0 0 1040 848" aria-hidden="true" style="display:block">
+<defs>
+<pattern id="g" width="32" height="32" patternUnits="userSpaceOnUse"><rect width="32" height="32" fill="#33492d"></rect><path d="M32 0H0V32" fill="none" stroke="#2d4128" stroke-width="1"></path></pattern>
+<radialGradient id="fog" cx="50%" cy="50%" r="70%"><stop offset="55%" stop-color="#0b0d11" stop-opacity="0"></stop><stop offset="100%" stop-color="#0b0d11" stop-opacity="0.92"></stop></radialGradient>
+</defs>
+<rect width="1040" height="848" fill="url(#g)"></rect>
+<g fill="#22361e"><circle cx="150" cy="170" r="60"></circle><circle cx="230" cy="120" r="70"></circle><circle cx="120" cy="290" r="50"></circle><circle cx="300" cy="640" r="80"></circle><circle cx="400" cy="700" r="60"></circle><circle cx="880" cy="520" r="54"></circle></g>
+<path d="M0 470 C200 440 260 560 420 560 S700 610 1040 590" fill="none" stroke="#2c5a72" stroke-width="22"></path>
+<path d="M520 424 L600 470 L700 560 L820 640 L960 760 L1040 820" fill="none" stroke="#7f6a49" stroke-width="10" stroke-dasharray="2 0"></path>
+<g transform="translate(486 388)"><ellipse cx="0" cy="22" rx="30" ry="8" fill="#000" opacity="0.35"></ellipse><rect x="-6" y="0" width="12" height="22" fill="#4a3520"></rect><circle cx="0" cy="-10" r="26" fill="#3d6b34"></circle><circle cx="-12" cy="-2" r="14" fill="#335d2c"></circle><circle cx="12" cy="-4" r="15" fill="#47793c"></circle></g>
+<text x="440" y="346" fill="#efe9dc" font-family="Cormorant Garamond, serif" font-size="20" font-weight="700">The Whispering Oak</text>
+<circle cx="520" cy="424" r="11" fill="#e0a44a" stroke="#1a1408" stroke-width="3"></circle>
+<text x="538" y="440" fill="#e9e6df" font-family="Inter, sans-serif" font-size="13" font-weight="600">Wardy</text>
+<g fill="#c0473a" stroke="#1a1408" stroke-width="2"><circle cx="744" cy="416" r="8"></circle><circle cx="760" cy="432" r="8"></circle><circle cx="738" cy="440" r="8"></circle></g>
+<text x="776" y="430" fill="#f0a395" font-family="Inter, sans-serif" font-size="13" font-weight="600">3 wolves</text>
+<g fill="#9a958a"><rect x="800" y="128" width="8" height="18"></rect><rect x="814" y="122" width="8" height="24"></rect><rect x="828" y="130" width="8" height="16"></rect></g>
+<text x="780" y="112" fill="#c9c4b8" font-family="Inter, sans-serif" font-size="13">standing stones (not visited)</text>
+<rect width="1040" height="848" fill="url(#fog)"></rect>
+<text x="880" y="830" fill="#c9c4b8" font-family="Inter, sans-serif" font-size="13">Brackcote, 14 SE ↘</text>
+</svg>
+<div style="position:absolute;right:12px;top:12px;display:flex;flex-direction:column;gap:8px">
+<button aria-label="Zoom in" style="width:44px;height:44px;font:600 20px Inter;color:#e9e6df;background:rgba(26,29,36,.92);border:1px solid #2a2f3a;border-radius:8px">+</button>
+<button aria-label="Zoom out" style="width:44px;height:44px;font:600 20px Inter;color:#e9e6df;background:rgba(26,29,36,.92);border:1px solid #2a2f3a;border-radius:8px">−</button>
+</div>
+</main>
+<aside style="width:400px;flex:none;display:flex;flex-direction:column;background:#1a1d24;border-left:1px solid #2a2f3a;min-height:0">
+<div style="padding:14px 16px 12px;display:flex;flex-direction:column;gap:10px">
+<div>
+<div style="font:600 24px/1.1 'Cormorant Garamond',serif">Wardy <span style="font:500 14px Inter,sans-serif;color:#a7a39a">Level 3 Ranger</span></div>
+<div style="height:8px;margin-top:8px;border-radius:4px;background:#2a2f3a"><div style="width:82%;height:8px;border-radius:4px;background:#5f9c55"></div></div>
+<div class="k" style="margin-top:6px">57, 87 · woodland, The Tarnside (danger 2)</div>
+</div>
+<div style="display:flex;flex-wrap:wrap;gap:8px">
+<button class="b q">Sheet</button><button class="b q">Arcs</button><button class="b q">Rest</button><button class="b q">Meditate</button><button class="b q">Gather herbs</button>
+</div>
+</div>
+<section aria-label="What now" style="padding:10px 16px 8px;border-top:1px solid #2a2f3a;background:#1d2129">
+<h2 style="margin:0 0 4px;font:600 21px/1.2 'Cormorant Garamond',serif">What now?</h2>
+<div class="wn" style="border-top:0"><span style="color:#e0a44a;font-weight:700">↖</span><span><b>The Oak is waiting for you</b><br><span class="k">1 tile NW · offer, 2 days 21 h left</span></span><button class="b">Accept</button></div>
+<div class="wn"><span style="color:#a7a39a;font-weight:700">↘</span><span><b>The tanner at Brackcote wants the pelts</b><br><span class="k">14 SE · hand in for your reward</span></span><button class="b q">Go</button></div>
+<div class="wn"><span style="color:#a7a39a;font-weight:700">↗</span><span><b>Standing stones nearby</b><br><span class="k">9 NE · nobody you know has been</span></span><button class="b q">Go</button></div>
+<div class="wn"><span style="color:#f0a395;font-weight:700">→</span><span><b>Wolves east of you</b><br><span class="k">3 of them, 7 tiles · not coming your way yet</span></span><span></span></div>
+<p class="k" style="margin:6px 0 0">Ideas, not a menu: type anything below.</p>
+</section>
+<div style="height:12px;flex:none;border-top:1px solid #2a2f3a;background:#15181e;display:flex;justify-content:center;align-items:center"><span style="width:44px;height:4px;border-radius:2px;background:#2a2f3a"></span></div>
+<section aria-label="Story" style="flex:1;min-height:0;display:flex;flex-direction:column;background:#15181e">
+<div style="flex:1;min-height:0;overflow:hidden;padding:8px 16px 6px;display:flex;flex-direction:column;gap:8px;justify-content:flex-end">
+<p style="margin:0;font-size:13px;color:#a7a39a;font-style:italic">Arrived near The Whispering Oak.</p>
+<div style="border:1px solid #e0a44a;border-radius:10px;background:rgba(224,164,74,.08);padding:8px 12px;display:flex;flex-direction:column;gap:4px">
+<span style="font-size:13px;color:#ffd27a;font-weight:600">An offer, from what you heard at the Osric Ring</span>
+<span style="font:600 19px/1.2 'Cormorant Garamond',serif">Recover what lies hidden at The Whispering Oak</span>
+<span class="k">Target 1 tile NW · ends Mon 14 Dec, 16:45 (2 days 21 h)</span>
+<span style="display:flex;gap:8px"><button class="b">Accept</button><button class="b q">Not now</button></span>
+</div>
+<p class="dm"><span style="font:700 15px Inter,sans-serif;color:#e0a44a">DM</span> Under the roots, where the turf was cut, something knocks hollow. <span style="color:#ffd27a">Take the offer and you can dig there now.</span></p>
+</div>
+<form style="flex:none;padding:8px 12px 10px;border-top:1px solid #2a2f3a;display:flex;gap:8px">
+<label for="say" style="position:absolute;left:-9999px">Say or do</label>
+<input id="say" placeholder="Say or do anything" style="flex:1;min-width:0;min-height:44px;padding:0 12px;font:16px Inter,sans-serif;color:#e9e6df;background:#111318;border:1px solid #2a2f3a;border-radius:8px">
+<button class="b" style="min-height:44px;min-width:72px">Send</button>
+</form>
+</section>
+</aside>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>
