@@ -198,8 +198,23 @@ export function attachRealtime(server: Server, ctx: Ctx, game: Game, build = '')
           send(client, { t: 'error', error: 'unknown_place' });
           return;
         }
-        const r = game.requestTravel(client.advId, m.placeId);
+        // Phase 5a: Travel is a Go to a found place: it walks the whole way and stops for trouble.
+        const r = game.walks.go(client.advId, `place:${m.placeId}`);
         if (!r.ok) send(client, { t: 'error', error: r.error });
+        return;
+      }
+      // Phase 5a: Go from "What now" (or Carry on). The key is resolved by the server for this adventurer only.
+      case 'go': {
+        if (client.advId === null) {
+          send(client, { t: 'error', error: 'not_playing' });
+          return;
+        }
+        if (typeof m.key !== 'string' || m.key.length > 80) {
+          send(client, { t: 'error', error: 'no_target' });
+          return;
+        }
+        const r = game.walks.go(client.advId, m.key);
+        if (!r.ok) send(client, { t: 'error', error: r.error, ...(r.message ? { message: r.message } : {}) });
         return;
       }
       case 'stop': {

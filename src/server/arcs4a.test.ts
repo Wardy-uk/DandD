@@ -185,7 +185,7 @@ describe('factions and standing on the live game', () => {
 });
 
 describe('arc offers', () => {
-  test('a lead becomes an offer built from real ids; Not now declines it for good; never the same thing twice to one player', async () => {
+  test('a lead becomes an offer built from real ids; Decline declines it for good; never the same thing twice to one player', async () => {
     const t = setup();
     try {
       const camp = placeOfKind(t, ['camp', 'cave', 'ruin']);
@@ -201,7 +201,8 @@ describe('arc offers', () => {
       assert.equal(view.length, 1);
       assert.equal(view[0].relation, 'offer');
       assert.ok(!/\{place:/.test(view[0].goal + view[0].pitch + (view[0].beat?.text ?? '')), 'tokens rendered for the reader');
-      assert.ok(t.game.dm.history(t.a.id, null, 10).lines.some((l) => l.kind === 'system' && /Accept or Not now/.test(l.text)), 'told in the story');
+      // Phase 5a: told in the story as a card (Accept / Not now on it), not a line pointing at the Arcs panel.
+      assert.ok(t.game.dm.history(t.a.id, null, 10).lines.some((l) => l.kind === 'system' && l.card === 'offer' && l.arcId === arc.id), 'told in the story');
       assert.deepEqual(t.game.arcs.decline(t.a.id, arc.id), { ok: true });
       assert.equal(t.game.arcs.get(arc.id)?.status, 'declined');
       assert.equal(t.game.arcs.list(t.a.id).length, 0);
