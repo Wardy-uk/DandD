@@ -93,7 +93,7 @@ function ArcCard({ store, arc, now, onTalk, onDone }: { store: WorldStore; arc: 
             <button type="button" className="button" disabled={busy} onClick={() => void act('accept')}>
               {arc.relation === 'invite' ? 'Join' : 'Accept'}
             </button>
-            <button type="button" className="button button-quiet" disabled={busy} onClick={() => void act('decline')}>
+            <button type="button" className="button button-quiet" disabled={busy} onClick={() => void act(arc.relation === 'offer' ? 'park' : 'decline')}>
               Not now
             </button>
           </>
@@ -191,7 +191,8 @@ export function StoryOfferCard({ store }: { store: WorldStore }) {
     const p = store.places.get(a.targetPlaceId);
     return !!p && p.x === me.x && p.y === me.y;
   };
-  const arc = offers.find(here) ?? offers[0];
+  const arc = offers.find(here) ?? offers.find((a) => !a.parked) ?? null;
+  if (!arc) return null;
   return (
     <div className="story-offer-card">
       <ArcCard store={store} arc={arc} now={now} onTalk={() => undefined} onDone={() => void store.loadSheet()} />
