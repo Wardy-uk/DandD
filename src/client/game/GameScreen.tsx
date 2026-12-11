@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { CSSProperties, FormEvent, KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent, RefObject } from 'react';
-import { api } from '../api.ts';
+import { OFFLINE_MESSAGE, api } from '../api.ts';
 import type { Player } from '../api.ts';
+import { GATHER_NAMES, gatherSpot } from '../../rules/gather.ts';
 import { TERRAIN_WORDS, regionOfTile } from '../../world/tiles.ts';
 import { ChartView } from './ChartView.tsx';
 import { MapView } from './MapView.tsx';
 import { Connection } from './net.ts';
-import { ROLE_NAMES, WORLD, WorldStore, direction, timeAgo } from './store.ts';
+import { ROLE_NAMES, WORLD, WorldStore, direction, errorText, timeAgo } from './store.ts';
 import type { Adventurer, Place } from './store.ts';
 import { CreateCharacter, FightEndCard, FightHud, HpBar, RestBar, RestMini, SheetView, ShopView, TradeView } from './panels.tsx';
 import { combatantAt, fightView } from './overlays.ts';
@@ -677,6 +678,16 @@ function Actions({ store, me, send, onPanel }: { store: WorldStore; me: Adventur
   const s = sheet?.settlement ?? null;
   const town = s && (s.services?.length ?? 0) > 0 && me.plane === WORLD && (s.x === undefined || s.y === undefined || Math.hypot(me.x - s.x, me.y - s.y) <= (s.r ?? 14) + 0.5) ? { name: s.name, kind: s.kind ?? 'settlement' } : null;
   const happening = store.happening && me.plane === WORLD && chebyshev(store.happening.x, store.happening.y, me.x, me.y) <= 2 ? store.happening : null;
+  // 11 Dec 2026: gathering is real. Only out in the wilds, not in a fight or a rest, where the ground has something to give (the server decides the same way).
+  const inGrounds = !!s && me.plane === WORLD && (s.x === undefined || s.y === undefined || Math.hypot(me.x - s.x, me.y - s.y) <= (s.r ?? 14) + 0.5);
+  const nearRuin = [...store.places.values()].some((p) => p.kind === 'ruin' && chebyshev(p.x, p.y, me.x, me.y) <= 2);
+  const spot = me.plane === WORLD && me.created && me.fightId === null && !sheet?.rest && !inGrounds ? gatherSpot(store.terrainAt, me.x, me.y, nearRuin) : null;
+  const gather = async () => {
+    const r = await api('POST', `adventurers/${me.id}/gather`, {});
+    if (r.status === 200) return; // the server's notice says what was found
+    store.notice = r.status === 0 ? OFFLINE_MESSAGE : errorText(r.data?.error ?? '', r.data?.message);
+    store.changed();
+  };
   return (
     <section className="side-section actions">
       <RestBar store={store} send={send} />
@@ -716,6 +727,11 @@ function Actions({ store, me, send, onPanel }: { store: WorldStore; me: Adventur
               </button>
             ) : null}
           </>
+        ) : null}
+        {spot ? (
+          <button type="button" className="button button-quiet" title={`Search for ${spot.what}`} onClick={() => void gather()}>
+            Gather {GATHER_NAMES[spot.material]}
+          </button>
         ) : null}
         {dungeonHere ? (
           <button type="button" className="button" onClick={() => send({ t: 'enter' })}>

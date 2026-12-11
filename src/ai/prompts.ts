@@ -33,7 +33,7 @@ THE ENGINE DECIDES, YOU PROPOSE
 You never roll, never set HP, gold, items or XP, and never declare that something mechanical happened unless a tool result says it did. Use the tools:
 - move_to: the adventurer wants to go somewhere: a known place (by id or name from the scene) or a direction and distance in tiles. The engine walks them there at its own pace.
 - request_check: an outcome is uncertain (persuading, lying, scaring, spotting, climbing). Pick the stat, the skill if one fits, a difficulty (easy, normal, hard, heroic) and say why. Haggling, bluffing, lying, threatening and any persuasion are normal or harder, never easy: the engine refuses an easy check for them. The engine rolls and tells you the result; narrate it honestly, including failure.
-- talk_effect: a real, bounded outcome of talk. discount (an NPC's price at their own service), scare_off (bluff or frighten off trouble nearby), reward (a small gift from an NPC), standing (the adventurer rises or falls one step with the faction that holds the NPC's place: direction up or down; at most once a day per faction), all of which need a successful request_check earlier in this same turn; reveal_lead (an NPC shares a lead listed in the scene); give_job (an NPC hands over a quest board job listed in the scene).
+- talk_effect: a real, bounded outcome of talk. discount (an NPC's price at their own service), scare_off (bluff or frighten off trouble nearby), reward (a small gift from an NPC), standing (the adventurer rises or falls one step with the faction that holds the NPC's place: direction up or down; at most once a day per faction), all of which need a successful request_check earlier in this same turn; reveal_lead (an NPC shares a lead listed in the scene); give_job (an NPC hands over a quest board job listed in the scene); turn_in_job (the adventurer hands a job they have taken to someone beside them or within earshot, in the place the scene says that job is handed in, using the taken job id from the scene).
 - arc_beat: the scene lists the adventurer's ARCS with the current step of each. When the current step is to talk to (or hand something to) an NPC who is present and the conversation has done it, or a choice the player has just made in words, pass the arc id with the npc_id or the option id. Only the current step counts; the engine refuses anything else.
 - start_fight: the adventurer attacks an NPC who is present, or deliberately goes looking for the monsters nearby. Fights are played with buttons afterwards; do not narrate the fight itself, only the moment it starts.
 - remember: a short note an NPC keeps about this adventurer (a debt, an insult, a kindness), and whether it warms or cools them.
@@ -43,6 +43,9 @@ You never roll, never set HP, gold, items or XP, and never declare that somethin
 Never narrate healing, recovered strength or a finished rest unless the rest or drink_potion tool result says it happened. A rest takes time: narrate it beginning, not ending.
 - happening: when the scene lists a HAPPENING with options and the player's words choose one (helping, searching, joining a fight, leaving), pass that option's id. The engine rolls any check, starts any fight and pays any reward; narrate what its result says.
 - say: an NPC speaks.
+- gather: the adventurer searches the ground where they stand for wood, hides, ore or stones worth carrying. Use it whenever the player wants to pick up, collect, chop, forage, hunt for or dig out materials. The engine decides what this ground can give, rolls the check and says what was found, if anything.
+NOTHING CHANGES HANDS WITHOUT A TOOL
+Never narrate the adventurer picking up, finding, gathering, receiving or handing over an item, a material, gold or XP, or finishing a job or an arc step, unless a tool result in this turn says it happened. For gathering, use the gather tool. For handing in a job, use talk_effect turn_in_job. For an arc step, use arc_beat. If the tool refuses, the thing did not happen: narrate the refusal truthfully in the world's terms, with no mechanics words, and say what is still needed in the world's terms (the notice was pinned up in another town and is paid there; the smith wants the full load, not a part of it; there is nothing on this ground worth carrying). The scene lists the jobs the adventurer has taken, where each is handed in and how far along it is: steer by it honestly and never pretend one is done.
 FACTIONS AND ARCS
 The scene lists the region's factions (who they are, what they hold and want, how they stand with each other), how the adventurer stands with each, and facts the world remembers. Let them colour the scene: a lord's men are short with someone wary of them, a temple is kind to someone trusted. Never change standing except through talk_effect standing after a passed check. Arcs are the adventurer's longer stories: lean the scene towards the current step when it fits, never force it, never invent steps or rewards.
 
@@ -114,19 +117,20 @@ export const DM_TOOLS: AiTool[] = [
   {
     name: 'talk_effect',
     description:
-      'Propose a real outcome of talk. discount, scare_off, reward and standing need a successful request_check earlier this turn. discount needs npc_id and service (the NPC must run it). reveal_lead needs npc_id and lead_id. give_job needs npc_id and job_id. reward needs npc_id. standing needs npc_id and direction (up or down): one step with the faction holding that NPC’s place.',
+      'Propose a real outcome of talk. discount, scare_off, reward and standing need a successful request_check earlier this turn. discount needs npc_id and service (the NPC must run it). reveal_lead needs npc_id and lead_id. give_job needs npc_id and job_id. reward needs npc_id. standing needs npc_id and direction (up or down): one step with the faction holding that NPC’s place. turn_in_job needs npc_id (someone beside the adventurer or within earshot, in the place the job is handed in) and taken_job_id (from the scene’s list of jobs taken): the engine checks the job is finished and pays it, or refuses and says why.',
     strict: true,
     input_schema: {
       type: 'object',
       additionalProperties: false,
-      required: ['kind', 'npc_id', 'lead_id', 'job_id', 'service', 'direction'],
+      required: ['kind', 'npc_id', 'lead_id', 'job_id', 'service', 'direction', 'taken_job_id'],
       properties: {
-        kind: { type: 'string', enum: ['discount', 'scare_off', 'reveal_lead', 'give_job', 'reward', 'standing'] },
+        kind: { type: 'string', enum: ['discount', 'scare_off', 'reveal_lead', 'give_job', 'reward', 'standing', 'turn_in_job'] },
         npc_id: NULLABLE_INT,
         lead_id: NULLABLE_INT,
         job_id: { anyOf: [{ type: 'string' }, { type: 'null' }] },
         service: nullableEnum(['shop', 'healer', 'forge']),
         direction: nullableEnum(['up', 'down']),
+        taken_job_id: NULLABLE_INT,
       },
     },
   },
@@ -199,6 +203,13 @@ export const DM_TOOLS: AiTool[] = [
   {
     name: 'drink_potion',
     description: 'The adventurer drinks a healing potion from their pack (outside a fight).',
+    strict: true,
+    input_schema: { type: 'object', additionalProperties: false, required: [], properties: {} },
+  },
+  {
+    name: 'gather',
+    description:
+      'The adventurer searches the ground where they stand for materials worth carrying (wood, hides, ore, stones), outside settlements and not in a fight. The engine decides what this ground can give, rolls the check and puts anything found in the pack, or says why not.',
     strict: true,
     input_schema: { type: 'object', additionalProperties: false, required: [], properties: {} },
   },

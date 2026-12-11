@@ -60,6 +60,7 @@ import { Dungeons, PLACE_ID_RE, dungeonPlane, placeOfPlane } from './dungeons.ts
 import { FightManager } from './fights.ts';
 import { TradeManager } from './trades.ts';
 import { Forge } from './forge.ts';
+import { Gathering } from './gather.ts';
 import { JobManager } from './jobs.ts';
 import { isQuestItem } from '../rules/items.ts';
 import type { FightState } from '../rules/fight.ts';
@@ -286,6 +287,8 @@ export class Game {
   fights: FightManager;
   trades: TradeManager;
   forge: Forge;
+  /** Searching the ground for materials (11 Dec 2026). */
+  gathering: Gathering;
   jobs: JobManager;
   ai: Ai;
   npcs: NpcManager;
@@ -361,6 +364,7 @@ export class Game {
     this.fights = new FightManager(this);
     this.trades = new TradeManager(this);
     this.forge = new Forge(this);
+    this.gathering = new Gathering(this);
     this.jobs = new JobManager(this);
     this.ai = new Ai(ctx, options.aiTransport ?? null);
     this.chronicle = new Chronicle(this);

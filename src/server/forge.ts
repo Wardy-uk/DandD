@@ -59,6 +59,12 @@ export class Forge {
     }
   }
 
+  /** Adds materials to the adventurer's stacks in one transaction and reloads their pack (gathering uses this). */
+  give(a: Adv, cost: Cost, banked: boolean): void {
+    tx(this.game.ctx.db, () => this.addMaterials(a, cost, banked));
+    this.reload(a);
+  }
+
   /** Takes materials from the adventurer's stacks; throws if the database does not hold enough. */
   takeMaterials(a: Adv, cost: Cost): void {
     const db = this.game.ctx.db;

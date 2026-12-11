@@ -177,6 +177,8 @@ export function gameRouter(ctx: Ctx, game: Game): express.Router {
   router.post('/adventurers/:id/heal', auth, mine([], (id, _b, res) => reply(res, game.heal(id))));
   router.post('/adventurers/:id/scar', auth, mine(['stat'], (id, b, res) => reply(res, game.removeScar(id, b.stat))));
   router.post('/adventurers/:id/salvage', auth, mine(['item'], (id, b, res) => reply(res, game.forge.salvage(id, b.item))));
+  /** Search the ground where the adventurer stands for materials (outside settlements; a few a day). */
+  router.post('/adventurers/:id/gather', auth, mine([], (id, _b, res) => reply(res, game.gathering.gather(id))));
   router.post('/adventurers/:id/forge', auth, mine(['op', 'item', 'other', 'prop'], (id, b, res) => {
     if (b.op !== 'combine' && b.op !== 'upgrade' && b.op !== 'reforge') {
       res.status(400).json({ error: 'invalid_op', field: 'op' });

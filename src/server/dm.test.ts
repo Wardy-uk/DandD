@@ -185,7 +185,7 @@ describe('a DM turn: the tool loop', () => {
       assert.match(content[1].text, /^SCENE/);
       assert.match(content[2].text, /^<player_input speaker="Ada">What is that smoke\?<\/player_input>$/);
       assert.deepEqual(p.tool_choice, { type: 'auto' });
-      assert.equal((p.tools ?? []).length, 11, 'seven tools from phase 3, happening (3b), rest and drink_potion (7 Dec 2026), arc_beat (4a)');
+      assert.equal((p.tools ?? []).length, 12, 'seven tools from phase 3, happening (3b), rest and drink_potion (7 Dec 2026), arc_beat (4a), gather (11 Dec 2026)');
       assert.equal(lines(t.game, t.a).at(-1)?.text, 'Rain on the thatch.');
     } finally {
       t.env.cleanup();

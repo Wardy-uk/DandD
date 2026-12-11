@@ -181,6 +181,27 @@ export const MAX_JOBS = 3;
 /** A shared Clear finished by someone else pays holders who were not in the fight this fraction. */
 export const JOB_FIRST_SHARE = 0.25;
 
+// ---------------------------------------------------------------------------
+// Gathering (src/rules/gather.ts): searching the ground outside settlements
+// for wood, hides, ore and stones (11 Dec 2026: the DM narrated "five lengths
+// of wood" and nothing happened, so gather jobs could only be met by salvage).
+
+/**
+ * Materials a passed search brings in, by material, plus GATHER_GREAT_BONUS
+ * when the check beats its difficulty by GATHER_GREAT_MARGIN or more. A gather
+ * job wants 3 to 6 of one material: with the caps below that is a day's
+ * searching in one region for wood, more for hides and ore, and gems stay
+ * scarce. Salvage still works as before. An estimate, not measured in play.
+ */
+export const GATHER_YIELD = { wood: 2, hide: 2, metal: 2, gem: 1 } as const;
+export const GATHER_GREAT_MARGIN = 5;
+export const GATHER_GREAT_BONUS = 1;
+/** Searches (passed or failed) one adventurer may make in one region a day, and in all regions a day: it cannot be farmed. */
+export const GATHER_PER_REGION_DAY = 3;
+export const GATHER_PER_DAY = 6;
+/** A search takes this long: the adventurer stops walking and cannot search again until it has passed. */
+export const GATHER_MS = 5000;
+
 /** A shrine counts as visited from this close (tiles). */
 export const SHRINE_RANGE = 2;
 
