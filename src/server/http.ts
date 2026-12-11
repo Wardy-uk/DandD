@@ -60,6 +60,25 @@ export function parseId(raw: unknown): number | null {
   return Number.isSafeInteger(n) ? n : null;
 }
 
+/**
+ * False when a browser says the request came from a page on another origin.
+ * The play-ticket cookie has to be SameSite=None to work in NEURO's frame, so
+ * SameSite no longer stops a page that NEURO embeds from riding on it: POSTs
+ * and the WebSocket must come from Quest's own pages. The Origin must be the
+ * public URL's origin or name the host the request was sent to. No Origin
+ * (curl, the tests) is allowed: only browsers attach cookies by themselves,
+ * and they send Origin on every POST and WebSocket.
+ */
+export function originAllowed(origin: string | undefined, host: string | undefined, publicOrigin: string): boolean {
+  if (origin === undefined) return true;
+  if (origin === publicOrigin) return true;
+  try {
+    return host !== undefined && new URL(origin).host === host.toLowerCase();
+  } catch {
+    return false; // "null" (a sandboxed or opaque page) or junk
+  }
+}
+
 export function readCookie(req: Request, name: string): string | null {
   const header = req.headers.cookie;
   if (!header) return null;

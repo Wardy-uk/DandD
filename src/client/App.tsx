@@ -67,8 +67,38 @@ export function App() {
       </AuthLayout>
     );
   }
-  if (me === 'signed_out') return <LoginPage onSignedIn={setMe} />;
+  if (me === 'signed_out') return framed() ? <FramedSignedOut /> : <LoginPage onSignedIn={setMe} />;
   return <GameScreen player={me} onSignedOut={signedOut} />;
+}
+
+/** True inside another page's frame (NEURO). Comparing window.top is allowed across origins. */
+function framed(): boolean {
+  try {
+    return window.self !== window.top;
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Signed out inside NEURO's frame. A sign-in here would set Quest's normal
+ * (SameSite=Lax) cookie, which the browser refuses inside another site's
+ * frame, so the form would seem to work and then sign straight back out.
+ * NEURO opens the frame with a play ticket instead.
+ */
+function FramedSignedOut() {
+  return (
+    <AuthLayout>
+      <h1>Signed out</h1>
+      <p>
+        Reopen Quest from NEURO to carry on, or{' '}
+        <a href={BASE} target="_blank" rel="noopener noreferrer">
+          open Quest in its own tab
+        </a>
+        .
+      </p>
+    </AuthLayout>
+  );
 }
 
 function Wordmark({ size = 'large' }: { size?: 'large' | 'small' }) {

@@ -745,6 +745,23 @@ export const MIGRATIONS: Migration[] = [
       CREATE INDEX adventurer_trail_at ON adventurer_trail(at);
     `,
   },
+  {
+    // Play tickets: NEURO opens Quest in a frame with the player already
+    // signed in. Additive only: one new table. A ticket is single use and
+    // lives 60 seconds; only its SHA-256 hash is stored, and a used or
+    // expired ticket is deleted (see play-tickets.ts).
+    version: 8,
+    sql: `
+      CREATE TABLE play_tickets (
+        id INTEGER PRIMARY KEY,
+        token_hash TEXT UNIQUE NOT NULL,
+        player_id INTEGER NOT NULL REFERENCES players(id),
+        created_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL
+      );
+      CREATE INDEX play_tickets_expires ON play_tickets(expires_at);
+    `,
+  },
 ];
 
 export function openDb(path: string): DatabaseSync {

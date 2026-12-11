@@ -2,7 +2,7 @@
 // WebSocket (realtime.ts); this serves chunks, lists and adventurer creation.
 import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
-import { SESSION_COOKIE, lookupSession } from './auth.ts';
+import { sessionFromCookies } from './auth.ts';
 import type { PublicPlayer } from './auth.ts';
 import type { Ctx } from './db.ts';
 import type { Game } from './game.ts';
@@ -22,8 +22,8 @@ export function gameRouter(ctx: Ctx, game: Game): express.Router {
 
   // Per route, so unknown /api paths still fall through to a plain 404.
   const auth = (req: Authed, res: Response, next: NextFunction): void => {
-    const token = readCookie(req, SESSION_COOKIE);
-    const session = token ? lookupSession(ctx, token) : null;
+    // quest_session, or NEURO's frame cookie (quest_frame_session).
+    const session = sessionFromCookies(ctx, (name) => readCookie(req, name));
     if (!session) {
       res.status(401).json({ error: 'signed_out' });
       return;

@@ -4,9 +4,10 @@ import type { IncomingMessage, Server } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { WebSocket, WebSocketServer } from 'ws';
 import type { RawData } from 'ws';
-import { SESSION_COOKIE, lookupSession } from './auth.ts';
+import { lookupSession, sessionFromCookies } from './auth.ts';
 import type { Ctx } from './db.ts';
 import type { Game, GameEvent } from './game.ts';
+import { originAllowed } from './http.ts';
 import { PREFIX } from './routes-public.ts';
 
 export const WS_PATH = '/ws';
@@ -36,6 +37,8 @@ interface Client {
   ws: WebSocket;
   playerId: number;
   token: string;
+  /** The lifetime of the cookie the token came in (the frame cookie's is shorter). */
+  ttlMs: number;
   advId: number | null;
   windowStart: number;
   windowCount: number;
@@ -75,20 +78,26 @@ function refuse(socket: Duplex, status: number, text: string): void {
 export function attachRealtime(server: Server, ctx: Ctx, game: Game, build = ''): { close(): void } {
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_MESSAGE_BYTES });
   const clients = new Set<Client>();
+  const publicOrigin = new URL(ctx.config.publicUrl).origin;
 
   server.on('upgrade', (req: IncomingMessage, socket: Duplex, head: Buffer) => {
     if (upgradePath(req.url) !== WS_PATH) {
       refuse(socket, 404, 'Not Found');
       return;
     }
-    const token = cookieFrom(req, SESSION_COOKIE);
-    const session = token ? lookupSession(ctx, token) : null;
-    if (!session || !token) {
+    // The play-ticket cookie is SameSite=None: only Quest's own pages may open the socket with it.
+    if (!originAllowed(req.headers.origin, req.headers.host, publicOrigin)) {
+      refuse(socket, 403, 'Forbidden');
+      return;
+    }
+    // quest_session, or NEURO's frame cookie (quest_frame_session).
+    const session = sessionFromCookies(ctx, (name) => cookieFrom(req, name));
+    if (!session) {
       refuse(socket, 401, 'Unauthorized');
       return;
     }
     wss.handleUpgrade(req, socket, head, (ws) => {
-      const client: Client = { ws, playerId: session.player.id, token, advId: null, windowStart: 0, windowCount: 0, alive: true };
+      const client: Client = { ws, playerId: session.player.id, token: session.token, ttlMs: session.ttlMs, advId: null, windowStart: 0, windowCount: 0, alive: true };
       clients.add(client);
       game.playerConnection(client.playerId, 1);
       send(client, { t: 'hello', player: session.player, build });
@@ -126,7 +135,7 @@ export function attachRealtime(server: Server, ctx: Ctx, game: Game, build = '')
 
   function onMessage(client: Client, data: RawData): void {
     // The session must still be good (logout, reset and removal all end it).
-    const session = lookupSession(ctx, client.token);
+    const session = lookupSession(ctx, client.token, client.ttlMs);
     if (!session || session.player.id !== client.playerId) {
       client.ws.close(4001, 'signed out');
       return;
