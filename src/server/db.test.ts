@@ -198,3 +198,25 @@ test('phase 4b: schema 7 migrates a schema 6 database additively (every table ke
     db.close();
   }
 });
+
+
+test('phase 5a: schema 9 adds parked_at to arc members without changing existing rows', () => {
+  const db = openDb(join(dir, 'from8-parked.db'));
+  try {
+    const clock = pinnedClock();
+    assert.equal(migrate(db, clock, MIGRATIONS.filter((m) => m.version <= 8)), 8);
+    const now = clock().toISOString();
+    db.prepare("INSERT INTO players (username, password_hash, created_at) VALUES ('parked', 'x', ?)").run(now);
+    db.prepare("INSERT INTO adventurers (player_id, name, x, y, created_at, last_seen_at) VALUES (1, 'Ada', 0, 0, ?, ?)").run(now, now);
+    db.prepare("INSERT INTO arcs (adventurer_id, player_id, status, origin, origin_key, kind, rx, ry, danger, goal, pitch, created_at) VALUES (1, 1, 'offered', 'lead', 'lead:parked', 'recover', 0, 0, 1, 'g', 'p', ?)").run(now);
+    db.prepare("INSERT INTO arc_members (arc_id, adventurer_id, player_id, status, invited_at) VALUES (1, 1, 1, 'invited', ?)").run(now);
+
+    assert.equal(migrate(db, clock, MIGRATIONS.filter((m) => m.version <= 9)), 9);
+    const row = db.prepare('SELECT status, parked_at FROM arc_members WHERE arc_id = 1 AND adventurer_id = 1').get() as { status: string; parked_at: string | null };
+    assert.deepEqual(row, { status: 'invited', parked_at: null });
+    db.prepare('UPDATE arc_members SET parked_at = ? WHERE arc_id = 1 AND adventurer_id = 1').run(now);
+    assert.equal((db.prepare('SELECT parked_at FROM arc_members WHERE arc_id = 1').get() as { parked_at: string }).parked_at, now);
+  } finally {
+    db.close();
+  }
+});
