@@ -640,6 +640,32 @@ describe('routes', () => {
 });
 
 
+describe('phase 5a parked offers', () => {
+  test('Not now parks rather than declines an offer, and accepting later still works', async () => {
+    const t = setup();
+    try {
+      const target = placeOfKind(t, ['stones', 'gallows', 'wreck', 'cave', 'shrine', 'watchtower', 'camp', 'mill', 'farmstead']);
+      const arc = offerLead(t, t.a, target.id);
+      assert.ok(arc);
+
+      assert.deepEqual(t.game.arcs.park(t.a.id, arc.id), { ok: true });
+      let view = t.game.arcs.list(t.a.id).find((x) => x.id === arc.id);
+      assert.ok(view);
+      assert.equal(view.relation, 'offer');
+      assert.equal(view.parked, true);
+      assert.equal(t.game.arcs.get(arc.id)?.status, 'offered');
+
+      assert.deepEqual(t.game.arcs.accept(t.a.id, arc.id), { ok: true });
+      view = t.game.arcs.list(t.a.id).find((x) => x.id === arc.id);
+      assert.equal(view?.relation, 'member');
+      assert.equal(view?.parked, false);
+      assert.equal(t.game.arcs.get(arc.id)?.status, 'active');
+    } finally {
+      await t.done();
+    }
+  });
+});
+
 describe('phase 5a arc awareness metadata', () => {
   test('an offer never exposes an undiscovered target id or name, then exposes both after discovery', async () => {
     const t = setup();
