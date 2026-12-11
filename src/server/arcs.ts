@@ -106,6 +106,9 @@ export interface ArcView {
   step: number;
   steps: number;
   beat: { kind: string; text: string; clue: string; options: Array<{ id: string; label: string }> | null; gold: number | null; npcId: number | null; npcName: string | null } | null;
+  /** Phase 5a: the current/seed target, only named when that place is already discovered. */
+  targetPlaceId: string | null;
+  targetPlaceName: string | null;
   done: string[];
   outcome: string | null;
   resolvedAt: string | null;
@@ -389,6 +392,8 @@ export class Arcs {
     const owner = this.members(arc.id).find((m) => m.advId === arc.adventurerId);
     const cur = arc.status === 'active' || arc.status === 'offered' ? (arc.beats[arc.beatIndex] ?? null) : null;
     const npc = cur?.npcId ? this.game.npcs.get(cur.npcId) : null;
+    const targetPlaceId = cur?.placeId ?? arc.anchor ?? arc.beats.find((b) => b.placeId)?.placeId ?? null;
+    const targetPlace = targetPlaceId ? this.game.placeInfo(targetPlaceId) : null;
     return {
       id: arc.id,
       status: arc.status,
@@ -408,6 +413,8 @@ export class Arcs {
       beat: cur
         ? { kind: cur.kind, text: render(cur.text), clue: render(cur.clue), options: cur.options ? cur.options.map((o) => ({ id: o.id, label: o.label })) : null, gold: cur.gold, npcId: cur.npcId, npcName: npc?.name ?? null }
         : null,
+      targetPlaceId,
+      targetPlaceName: targetPlace?.discovered ? targetPlace.name : null,
       done: arc.beats.filter((b) => b.doneAt !== null).map((b) => render(b.text)),
       outcome: arc.outcome ? arc.outcome.text : null,
       resolvedAt: arc.resolvedAt,
