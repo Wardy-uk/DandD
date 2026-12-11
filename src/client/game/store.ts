@@ -210,6 +210,9 @@ export interface ArcView {
   step: number;
   steps: number;
   beat: { kind: string; text: string; clue: string; options: Array<{ id: string; label: string }> | null; gold: number | null; npcId: number | null; npcName: string | null } | null;
+  /** Phase 5a: safe target metadata for deterministic "What now" wording. */
+  targetPlaceId: string | null;
+  targetPlaceName: string | null;
   done: string[];
   outcome: string | null;
   resolvedAt: string | null;
