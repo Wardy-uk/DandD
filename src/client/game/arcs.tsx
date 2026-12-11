@@ -253,7 +253,7 @@ export function awarenessItems(store: WorldStore): AwarenessItem[] {
       kind: 'arc',
       text,
       detail: [arc.beat?.text ?? `Step ${arc.step} of ${arc.steps}`, due].filter(Boolean).join(' · '),
-      ...(arc.targetPlaceId ? { placeId: arc.targetPlaceId } : {}),
+      ...(arc.targetPlaceId && arc.targetPlaceName ? { placeId: arc.targetPlaceId } : {}),
     });
   }
 
