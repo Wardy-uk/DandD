@@ -638,3 +638,33 @@ describe('routes', () => {
     }
   });
 });
+
+
+describe('phase 5a arc awareness metadata', () => {
+  test('an offer never exposes an undiscovered target id or name, then exposes both after discovery', async () => {
+    const t = setup();
+    try {
+      const target = placeOfKind(t, ['stones', 'gallows', 'wreck', 'cave', 'shrine', 'watchtower', 'camp', 'mill', 'farmstead']);
+      const info = t.game.placeInfo(target.id);
+      assert.ok(info);
+      assert.equal(info.discovered, false, 'positive control: target begins undiscovered');
+
+      const arc = offerLead(t, t.a, target.id);
+      assert.ok(arc);
+      let view = t.game.arcs.list(t.a.id).find((x) => x.id === arc.id);
+      assert.ok(view);
+      assert.equal(view.targetPlaceId, null);
+      assert.equal(view.targetPlaceName, null);
+
+      // Discover through the same game method exploration uses. The cast only
+      // reaches a private method so this test can exercise the public view
+      // without fabricating a second copy of the places cache.
+      (t.game as unknown as { discover(placeId: string, a: Adv): void }).discover(target.id, t.a);
+      view = t.game.arcs.list(t.a.id).find((x) => x.id === arc.id);
+      assert.equal(view?.targetPlaceId, target.id);
+      assert.equal(view?.targetPlaceName, info.name);
+    } finally {
+      await t.done();
+    }
+  });
+});
