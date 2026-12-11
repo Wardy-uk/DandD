@@ -478,7 +478,7 @@ test('schema 8 migrates a schema 7 database additively: every table keeps its ro
     const before = Object.fromEntries(tables.map((t) => [t, count(t)]));
     assert.ok(before.players === 1 && before.sessions === 1 && before.recaps === 1, 'the fixture has rows to keep');
     assert.ok(!tables.includes('play_tickets'));
-    assert.equal(migrate(db, c), 8);
+    assert.equal(migrate(db, c, MIGRATIONS.filter((m) => m.version <= 8)), 8);
     assert.equal(schemaVersion(db), 8);
     for (const t of tables) assert.equal(count(t), before[t] + (t === 'schema_version' ? 1 : 0), `${t} kept`);
     assert.equal(count('play_tickets'), 0);
