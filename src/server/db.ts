@@ -746,6 +746,15 @@ export const MIGRATIONS: Migration[] = [
     `,
   },
   {
+    // Phase 5a: "Not now" parks an arc offer instead of declining it forever.
+    // The member remains invited so the existing offer expiry and acceptance
+    // rules still apply; parked_at is purely presentation/state for resurfacing.
+    version: 9,
+    sql: `
+      ALTER TABLE arc_members ADD COLUMN parked_at TEXT;
+    `,
+  },
+  {
     // Play tickets: NEURO opens Quest in a frame with the player already
     // signed in. Additive only: one new table. A ticket is single use and
     // lives 60 seconds; only its SHA-256 hash is stored, and a used or
