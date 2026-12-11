@@ -213,6 +213,7 @@ export interface ArcView {
   /** Phase 5a: safe target metadata for deterministic "What now" wording. */
   targetPlaceId: string | null;
   targetPlaceName: string | null;
+  parked: boolean;
   done: string[];
   outcome: string | null;
   resolvedAt: string | null;
