@@ -413,7 +413,7 @@ export class Arcs {
       beat: cur
         ? { kind: cur.kind, text: render(cur.text), clue: render(cur.clue), options: cur.options ? cur.options.map((o) => ({ id: o.id, label: o.label })) : null, gold: cur.gold, npcId: cur.npcId, npcName: npc?.name ?? null }
         : null,
-      targetPlaceId,
+      targetPlaceId: targetPlace?.discovered ? targetPlaceId : null,
       targetPlaceName: targetPlace?.discovered ? targetPlace.name : null,
       done: arc.beats.filter((b) => b.doneAt !== null).map((b) => render(b.text)),
       outcome: arc.outcome ? arc.outcome.text : null,
