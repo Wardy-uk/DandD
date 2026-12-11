@@ -115,8 +115,9 @@ export interface ArcView {
   done: string[];
   outcome: string | null;
   resolvedAt: string | null;
-  /** Phase 5a: an offer put off with Not now (still offered). */
+  /** Phase 5a: an offer put off with Not now (still offered), and when. */
   parked: boolean;
+  parkedAt: string | null;
   /**
    * Phase 5a: where the offer or the current step points, for this reader:
    * a found place by name with its tile (x, y), an unfound one only in words
@@ -433,6 +434,7 @@ export class Arcs {
       outcome: arc.outcome ? arc.outcome.text : null,
       resolvedAt: arc.resolvedAt,
       parked: arc.status === 'offered' && arc.parkedAt !== null,
+      parkedAt: arc.status === 'offered' ? arc.parkedAt : null,
       target: this.targetView(arc, relation, from),
     };
   }

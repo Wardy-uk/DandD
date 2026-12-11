@@ -13,7 +13,8 @@ import { CreateCharacter, FightEndCard, FightHud, HpBar, RestBar, RestMini, Shee
 import { combatantAt, fightView } from './overlays.ts';
 import { chebyshev } from '../../rules/battlemap.ts';
 import { LeadsList, StoryPanel } from './story.tsx';
-import { ArcStrip, ArcsView } from './arcs.tsx';
+import { ArcsView } from './arcs.tsx';
+import { WhatNowBlock } from './whatnow.tsx';
 import type { ShopTab } from './panels.tsx';
 
 const SERVICE_TAB: Record<string, ShopTab> = { shop: 'buy', healer: 'healer', forge: 'forge', board: 'board', courier: 'courier' };
@@ -88,10 +89,13 @@ export function GameScreen({ player, onSignedOut }: { player: Player; onSignedOu
     store.arcsFor = null;
     store.recap = null;
     store.recapFor = null;
+    store.whatNow = [];
+    store.whatNowFor = null;
     void store.loadSheet();
     void store.loadStory();
     void store.loadLeads();
     void store.loadArcs();
+    void store.loadWhatNow();
     store.changed();
   };
 
@@ -108,6 +112,8 @@ export function GameScreen({ player, onSignedOut }: { player: Player; onSignedOu
   useEffect(() => {
     if (store.myAdvId !== null && store.arcsFor !== store.myAdvId) void store.loadArcs();
     if (store.myAdvId !== null && store.recapFor !== store.myAdvId) void store.loadRecap();
+    // Phase 5a: so does "What now?" (pushed live after this first load).
+    if (store.myAdvId !== null && store.whatNowFor !== store.myAdvId) void store.loadWhatNow();
   }, [version]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // The DM opened a service: show the town panel on that tab.
@@ -339,7 +345,6 @@ export function GameScreen({ player, onSignedOut }: { player: Player; onSignedOu
               if (p === 'shop') setShopTab('buy');
               setPanel(p);
             }} /> : null}
-            {me?.created ? <ArcStrip store={store} onOpen={() => setPanel('arcs')} /> : null}
             <MoreLists
               store={store}
               me={me}
@@ -352,8 +357,19 @@ export function GameScreen({ player, onSignedOut }: { player: Player; onSignedOu
               </>
             )}
           </div>
+          {me?.created && !inFight && panel === 'main' ? <WhatNowBlock store={store} send={send} onArcs={() => setPanel('arcs')} /> : null}
           {me && !inFight ? <SideSplit asideRef={asideRef} height={storyH} onChange={setStoryH} /> : null}
-          {me ? <StoryPanel store={store} compact={inFight} /> : null}
+          {me ? (
+            <StoryPanel
+              store={store}
+              compact={inFight}
+              send={send}
+              onArcs={() => {
+                setPanel('arcs');
+                setSheetOpen(true);
+              }}
+            />
+          ) : null}
         </aside>
       </div>
     </div>
@@ -696,10 +712,7 @@ function Actions({ store, me, send, onPanel }: { store: WorldStore; me: Adventur
           Sheet{sheet?.pending ? ' (level up!)' : ''}
         </button>
         <button type="button" className="button button-quiet" onClick={() => onPanel('arcs')}>
-          Arcs{(() => {
-            const waiting = store.arcs.filter((a) => a.relation === 'offer' || a.relation === 'invite').length;
-            return waiting ? ` (${waiting} offered)` : '';
-          })()}
+          Arcs
         </button>
         {town ? (
           <button type="button" className="button button-quiet" onClick={() => onPanel('shop')}>
