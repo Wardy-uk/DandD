@@ -188,8 +188,9 @@ export function StoryOfferCard({ store }: { store: WorldStore }) {
   if (!offers.length) return null;
   const here = (a: ArcView): boolean => {
     if (!me || !a.targetPlaceId) return false;
+    if (store.sheet?.settlement?.id === a.targetPlaceId) return true;
     const p = store.places.get(a.targetPlaceId);
-    return !!p && p.x === me.x && p.y === me.y;
+    return !!p && Math.hypot(p.x - me.x, p.y - me.y) <= 2;
   };
   const arc = offers.find(here) ?? offers.find((a) => !a.parked) ?? null;
   if (!arc) return null;
