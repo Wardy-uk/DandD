@@ -236,7 +236,7 @@ export function awarenessItems(store: WorldStore): AwarenessItem[] {
       key: `offer:${offer.id}`,
       kind: 'offer',
       text: offer.targetPlaceName ? `${offer.targetPlaceName} is waiting for you` : 'An offer is waiting for you',
-      detail: [offer.goal, due].filter(Boolean).join(' · '),
+      detail: [offer.relation === 'invite' ? 'An adventurer has invited you' : 'Still waiting for your answer', due].filter(Boolean).join(' · '),
       ...(offer.targetPlaceId && offer.targetPlaceName ? { placeId: offer.targetPlaceId } : {}),
     });
   }
@@ -247,22 +247,24 @@ export function awarenessItems(store: WorldStore): AwarenessItem[] {
       ? `${arc.beat.npcName} is waiting for you`
       : arc.targetPlaceName
         ? `Something at ${arc.targetPlaceName} needs your attention`
-        : arc.goal;
+        : 'One of your arcs is still moving';
     items.push({
       key: `arc:${arc.id}`,
       kind: 'arc',
       text,
-      detail: [arc.beat?.text ?? `Step ${arc.step} of ${arc.steps}`, due].filter(Boolean).join(' · '),
+      detail: [`Step ${arc.step} of ${arc.steps}`, due].filter(Boolean).join(' · '),
       ...(arc.targetPlaceId && arc.targetPlaceName ? { placeId: arc.targetPlaceId } : {}),
     });
   }
 
-  for (const t of (store.sheet?.jobs ?? []).filter((j) => !j.resolved).slice(0, 2)) {
+  for (const t of [...(store.sheet?.jobs ?? [])].sort((a, b) => Number(b.resolved) - Number(a.resolved)).slice(0, 2)) {
     const j = t.job;
     const text =
-      j.type === 'delivery'
-        ? `${j.target.destName} is waiting for the parcel`
-        : `${j.boardName} still has work for you`;
+      t.resolved
+        ? `${j.boardName} is waiting for you to hand the job in`
+        : j.type === 'delivery'
+          ? `${j.target.destName ?? 'The destination'} is waiting for the parcel`
+          : `${j.boardName} still has work for you`;
     items.push({ key: `job:${t.id}`, kind: 'job', text, detail: jobProgress(t) });
   }
 
@@ -315,16 +317,22 @@ export function WhatNow({
       <div className="what-now-mobile" aria-label="What now ideas">
         <span className="what-now-mobile-label">What now</span>
         <div className="what-now-chips">
-          {items.map((item) => (
-            <button
-              key={item.key}
-              type="button"
-              className="what-now-chip"
-              onClick={item.kind === 'offer' || item.kind === 'arc' ? onOpenArcs : item.placeId && onTravel ? () => onTravel(item.placeId as string) : undefined}
-            >
-              {item.text}
-            </button>
-          ))}
+          {items.map((item) => {
+            const action = item.kind === 'offer' || item.kind === 'arc'
+              ? onOpenArcs
+              : item.placeId && onTravel
+                ? () => onTravel(item.placeId as string)
+                : null;
+            return action ? (
+              <button key={item.key} type="button" className="what-now-chip" onClick={action}>
+                {item.text}
+              </button>
+            ) : (
+              <span key={item.key} className="what-now-chip what-now-chip-static">
+                {item.text}
+              </span>
+            );
+          })}
         </div>
       </div>
     );
@@ -339,9 +347,17 @@ export function WhatNow({
               <span className="what-now-text">{item.text}</span>
               <span className="small muted">{item.detail}</span>
             </span>
-            {item.kind === 'offer' || item.kind === 'arc' ? (
+            {item.kind === 'offer' ? (
               <button type="button" className="button button-quiet what-now-action" onClick={onOpenArcs}>
-                {item.kind === 'offer' ? 'See' : 'Open'}
+                See
+              </button>
+            ) : item.kind === 'arc' && item.placeId && onTravel ? (
+              <button type="button" className="button button-quiet what-now-action" onClick={() => onTravel(item.placeId as string)}>
+                Go
+              </button>
+            ) : item.kind === 'arc' ? (
+              <button type="button" className="button button-quiet what-now-action" onClick={onOpenArcs}>
+                Open
               </button>
             ) : item.placeId && onTravel ? (
               <button type="button" className="button button-quiet what-now-action" onClick={() => onTravel(item.placeId as string)}>
