@@ -130,6 +130,22 @@ export const SESSION_DAYS = 30;
 export const SESSION_MS = SESSION_DAYS * 24 * 60 * 60 * 1000;
 export const SESSION_TOUCH_MS = 60 * 1000;
 
+/**
+ * NEURO's frame (play tickets) gets its own cookie: Partitioned and
+ * SameSite=None, so it cannot be confused with the first-party one, and a
+ * shorter life. It is an ordinary session otherwise.
+ */
+export const FRAME_SESSION_COOKIE = 'quest_frame_session';
+export const FRAME_SESSION_DAYS = 7;
+export const FRAME_SESSION_MS = FRAME_SESSION_DAYS * 24 * 60 * 60 * 1000;
+
+/** The session cookies in the order they are read: the first-party one wins. */
+export const SESSION_COOKIES = [
+  { name: SESSION_COOKIE, ttlMs: SESSION_MS },
+  { name: FRAME_SESSION_COOKIE, ttlMs: FRAME_SESSION_MS },
+] as const;
+export type SessionCookieName = (typeof SESSION_COOKIES)[number]['name'];
+
 interface SessionRow {
   id: number;
   player_id: number;
@@ -137,13 +153,13 @@ interface SessionRow {
   last_seen_at: string;
 }
 
-export function createSession(ctx: Ctx, playerId: number): string {
+export function createSession(ctx: Ctx, playerId: number, ttlMs: number = SESSION_MS): string {
   const token = newToken();
   const now = ctx.clock();
   const nowIso = now.toISOString();
   ctx.db
     .prepare('INSERT INTO sessions (token_hash, player_id, created_at, expires_at, last_seen_at) VALUES (?, ?, ?, ?, ?)')
-    .run(hashToken(token), playerId, nowIso, new Date(now.getTime() + SESSION_MS).toISOString(), nowIso);
+    .run(hashToken(token), playerId, nowIso, new Date(now.getTime() + ttlMs).toISOString(), nowIso);
   ctx.db.prepare('UPDATE players SET last_seen_at = ? WHERE id = ?').run(nowIso, playerId);
   return token;
 }
@@ -159,7 +175,7 @@ export interface SessionLookup {
  * A removed player's sessions never authenticate. The sliding expiry and
  * last_seen are written at most once a minute.
  */
-export function lookupSession(ctx: Ctx, token: string): SessionLookup | null {
+export function lookupSession(ctx: Ctx, token: string, ttlMs: number = SESSION_MS): SessionLookup | null {
   const row = ctx.db
     .prepare('SELECT id, player_id, expires_at, last_seen_at FROM sessions WHERE token_hash = ?')
     .get(hashToken(token)) as SessionRow | undefined;
@@ -177,11 +193,31 @@ export function lookupSession(ctx: Ctx, token: string): SessionLookup | null {
   if (now.getTime() - Date.parse(row.last_seen_at) >= SESSION_TOUCH_MS) {
     ctx.db
       .prepare('UPDATE sessions SET last_seen_at = ?, expires_at = ? WHERE id = ?')
-      .run(nowIso, new Date(now.getTime() + SESSION_MS).toISOString(), row.id);
+      .run(nowIso, new Date(now.getTime() + ttlMs).toISOString(), row.id);
     ctx.db.prepare('UPDATE players SET last_seen_at = ? WHERE id = ?').run(nowIso, player.id);
     refreshed = true;
   }
   return { player: publicPlayer(player), refreshed };
+}
+
+export interface CookieSession extends SessionLookup {
+  token: string;
+  /** Which cookie carried it: a refresh re-sets that one, with its own attributes. */
+  cookie: SessionCookieName;
+  ttlMs: number;
+}
+
+/**
+ * The session behind a request's cookies: quest_session first, then
+ * quest_frame_session. Each slides by its own cookie's lifetime.
+ */
+export function sessionFromCookies(ctx: Ctx, read: (name: string) => string | null): CookieSession | null {
+  for (const c of SESSION_COOKIES) {
+    const token = read(c.name);
+    const session = token ? lookupSession(ctx, token, c.ttlMs) : null;
+    if (session && token) return { ...session, token, cookie: c.name, ttlMs: c.ttlMs };
+  }
+  return null;
 }
 
 export function deleteSession(ctx: Ctx, token: string): void {

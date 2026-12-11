@@ -36,6 +36,7 @@ In production pm2 runs it from `ecosystem.config.cjs` (`pm2 start ecosystem.conf
 | `QUEST_PUBLIC_URL` | `http://localhost:5173/quest` in development | Required in production. No trailing slash. Invite links are `QUEST_PUBLIC_URL/invite/<token>`. |
 | `QUEST_ADMIN_TOKEN` | none (admin API refuses everything) | Required in production, at least 32 characters. |
 | `NODE_ENV` | | `production` turns on the checks above and the `Secure` cookie flag. |
+| `QUEST_FRAME_ANCESTORS` | `'self' https://neuro.nickward.co.uk https://pi5.tailecb90f.ts.net` | Who may show Quest in a frame: sent on every public response as `Content-Security-Policy: frame-ancestors ...`. Space-separated; each entry `'self'` or an `https://` origin with no path (no wildcards). |
 | `ANTHROPIC_API_KEY` | none | Phase 3. With no key the AI is off and every DM line comes from templates (play is unchanged). Read by the SDK only; never logged or echoed. |
 | `QUEST_AI_DM_MODEL` | `claude-sonnet-5-5` | Default DM model (conversation, scenes, fight endings). One of `claude-sonnet-5-5`, `claude-haiku-5-5`, `claude-opus-5-5`. |
 | `QUEST_AI_FAST_MODEL` | `claude-haiku-5-5` | Default fast model (naming, reworded jobs, repeat-arrival and new-region lines). Same choices. |
@@ -286,11 +287,25 @@ Built on the `phase-4b` branch (schema 7), not yet deployed.
 | `DELETE /admin/invites/:id` | Revokes an open invite or reset (409 if not open) |
 | `POST /admin/players/:id/reset` | 201 `{invite, link}` for a password reset; earlier open resets are revoked |
 | `DELETE /admin/players/:id` | Removes a player: sessions end, their sockets close, username stays reserved |
+| `POST /admin/players/:id/play-ticket` | No body (any body, even `{}`, is 400 `invalid_body`). 201 `{ticket, url, expiresAt}`: `url` is `QUEST_PUBLIC_URL/play?ticket=<ticket>`, single use, good for 60 seconds. 404 unknown player, 409 `{"error": "player_removed"}`. Logs one audit line (player id and username, never the ticket or url). See "Playing inside NEURO" |
 | `GET /admin/world/life` | Phase 3b: `{at, entities: {total, byKind, hostile, lastTickMs}, happenings: {open, byKind}, bands: [{id, name, species, fighters, danger, rx, ry, x, y, targetId, targetName, formedAt, etaAt}], raided: [{placeId, name, at, recoversAt, dead}], bandTotals: {roaming?, raided?, killed?}, places: {<kind>: count}}`. Roamers and happenings are what the server holds right now (in memory) |
 | `GET /admin/world/factions` | Phase 4a, read only: factions with holdings and relations, arcs by status, the chronicle's size (see "How arcs and factions work") |
 | `GET /admin/world` | `{seed, createdAt, ageDays, chunksGenerated, regions, adventurers}`. Each adventurer (alive or fallen) has `id, name, player, x, y, plane, online, lastSeenAt, created, calling, level, alive, deathMode`; for one that has a name only, `calling`, `level` and `deathMode` are null, never zero |
 
 Example: `curl -s -X POST -H "X-Quest-Admin-Token: $QUEST_ADMIN_TOKEN" -H "content-type: application/json" -d '{"note":"for Wren"}' http://100.83.97.46:3012/admin/invites`
+
+### Playing inside NEURO
+
+NEURO shows Quest in an iframe with the player already signed in. Quest's normal cookie is `SameSite=Lax`, which a browser never sends or stores inside another site's frame, so NEURO asks the admin API for a play ticket and points the frame at its `url`.
+
+- `GET /play?ticket=...` (with or without `/quest`) uses the ticket once and 303s to `/quest/`, so the ticket leaves the address bar. Only the ticket's SHA-256 hash is stored. A used ticket is deleted at once; expired ones are cleared when the next ticket is made. An unknown or spent ticket is answered from a plain read, so it never takes the database's write lock. `HEAD /play` is 405 and never uses a ticket (link previewers and prefetch).
+- The frame gets its **own cookie**, `quest_frame_session` (`HttpOnly; Secure; Partitioned; SameSite=None; Path=/`, 7 days), never `quest_session`. `Partitioned` (CHIPS) keeps it under the site that embeds the frame. It is `Secure` in development too (browsers refuse `SameSite=None` or `Partitioned` without it, and treat `http://localhost` as secure). Opening Quest from NEURO again replaces the frame's previous session rather than adding one. The first-party `quest_session` from a normal login is unchanged (`SameSite=Lax`, 30 days).
+- Everything that reads a session (`/api/me`, the game routes, the WebSocket) reads `quest_session` first and falls back to `quest_frame_session`; each slides by its own lifetime, and a refresh re-sends the cookie it came in with that cookie's own attributes. Logout ends both sessions and clears both cookies.
+- An unknown, used or expired ticket, or one for a removed player, gets a 410 page saying to reopen Quest from NEURO, never which.
+- Because the frame cookie is `SameSite=None`, the public port refuses any POST (403 `cross_origin`) and the WebSocket refuses any upgrade (403) whose `Origin` is neither `QUEST_PUBLIC_URL`'s origin nor the host the request was sent to.
+- Removing the player ends frame sessions like any other. Signed out inside a frame, the client says to reopen Quest from NEURO instead of showing the login form (a login there could not set its cookie).
+- Schema 8 (additive): `play_tickets`.
+- In development the ticket `url` points at Vite (`:5173`), which does not proxy `/quest/play`: open `http://localhost:3002/play?ticket=...` instead.
 
 ### Admin AI contract
 

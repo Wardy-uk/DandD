@@ -182,7 +182,7 @@ test('phase 4b: schema 7 migrates a schema 6 database additively (every table ke
     const count = (t: string): number => Number((db.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get() as { n: number }).n);
     const before = Object.fromEntries(tables.map((t) => [t, count(t)]));
     assert.ok(before.arcs === 1 && before.world_events === 1 && before.adventurer_trail === 1, 'the fixture has rows to keep');
-    assert.equal(migrate(db, clock), 7);
+    assert.equal(migrate(db, clock, MIGRATIONS.filter((m) => m.version <= 7)), 7);
     assert.equal(schemaVersion(db), 7);
     for (const t of tables) assert.equal(count(t), before[t] + (t === 'schema_version' ? 1 : 0), `${t} kept`);
     for (const t of ['world_ticks', 'tick_regions', 'tick_changes', 'tick_rows', 'living_state', 'region_world', 'recaps']) assert.equal(count(t), 0, `${t} exists and is empty`);

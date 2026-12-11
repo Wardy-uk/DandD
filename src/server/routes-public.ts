@@ -3,6 +3,8 @@ import { join } from 'node:path';
 import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
 import {
+  FRAME_SESSION_COOKIE,
+  FRAME_SESSION_MS,
   LoginLimiter,
   PASSWORD_MAX,
   SESSION_COOKIE,
@@ -11,14 +13,16 @@ import {
   deleteSession,
   isValidPassword,
   login,
-  lookupSession,
   passwordLength,
+  sessionFromCookies,
 } from './auth.ts';
+import type { SessionCookieName } from './auth.ts';
 import type { Ctx } from './db.ts';
-import { checkBody, errorHandler, jsonOnly, readCookie, sendBodyError } from './http.ts';
+import { checkBody, errorHandler, jsonOnly, originAllowed, readCookie, sendBodyError } from './http.ts';
 import type { Game } from './game.ts';
 import { gameRouter } from './routes-game.ts';
 import { acceptInvite, peekInvite } from './invites.ts';
+import { redeemPlayTicket } from './play-tickets.ts';
 
 export const PREFIX = '/quest';
 
@@ -39,6 +43,16 @@ const TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
 const USERNAME_MESSAGE = 'Username must be 3 to 20 characters: letters, numbers, _ or -.';
 const PASSWORD_MESSAGE = 'Password must be 10 to 200 characters.';
 
+const TICKET_GONE_HTML = `<!doctype html>
+<html lang="en-GB">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Quest</title></head>
+<body style="font-family: system-ui, sans-serif; background: #111318; color: #e8e6e1; padding: 2rem;">
+<h1>This link has run out</h1>
+<p>Reopen Quest from NEURO to carry on.</p>
+</body>
+</html>
+`;
+
 export interface PublicAppOptions {
   /** Folder holding the built client (dist/client). Omit to serve the API only. */
   clientDir?: string;
@@ -58,17 +72,79 @@ export function createPublicApp(ctx: Ctx, options: PublicAppOptions = {}): expre
     secure: ctx.config.production,
     path: '/',
   };
+  // NEURO's frame (play tickets). SameSite=None and Partitioned both require
+  // Secure, so it is Secure even in development (browsers treat
+  // http://localhost as secure).
+  const frameCookieOptions = {
+    httpOnly: true,
+    sameSite: 'none' as const,
+    secure: true,
+    partitioned: true,
+    path: '/',
+  };
+  const cookieKinds: Record<SessionCookieName, { options: typeof cookieOptions | typeof frameCookieOptions; maxAge: number }> = {
+    [SESSION_COOKIE]: { options: cookieOptions, maxAge: SESSION_MS },
+    [FRAME_SESSION_COOKIE]: { options: frameCookieOptions, maxAge: FRAME_SESSION_MS },
+  };
+  const clearSessionCookie = (res: Response, name: SessionCookieName): void => {
+    res.clearCookie(name, cookieKinds[name].options);
+  };
+
+  // Only these may frame Quest (NEURO and Quest itself): no clickjacking from anywhere else.
+  const csp = `frame-ancestors ${ctx.config.frameAncestors.join(' ')}`;
+  const publicOrigin = new URL(ctx.config.publicUrl).origin;
+  // The game's root as the browser sees it ("/quest/"), from the public URL.
+  const gameRoot = `${new URL(ctx.config.publicUrl).pathname.replace(/\/+$/, '')}/`;
 
   app.disable('x-powered-by');
   // Funnel proxies from loopback; trust its X-Forwarded-For, nobody else's.
   app.set('trust proxy', 'loopback');
+  app.use((_req, res, next) => {
+    res.setHeader('Content-Security-Policy', csp);
+    next();
+  });
   app.use(stripPrefix);
+  app.use((req, res, next) => {
+    if (req.method === 'GET' || req.method === 'HEAD' || originAllowed(req.headers.origin, req.headers.host, publicOrigin)) {
+      next();
+      return;
+    }
+    res.status(403).json({ error: 'cross_origin' });
+  });
   app.use(jsonOnly);
   app.use(express.json({ limit: '16kb' }));
 
   const setSessionCookie = (res: Response, token: string): void => {
     res.cookie(SESSION_COOKIE, token, { ...cookieOptions, maxAge: SESSION_MS });
   };
+
+  /**
+   * NEURO's frame lands here with a ticket from the admin API. A good ticket
+   * becomes a session in quest_frame_session, a partitioned cookie (CHIPS: it
+   * lives only under the site that embeds the frame), then a 303 takes the
+   * ticket out of the address bar. Anything else gets one page that does not
+   * say why. HEAD is refused, so a link previewer or prefetch cannot use it.
+   */
+  app.get('/play', (req, res) => {
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Cache-Control', 'no-store');
+    if (req.method === 'HEAD') {
+      res.setHeader('Allow', 'GET');
+      res.status(405).end();
+      return;
+    }
+    const ticket = req.query.ticket;
+    const redeemed = typeof ticket === 'string' && TOKEN_RE.test(ticket) ? redeemPlayTicket(ctx, ticket) : null;
+    if (!redeemed) {
+      res.status(410).type('html').send(TICKET_GONE_HTML);
+      return;
+    }
+    // Each NEURO open replaces the frame's session rather than piling them up.
+    const old = readCookie(req, FRAME_SESSION_COOKIE);
+    if (old) deleteSession(ctx, old);
+    res.cookie(FRAME_SESSION_COOKIE, redeemed.sessionToken, { ...frameCookieOptions, maxAge: FRAME_SESSION_MS });
+    res.redirect(303, gameRoot);
+  });
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, version: ctx.config.version });
@@ -165,21 +241,23 @@ export function createPublicApp(ctx: Ctx, options: PublicAppOptions = {}): expre
       sendBodyError(res, check);
       return;
     }
-    const token = readCookie(req, SESSION_COOKIE);
-    if (token) deleteSession(ctx, token);
-    res.clearCookie(SESSION_COOKIE, cookieOptions);
+    for (const name of [SESSION_COOKIE, FRAME_SESSION_COOKIE] as const) {
+      const token = readCookie(req, name);
+      if (token) deleteSession(ctx, token);
+      clearSessionCookie(res, name);
+    }
     res.json({ ok: true });
   });
 
   app.get('/api/me', (req, res) => {
-    const token = readCookie(req, SESSION_COOKIE);
-    const session = token ? lookupSession(ctx, token) : null;
-    if (!session || !token) {
-      if (token) res.clearCookie(SESSION_COOKIE, cookieOptions);
+    const session = sessionFromCookies(ctx, (name) => readCookie(req, name));
+    if (!session) {
+      for (const name of [SESSION_COOKIE, FRAME_SESSION_COOKIE] as const) if (readCookie(req, name)) clearSessionCookie(res, name);
       res.status(401).json({ error: 'signed_out' });
       return;
     }
-    if (session.refreshed) setSessionCookie(res, token);
+    // Re-sent as the cookie it came in, with that cookie's own attributes.
+    if (session.refreshed) res.cookie(session.cookie, session.token, { ...cookieKinds[session.cookie].options, maxAge: cookieKinds[session.cookie].maxAge });
     res.json({ player: session.player });
   });
 

@@ -19,6 +19,7 @@ import {
   removePlayer,
   revokeInvite,
 } from './invites.ts';
+import { createPlayTicket } from './play-tickets.ts';
 
 export const ADMIN_TOKEN_HEADER = 'x-quest-admin-token';
 export const FUNNEL_HEADER = 'tailscale-funnel-request';
@@ -162,6 +163,32 @@ export function createAdminApp(ctx: Ctx, game?: Game): express.Express {
       return;
     }
     res.status(201).json({ invite: created.invite, link: link(created.token) });
+  });
+
+  /**
+   * A single-use ticket, good for 60 seconds, that opens Quest signed in as
+   * this player inside NEURO's frame (README "Playing inside NEURO"). The
+   * ticket is shown only here. Takes no body at all, not even {}.
+   */
+  app.post('/admin/players/:id/play-ticket', (req, res) => {
+    if (req.body !== undefined) {
+      res.status(400).json({ error: 'invalid_body', message: 'This route takes no body.' });
+      return;
+    }
+    const id = parseId(req.params.id);
+    if (id === null) {
+      res.status(400).json({ error: 'invalid_id' });
+      return;
+    }
+    const r = createPlayTicket(ctx, id);
+    if (!r.ok) {
+      res.status(r.error === 'not_found' ? 404 : 409).json({ error: r.error });
+      return;
+    }
+    // Audit: who was handed a signed-in frame. Never the ticket or its url.
+    console.log(`[quest] admin: play ticket issued for player ${r.player.id} (${r.player.username})`);
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(201).json({ ticket: r.ticket, url: `${ctx.config.publicUrl}/play?ticket=${r.ticket}`, expiresAt: r.expiresAt });
   });
 
   app.delete('/admin/players/:id', noBody, (req, res) => {

@@ -44,11 +44,39 @@ export interface Config {
   adminToken: string;
   version: string;
   ai: AiDefaults;
+  /** Who may frame the public pages: the CSP frame-ancestors sources ('self' or https origins). */
+  frameAncestors: string[];
 }
 
 export type Env = Record<string, string | undefined>;
 
 export const MIN_ADMIN_TOKEN_LENGTH = 32;
+
+/** NEURO and pi5's own tailnet name may frame Quest (nuero.nickward.co.uk only hands over to neuro, so it never frames). */
+export const DEFAULT_FRAME_ANCESTORS = ["'self'", 'https://neuro.nickward.co.uk', 'https://pi5.tailecb90f.ts.net'];
+
+// An https origin with no path, query or wildcard. Strict on purpose: the
+// value goes into a header, so a ';' or ',' must never get through.
+const ORIGIN_RE = /^https:\/\/[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::[0-9]{1,5})?$/;
+
+function parseFrameAncestors(raw: string | undefined, problems: string[]): string[] {
+  if (raw === undefined || raw.trim() === '') return [...DEFAULT_FRAME_ANCESTORS];
+  const entries = raw.trim().split(/\s+/);
+  const ok = entries.every((e) => {
+    if (e === "'self'") return true;
+    if (!ORIGIN_RE.test(e)) return false;
+    try {
+      return new URL(e).origin === e;
+    } catch {
+      return false;
+    }
+  });
+  if (!ok) {
+    problems.push("QUEST_FRAME_ANCESTORS must be space-separated entries, each 'self' or an https:// origin with no path");
+    return [...DEFAULT_FRAME_ANCESTORS];
+  }
+  return entries;
+}
 
 export class ConfigError extends Error {}
 
@@ -109,12 +137,13 @@ export function loadConfig(env: Env = process.env): Config {
   }
 
   const ai = readAiDefaults(env, problems);
+  const frameAncestors = parseFrameAncestors(env.QUEST_FRAME_ANCESTORS, problems);
 
   if (problems.length > 0) {
     throw new ConfigError(`Quest cannot start:\n- ${problems.join('\n- ')}`);
   }
 
-  return { production, port, adminPort, adminHost, dbPath, publicUrl, adminToken, version: readVersion(), ai };
+  return { production, port, adminPort, adminHost, dbPath, publicUrl, adminToken, version: readVersion(), ai, frameAncestors };
 }
 
 /**
