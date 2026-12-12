@@ -16,8 +16,8 @@ For the next Claude session on Quest. Start fresh. Written 12 Dec 2026 after 5c 
 | What | State |
 |---|---|
 | Repo | Wardy-uk/DandD `main` = 4211b88: PR #6 (phase 5c) and PR #7 (fight HUD clarity: End turn beside the turn line, spent actions hidden, rare actions folded), both merged by Nick. This handoff is on branch `journal-5d` (from 4211b88), in the worktree `C:\Users\NickW\Claude\DandD-5d`; the usual clone `C:\Users\NickW\Claude\DandD-v2` is on `main` at 4211b88. |
-| Live | pi-apps `/quest/`, schema 11, deployed 12 Dec 11:40 from 2186a70 (5c). PR #7 is merged but NOT deployed (live client bundle `index-CVcz_h3L.js`, a `main` build gives `index-Ca4kqHZE.js`): it goes live with the next deploy unless Nick wants it out sooner. 631 tests at 5c. |
-| Mystery | ONE active: mystery 1 in Duncote (`0_0_s1`), 5 stages, 4 threads, 2 escalation steps. First contact is EMPTY (reset after the check players): Wardy's first arrival in Duncote starts the escalation clock. |
+| Live | pi-apps `/quest/`, schema 11, deployed 12 Dec 12:12 from `main` 4211b88 (5c plus the fight HUD; client bundle `index-Ca4kqHZE.js`). 631 tests. Backup before it: `quest-2026-12-12_1212.db`. |
+| Mysteries | Mystery 1 in Duncote (`0_0_s1`), 5 stages, 4 threads, 2 escalation steps; first contact EMPTY (reset after the check players): Wardy's first arrival in Duncote starts its escalation clock. Mystery 2 in `0_-1_s1` (region 0,-1, north), seeded at 11:44 when an adventurer first entered that region. |
 | Players | Nick only (Wardy, adventurer 3). Check players 18 to 20 removed. |
 | Backups | pi5 `/mnt/data/backups/quest/`: `quest-2026-12-12_1133.db` (before 5c), `_1140.db` (before the fix redeploy). |
 
@@ -68,5 +68,6 @@ Ask them in that order; stop after each answer; record answers in the spec under
 - Schema is 11; migrations additive or rehearsed on a live backup copy (`rehearse.ts` pattern: copy, open, `migrate`, compare row counts and column content).
 - What now is recomputed about once a second per online adventurer: keep journal and scene building out of that tick.
 - DM budget: a normal DM turn is ~8,700 prompt tokens by the 5c builder's method (tool JSON counted in full; 5b's ~8,038 was a different count). The journal is player-side; if annotations reach the DM, measure before and after.
+- **Both live seeds were refused on the first attempt** (mystery 1: keys over 12 characters, since fixed; mystery 2: `unknown_npc@hook`) and passed on the retry. Every refusal is a paid call: read the refusal codes in `GET /admin/mysteries` and tighten the seed prompt where the model keeps missing (codes and counts only, SPOILER RULE).
 - Open from 5c, not done (Nick knows): arcs made from a mystery's concrete jobs, a What now line for threads, a second Opus "expansion" call. Not 5d unless Nick asks.
 - Known from 5b: a "who is here?" look-around can still run long; the scene panel (question 1) may answer it on screen instead.
