@@ -481,7 +481,11 @@ export class DungeonMaster {
   flushNoted(st: CanonTurn): void {
     for (const [advId, items] of st.noted) {
       const a = this.game.adv(advId);
-      if (a && items.length) this.addLine([a], 'system', null, `Noted in What you know: ${items.join('; ')}.`, st.placeId);
+      if (a && items.length) {
+        const said = items.join('; ');
+        // A shortened item already ends in an ellipsis: no full stop after it.
+        this.addLine([a], 'system', null, `Noted in What you know: ${said}${said.endsWith('...') ? '' : '.'}`, st.placeId);
+      }
     }
     st.noted.clear();
   }

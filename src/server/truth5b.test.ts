@@ -490,6 +490,20 @@ describe('a DM turn with the canon tools', () => {
     }
   });
 
+  test('a shortened Noted line ends on its ellipsis, never a fourth dot', async () => {
+    const t = setup();
+    try {
+      const st = t.game.dm.turnState(t.a);
+      st.noted.set(t.a.id, ['Strangers drove the Hungry Company out of a cave to the south, and the House...']);
+      t.game.dm.flushNoted(st);
+      const line = t.game.dm.history(t.a.id, null, 5).lines.find((l) => l.text.startsWith('Noted in What you know'));
+      assert.ok(line);
+      assert.ok(line.text.endsWith('House...'), line.text);
+    } finally {
+      await t.done();
+    }
+  });
+
   test('ONE consolidated "Noted in What you know" line per turn, only for what changed, and a nudge for the badge', async () => {
     const t = setup();
     try {
