@@ -215,7 +215,8 @@ export const DM_TOOLS: AiTool[] = [
     name: 'record_fact',
     description:
       'Record world truth you have just established about a subject in the scene (npc id, place id, faction id or arc id). Append-only: to change the world, supersede a CURRENT fact (its f id) with a reason (a change, never a retcon). hidden: nobody present learns it. asserts checks one structured field against the engine (npc: alive = alive|dead, place = a place id, attitude = friendly|neutral|hostile; place: state = open|burnt, owner = a faction id or none); a mismatch is refused with the reason.',
-    strict: true,
+    // Not strict: the API allows at most 16 union-typed parameters across ALL strict tools, and canon.ts checks every field itself.
+    strict: false,
     input_schema: {
       type: 'object',
       additionalProperties: false,
@@ -249,7 +250,8 @@ export const DM_TOOLS: AiTool[] = [
     name: 'note_knowledge',
     description:
       'What the adventurer (to me) or everyone at the table (to table) now believes: status known (seen themselves), suspected (a hunch), rumour (heard, nobody stands behind it) or claim (someone told them; source is that npc or adventurer, and an adventurer\'s claim reaches the OTHERS at the table). Give fact_id (a world fact they now hold as worded) or text (their own words, which may be wrong). relation links it to a world fact or field, if it affirms or contradicts one. To change one of their beliefs, give knowledge_id and the new status; contradicted needs contradicted_by.',
-    strict: true,
+    // Not strict: the API allows at most 16 union-typed parameters across ALL strict tools, and canon.ts checks every field itself.
+    strict: false,
     input_schema: {
       type: 'object',
       additionalProperties: false,
