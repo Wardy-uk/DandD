@@ -17,6 +17,7 @@
 import { bandBrief } from '../ai/bands.ts';
 import { BIG_MOMENT, BREVITY, NORMAL_PACE } from '../ai/prompts.ts';
 import { maxHp } from '../rules/character.ts';
+import { PHASE_LIGHT, clockText, phaseOf } from '../rules/clock.ts';
 import { FACTION_DEFS, standingTier } from '../rules/factions.ts';
 import { CALLING_DEFS } from '../rules/talents.ts';
 import { tilesBetween, whereText } from '../world/bearing.ts';
@@ -128,7 +129,7 @@ export function adventurerLines(h: Here): string[] {
 
 export function sceneLines(h: Here, members: readonly Adv[], npcId: number | null): string[] {
   const { g, a, now, local, town } = h;
-  const out: string[] = ['HERE AND NOW'];
+  const out: string[] = ['HERE AND NOW', timeLine(g, now)];
   if (h.dPlace !== null) {
     const d = g.dungeons.get(h.dPlace);
     out.push(`Where: below ground in ${g.discoveredPlaces().find((p) => p.id === h.dPlace)?.name ?? 'a dungeon'} (danger ${d?.danger ?? '?'}).`);
@@ -215,6 +216,13 @@ export function sceneLines(h: Here, members: readonly Adv[], npcId: number | nul
     if (n && isHere) out.push(`The player is addressing ${n.name} (id ${n.id}) directly.`);
   }
   return out;
+}
+
+/** Phase 5c: the world clock, from the engine (the DM never invents the time). */
+export function timeLine(g: Game, now: number): string {
+  const t = g.gameNow(now);
+  const phase = phaseOf(t);
+  return `World time: ${clockText(t)}, ${phase} (${PHASE_LIGHT[phase]}).`;
 }
 
 /** The factions of the region the adventurer stands in, and this adventurer's standing with each. */
@@ -462,7 +470,7 @@ export function buildScene(g: Game, a: Adv, o: SceneOptions): string {
 export function buildPublicScene(g: Game, a: Adv, members: readonly Adv[], pace: Pace): string {
   const h = here(g, a);
   const table = members.length ? members : [a];
-  const out: string[] = ['SCENE (public: what everyone here can see)', ...toneLines(h)];
+  const out: string[] = ['SCENE (public: what everyone here can see)', ...toneLines(h), timeLine(g, h.now)];
   if (h.dPlace !== null) {
     out.push(`Where: below ground in ${g.discoveredPlaces().find((p) => p.id === h.dPlace)?.name ?? 'a dungeon'}.`);
   } else {

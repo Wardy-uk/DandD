@@ -31,6 +31,8 @@ import {
   XP_FOR_LEVEL,
 } from '../rules/tuning.ts';
 import { STATS } from '../rules/types.ts';
+import { CLOCK_SPEED, CLOCK_START_MS, gameTime } from '../rules/clock.ts';
+import type { ClockEpoch } from '../rules/clock.ts';
 import type { Character, DeathMode, Item, Stat } from '../rules/types.ts';
 import { ChunkProofError, generateChunk, patchSites } from '../world/generate.ts';
 import { findPath } from '../world/pathfind.ts';
@@ -285,6 +287,8 @@ export class Game {
   ctx: Ctx;
   seed: number;
   worldCreatedAt: string;
+  /** Phase 5c: the world clock's two epochs (fixed: a restart never shifts the clock). */
+  clockEpoch: ClockEpoch;
   rng: Rng;
   dungeons: Dungeons;
   fights: FightManager;
@@ -349,6 +353,12 @@ export class Game {
     }
     this.seed = Number(world.seed);
     this.worldCreatedAt = world.created_at;
+    // Phase 5c: the world clock's epochs (set by migration 11 for an old world, here for a new one).
+    const ep = db.prepare('SELECT clock_epoch_at, clock_game_ms FROM world WHERE id = 1').get() as { clock_epoch_at: string | null; clock_game_ms: number | null };
+    if (ep.clock_epoch_at === null || ep.clock_game_ms === null) {
+      db.prepare('UPDATE world SET clock_epoch_at = ?, clock_game_ms = ? WHERE id = 1').run(ctx.clock().toISOString(), CLOCK_START_MS);
+      this.clockEpoch = { epochAt: ctx.clock().getTime(), gameMs: CLOCK_START_MS };
+    } else this.clockEpoch = { epochAt: Date.parse(ep.clock_epoch_at), gameMs: Number(ep.clock_game_ms) };
     this.dungeons = new Dungeons(ctx, this.seed);
     for (const r of db.prepare('SELECT cx, cy FROM chunks').all() as Array<{ cx: number; cy: number }>) {
       this.generated.add(chunkKey(r.cx, r.cy));
@@ -1994,6 +2004,16 @@ export class Game {
       by.set(r.adventurer_id, list);
     }
     return [...by].map(([id, points]) => ({ id, points }));
+  }
+
+  /** Phase 5c: game time now (ms from day 1, 00:00), from the fixed epochs and the real clock. */
+  gameNow(realNow: number = this.ctx.clock().getTime()): number {
+    return gameTime(this.clockEpoch, realNow);
+  }
+
+  /** What a client needs to run the clock itself: the epochs and the speed, sent once. */
+  clockView(): { epochAt: string; gameMs: number; speed: number } {
+    return { epochAt: new Date(this.clockEpoch.epochAt).toISOString(), gameMs: this.clockEpoch.gameMs, speed: CLOCK_SPEED };
   }
 
   regions(): Array<{ rx: number; ry: number; name: string; theme: string; danger: number; namedBy: string }> {

@@ -51,6 +51,8 @@ export function gameRouter(ctx: Ctx, game: Game): express.Router {
       living: game.living.publicView(),
       // Phase 4a: factions, with only the holdings someone has found.
       factions: game.factions.publicView(),
+      // Phase 5c: the world clock's epochs and speed, once; the client runs the clock itself.
+      clock: game.clockView(),
     });
   });
 
