@@ -490,6 +490,9 @@ export function FightHud({ store, send, compact }: { store: WorldStore; send: Se
   // first fight by ending two turns without swinging). Keyed to the turn, so a
   // new turn always starts unconfirmed.
   const [confirmEnd, setConfirmEnd] = useState<string | null>(null);
+  // The rarely used actions sit folded under "Other actions" (12 Dec 2026:
+  // Nick found ten equal buttons bewildering, with End turn scrolled away).
+  const [moreOpen, setMoreOpen] = useState(false);
   if (!view) return null;
   const { fight, meId, myTurn } = view;
   const me = fight.combatants.find((c) => c.id === meId);
@@ -522,9 +525,32 @@ export function FightHud({ store, send, compact }: { store: WorldStore; send: Se
     : ui.mode === 'help' ? 'Tap a friend next to you.'
     : ui.mode === 'stabilise' ? 'Tap a downed friend next to you.'
     : ui.mode === 'item' ? 'Tap yourself or a friend next to you.'
-    : myTurn ? (acted ? 'Your action is used. You can still move, then End turn.' : 'One action per turn, and you can move before or after it.') : '';
+    : myTurn && !acted ? 'Pick one action. You can move (tap a lit tile on the map) before or after it.' : '';
   const moveLeft = fight.turn?.move ?? 0;
   const d = (text: string) => <span className="act-desc">{text}</span>;
+  const someoneDown = fight.combatants.some((c) => c.side === 'hero' && c.status === 'down');
+  const stabiliseButton = (
+    <button type="button" className={`act${ui.mode === 'stabilise' ? ' is-on' : ''}`} onClick={() => setUi(ui.mode === 'stabilise' ? { mode: 'move' } : { mode: 'stabilise' })}>
+      Stabilise
+      {d('get a downed friend back up')}
+    </button>
+  );
+  const endTurn = (
+    <button
+      type="button"
+      className={`act act-end${acted ? ' act-primary' : confirmEnd === turnKey ? ' act-warn' : ''}`}
+      onClick={() => {
+        if (!acted && confirmEnd !== turnKey) {
+          setConfirmEnd(turnKey);
+          return;
+        }
+        setConfirmEnd(null);
+        send({ t: 'fight', a: 'end' });
+      }}
+    >
+      {!acted && confirmEnd === turnKey ? 'Skip your action? Tap again' : 'End turn'}
+    </button>
+  );
   return (
     <div className={`fight-hud${compact ? ' is-compact' : ''}`}>
       <div className="turn-strip" aria-label="Turn order">
@@ -543,37 +569,51 @@ export function FightHud({ store, send, compact }: { store: WorldStore; send: Se
           </span>
         ))}
       </div>
-      <p className="turn-line" aria-live="polite">
-        Round {fight.round} ·{' '}
-        {myTurn ? (
-          <strong className="turn-budget">
-            <span className={moveLeft > 0 ? 'budget-on' : 'budget-off'}>Move: {moveLeft > 0 ? `tap a lit tile (${moveLeft} left)` : 'none left'}</span>
-            {' · '}
-            <span className={acted ? 'budget-off' : 'budget-on'}>Action: {acted ? 'used' : 'ready'}</span>
-          </strong>
-        ) : me?.status === 'down' ? (
-          <strong className="danger">You are down. An ally can stabilise you.</strong>
-        ) : me?.status === 'fled' ? (
-          'You got away.'
-        ) : (
-          `${turnC?.name ?? 'Someone'} is acting...`
-        )}
-      </p>
-      {myTurn ? (
+      <div className="turn-head">
+        <p className="turn-line" aria-live="polite">
+          Round {fight.round} ·{' '}
+          {myTurn ? (
+            <strong className="turn-budget">
+              {acted ? (
+                <span className="budget-off">Action: used</span>
+              ) : (
+                <>
+                  <span className="budget-on">Action: ready</span>
+                  {' · '}
+                  <span className={moveLeft > 0 ? 'budget-on' : 'budget-off'}>Move: {moveLeft > 0 ? `${moveLeft} left` : 'none left'}</span>
+                </>
+              )}
+            </strong>
+          ) : me?.status === 'down' ? (
+            <strong className="danger">You are down. An ally can stabilise you.</strong>
+          ) : me?.status === 'fled' ? (
+            'You got away.'
+          ) : (
+            `${turnC?.name ?? 'Someone'} is acting...`
+          )}
+        </p>
+        {myTurn ? endTurn : null}
+      </div>
+      {myTurn && acted ? (
+        <p className="turn-done">
+          Your turn is done: tap <strong>End turn</strong>.
+          {moveLeft > 0 ? <span className="small muted"> You can still reposition first by tapping a lit tile on the map ({moveLeft} left), but you don't have to.</span> : null}
+        </p>
+      ) : null}
+      {myTurn && !acted ? (
         <>
           {prompt ? <p className={ui.mode === 'move' ? 'small muted prompt' : 'prompt prompt-armed'}>{prompt}</p> : null}
           <div className="action-bar">
-            {reachable.length > 0 && !acted ? (
+            {reachable.length > 0 ? (
               reachable.map((t) => (
                 <button key={t.id} type="button" className="act act-primary" onClick={() => attackOne(t)}>
                   Attack {t.name}
-                  {d('uses your action')}
                 </button>
               ))
             ) : (
-              <button type="button" className="act" disabled title={acted ? 'Action used this turn' : 'Nothing in reach: move closer first'}>
-                {acted ? 'Attack' : 'Attack'}
-                {d(acted ? 'action already used' : 'nobody in reach: move closer')}
+              <button type="button" className="act" disabled title="Nothing in reach: move closer first">
+                Attack
+                {d('nobody in reach: move closer')}
               </button>
             )}
             {abilities.map((a) => (
@@ -581,7 +621,7 @@ export function FightHud({ store, send, compact }: { store: WorldStore; send: Se
                 key={a.id}
                 type="button"
                 className={`act act-ability${ui.mode === 'ability' && ui.ability === a.id ? ' is-on' : ''}`}
-                disabled={acted || (me?.uses?.[a.id as keyof typeof me.uses] ?? 0) <= 0}
+                disabled={(me?.uses?.[a.id as keyof typeof me.uses] ?? 0) <= 0}
                 title={a.text}
                 onClick={() => {
                   if (a.target === 'self') send({ t: 'fight', a: 'ability', ability: a.id });
@@ -591,60 +631,54 @@ export function FightHud({ store, send, compact }: { store: WorldStore; send: Se
                 <span>
                   {a.name} <span className="act-uses">{me?.uses?.[a.id as keyof typeof me.uses] ?? 0}</span>
                 </span>
-                {d(`uses your action: ${a.text.split(/(?<=\.)\s/)[0].replace(/\.$/, '').replace(/^./, (ch) => ch.toLowerCase())}`)}
+                {d(a.text.split(/(?<=\.)\s/)[0].replace(/\.$/, ''))}
               </button>
             ))}
-            {items.map((i) => (
-              <button
-                key={i.id}
-                type="button"
-                className={`act${ui.mode === 'item' && ui.item === i.id ? ' is-on' : ''}`}
-                disabled={acted}
-                onClick={() => (i.base === 'potion' ? setUi(ui.mode === 'item' && ui.item === i.id ? { mode: 'move' } : { mode: 'item', item: i.id }) : send({ t: 'fight', a: 'item', item: i.id }))}
-              >
-                {i.base === 'potion' ? i.name.replace(' healing potion', '').replace('Healing potion', 'Potion') : `Draw ${i.name}`}
-                {d(i.base === 'potion' ? 'uses your action: drink, or give to a friend' : 'uses your action: swap weapons')}
-              </button>
-            ))}
-            <button type="button" className="act" disabled={acted} onClick={() => send({ t: 'fight', a: 'dash' })}>
-              Dash
-              {d(`uses your action to move further (+${store.sheet?.derived?.speed ?? 6})`)}
-            </button>
-            <button type="button" className="act" disabled={acted} onClick={() => send({ t: 'fight', a: 'hide' })}>
-              Hide
-              {d('uses your action: if it works, your next attack has advantage')}
-            </button>
-            <button type="button" className="act" disabled={acted} onClick={() => send({ t: 'fight', a: 'brace' })}>
-              Brace
-              {d('uses your action: +2 Guard until your next turn')}
-            </button>
-            <button type="button" className={`act${ui.mode === 'help' ? ' is-on' : ''}`} disabled={acted} onClick={() => setUi(ui.mode === 'help' ? { mode: 'move' } : { mode: 'help' })}>
-              Help
-              {d('uses your action: a friend next to you attacks with advantage')}
-            </button>
-            <button type="button" className={`act${ui.mode === 'stabilise' ? ' is-on' : ''}`} disabled={acted || !fight.combatants.some((c) => c.side === 'hero' && c.status === 'down')} onClick={() => setUi(ui.mode === 'stabilise' ? { mode: 'move' } : { mode: 'stabilise' })}>
-              Stabilise
-              {d('uses your action: get a downed friend back up')}
-            </button>
-            <button type="button" className="act act-warn" disabled={acted} onClick={() => send({ t: 'fight', a: 'flee' })}>
-              Flee
-              {d('uses your action: run (a check if foes are close)')}
-            </button>
-            <button
-              type="button"
-              className={`act act-end${!acted && confirmEnd === turnKey ? ' act-warn' : ''}`}
-              onClick={() => {
-                if (!acted && confirmEnd !== turnKey) {
-                  setConfirmEnd(turnKey);
-                  return;
-                }
-                setConfirmEnd(null);
-                send({ t: 'fight', a: 'end' });
-              }}
-            >
-              {!acted && confirmEnd === turnKey ? 'Skip your action? Tap again' : 'End turn'}
-            </button>
+            {items
+              .filter((i) => i.base === 'potion')
+              .map((i) => (
+                <button key={i.id} type="button" className={`act${ui.mode === 'item' && ui.item === i.id ? ' is-on' : ''}`} onClick={() => setUi(ui.mode === 'item' && ui.item === i.id ? { mode: 'move' } : { mode: 'item', item: i.id })}>
+                  {i.name.replace(' healing potion', '').replace('Healing potion', 'Potion')}
+                  {d('drink, or give to a friend')}
+                </button>
+              ))}
+            {someoneDown ? stabiliseButton : null}
           </div>
+          <button type="button" className="button button-quiet small more-toggle" aria-expanded={moreOpen} onClick={() => setMoreOpen((v) => !v)}>
+            {moreOpen ? 'Fewer actions ▴' : 'Other actions ▾'}
+          </button>
+          {moreOpen ? (
+            <div className="action-bar action-more">
+              {items
+                .filter((i) => i.base !== 'potion')
+                .map((i) => (
+                  <button key={i.id} type="button" className="act" onClick={() => send({ t: 'fight', a: 'item', item: i.id })}>
+                    Draw {i.name}
+                    {d('swap weapons')}
+                  </button>
+                ))}
+              <button type="button" className="act" onClick={() => send({ t: 'fight', a: 'dash' })}>
+                Dash
+                {d(`move further this turn (+${store.sheet?.derived?.speed ?? 6})`)}
+              </button>
+              <button type="button" className="act" onClick={() => send({ t: 'fight', a: 'hide' })}>
+                Hide
+                {d('if it works, your next attack has advantage')}
+              </button>
+              <button type="button" className="act" onClick={() => send({ t: 'fight', a: 'brace' })}>
+                Brace
+                {d('+2 Guard until your next turn')}
+              </button>
+              <button type="button" className={`act${ui.mode === 'help' ? ' is-on' : ''}`} onClick={() => setUi(ui.mode === 'help' ? { mode: 'move' } : { mode: 'help' })}>
+                Help
+                {d('a friend next to you attacks with advantage')}
+              </button>
+              <button type="button" className="act act-warn" onClick={() => send({ t: 'fight', a: 'flee' })}>
+                Flee
+                {d('run (a check if foes are close)')}
+              </button>
+            </div>
+          ) : null}
         </>
       ) : null}
       <div className="round-log" aria-label="Round log">
