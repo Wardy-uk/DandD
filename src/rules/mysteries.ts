@@ -179,7 +179,7 @@ export function validateSeed(raw: unknown, c: SeedCands, clean: (s: unknown, max
   const n = (v: unknown): number => (typeof v === 'number' && Number.isInteger(v) ? v : Number.NaN);
 
   // The settlement.
-  const settlementId = s(r.settlement_id);
+  const settlementId = s(r.settlement_id).replace(/^place:/, '');
   const town = c.settlements.get(settlementId);
   if (!town) bad('bad_settlement');
   else if (town.start) bad('start_town');
@@ -235,6 +235,8 @@ export function validateSeed(raw: unknown, c: SeedCands, clean: (s: unknown, max
       if (!threadKeys.has(k)) return (bad('unknown_thread', at), null);
       return { k: 'thread', key: k };
     }
+    // Live, 12 Dec 2026: a hook about the settlement by its bare id was likely the unknown_npc refusal; a bare place id is that place.
+    if (c.places.has(t)) return { k: 'place', id: t };
     return npcRef(t, at);
   };
 
