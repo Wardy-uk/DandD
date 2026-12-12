@@ -15,8 +15,8 @@ For the next Claude session on Quest. Start fresh. Written 12 Dec 2026 after 5c 
 
 | What | State |
 |---|---|
-| Repo | Wardy-uk/DandD `main` = 4211b88: PR #6 (phase 5c) and PR #7 (fight HUD clarity: End turn beside the turn line, spent actions hidden, rare actions folded), both merged by Nick. This handoff is on branch `journal-5d` (from 4211b88), in the worktree `C:\Users\NickW\Claude\DandD-5d`; the usual clone `C:\Users\NickW\Claude\DandD-v2` is on `main` at 4211b88. |
-| Live | pi-apps `/quest/`, schema 11, deployed 12 Dec 12:12 from `main` 4211b88 (5c plus the fight HUD; client bundle `index-Ca4kqHZE.js`). 631 tests. Backup before it: `quest-2026-12-12_1212.db`. |
+| Repo | Wardy-uk/DandD `main` = 1778ccb: PR #6 (phase 5c), PR #7 (fight HUD clarity: End turn beside the turn line, spent actions hidden, rare actions folded) and PR #8 (seed prompt tightened), all merged by Nick. This handoff is on branch `journal-5d` (from 1778ccb), in the worktree `C:\Users\NickW\Claude\DandD-5d`; the usual clone `C:\Users\NickW\Claude\DandD-v2` is on `main` at 1778ccb. |
+| Live | pi-apps `/quest/`, schema 11, deployed 12 Dec 13:46 from `main` 1778ccb (5c, the fight HUD and the seed prompt; client bundle `index-Ca4kqHZE.js`, unchanged since 12:12). 632 tests. Backup before it: `quest-2026-12-12_1346.db`. |
 | Mysteries | Mystery 1 in Duncote (`0_0_s1`), 5 stages, 4 threads, 2 escalation steps; first contact EMPTY (reset after the check players): Wardy's first arrival in Duncote starts its escalation clock. Mystery 2 in `0_-1_s1` (region 0,-1, north), seeded at 11:44 when an adventurer first entered that region. |
 | Players | Nick only (Wardy, adventurer 3). Check players 18 to 20 removed. |
 | Backups | pi5 `/mnt/data/backups/quest/`: `quest-2026-12-12_1133.db` (before 5c), `_1140.db` (before the fix redeploy). |
@@ -45,6 +45,8 @@ For the next Claude session on Quest. Start fresh. Written 12 Dec 2026 after 5c 
 ## Lessons from 5c (do not repeat)
 
 - **A validator limit the model must meet goes in the prompt as an exact number.** The first live seed was refused for keys over 12 characters while the prompt only said "short", costing a paid retry. Test a value at the limit.
+- **Admin API auth** is the header `x-quest-admin-token` (not a Bearer token): read the token on pi5 from `/mnt/data/nuero/backend/.env` into a variable, never print it.
+- **Deploy tarball:** build it with a relative path in the repo (`tar czf quest-update.tgz ...`); a `C:\...` path (such as `$TEMP`) makes Git Bash tar treat `C:` as a remote host. Delete the tarball after.
 - **Invites:** `POST /admin/invites` returns the token inside `link`, not as a field. A failed parse still CREATES the invites: list them afterwards (`GET /admin/invites`, note) and revoke stray open ones (`DELETE /admin/invites/:id`).
 - **Check players leave traces:** their mystery progress rows stay counted in the admin "adventurers per stage" (cosmetic), and their first contact starts escalation unless reset (`node scripts/deploy/mystery-check.mjs recount <id>` after removing them).
 - **After a builder edits through a script, scan for control bytes and CRLF** (one put raw bytes into `mysteries.ts`; it caught and fixed them itself).
@@ -68,6 +70,6 @@ Ask them in that order; stop after each answer; record answers in the spec under
 - Schema is 11; migrations additive or rehearsed on a live backup copy (`rehearse.ts` pattern: copy, open, `migrate`, compare row counts and column content).
 - What now is recomputed about once a second per online adventurer: keep journal and scene building out of that tick.
 - DM budget: a normal DM turn is ~8,700 prompt tokens by the 5c builder's method (tool JSON counted in full; 5b's ~8,038 was a different count). The journal is player-side; if annotations reach the DM, measure before and after.
-- **Both live seeds were refused on the first attempt** (mystery 1: keys over 12 characters, since fixed; mystery 2: `unknown_npc@hook`) and passed on the retry. Every refusal is a paid call: read the refusal codes in `GET /admin/mysteries` and tighten the seed prompt where the model keeps missing (codes and counts only, SPOILER RULE).
+- **Both live seeds were refused on the first attempt** (mystery 1: keys over 12 characters, fixed in 2186a70; mystery 2: `unknown_npc@hook`) and passed on the retry, about $0.10 a refusal. PR #8 (deployed 13:46) then made the prompt state every ref form and hard limit the validator checks, and the validator accept a bare known place id (the likely `unknown_npc@hook` cause: the settlement listed by bare id; raw responses are not stored, so it is inferred). **Watch the next seed** (the first time anyone enters a new region): `GET /admin/mysteries` gives each region's `attempts` (count, ok, cost, recent codes). If it is still refused first time, tighten where the codes point (codes and counts only, SPOILER RULE).
 - Open from 5c, not done (Nick knows): arcs made from a mystery's concrete jobs, a What now line for threads, a second Opus "expansion" call. Not 5d unless Nick asks.
 - Known from 5b: a "who is here?" look-around can still run long; the scene panel (question 1) may answer it on screen instead.
