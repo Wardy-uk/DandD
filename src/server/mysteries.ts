@@ -950,10 +950,12 @@ export class Mysteries {
           const harms = db.prepare('SELECT step_idx, kind, applied_at, skipped, undone_at FROM mystery_harms WHERE mystery_id = ? ORDER BY step_idx').all(m.id) as Array<Record<string, unknown>>;
           const next = this.nextStep(m);
           const threads = db.prepare('SELECT COUNT(*) AS n FROM mystery_threads WHERE mystery_id = ?').get(m.id) as { n: number };
+          const town = this.game.placeInfo(m.placeId);
           return {
             id: m.id,
             status: m.status,
             settlementId: m.placeId,
+            settlementAt: town ? { x: town.x, y: town.y } : null,
             seededAt: m.seededAt,
             model: m.model,
             stages: m.seed.final,
