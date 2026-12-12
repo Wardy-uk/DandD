@@ -246,6 +246,25 @@ export interface KnowledgeLine {
   fresh: boolean;
 }
 
+/** Phase 5c: one open question, from this adventurer's own rows only (no stages, no gates, no truth). */
+export interface ThreadView {
+  id: number;
+  question: string;
+  origin: string | null;
+  at: string;
+  answered: { at: string; text: string } | null;
+  found: Array<{ id: number; text: string; source: string; at: string }>;
+  nowhere: Array<{ id: number; text: string; by: string; at: string }>;
+  guesses: Array<{ id: number; text: string; source: string; at: string }>;
+}
+
+/** Phase 5c: the world clock's epochs and speed, sent once with the world; the client runs the clock itself. */
+export interface ClockView {
+  epochAt: string;
+  gameMs: number;
+  speed: number;
+}
+
 export interface TradeSide {
   advId: number;
   name: string | null;
@@ -426,6 +445,10 @@ export class WorldStore {
   whatNowFor: number | null = null;
   /** Phase 5b: What you know for my adventurer, and how many lines are new since they last opened it. */
   knowledge: KnowledgeLine[] = [];
+  /** Phase 5c: my adventurer's open questions. */
+  threads: ThreadView[] = [];
+  /** Phase 5c: the world clock (null until the world is loaded). */
+  clock: ClockView | null = null;
   knowledgeFresh = 0;
   knowledgeFor: number | null = null;
   factions: FactionView[] = [];
@@ -494,6 +517,7 @@ export class WorldStore {
       npcs?: Npc[];
       living?: { bands: BandView[]; raided: RaidedView[] };
       factions?: FactionView[];
+      clock?: ClockView;
     }>('GET', 'world');
     if (r.status !== 200 || !r.data) return false;
     this.me = r.data.you;
@@ -512,6 +536,7 @@ export class WorldStore {
     this.bands = r.data.living?.bands ?? [];
     this.raided = r.data.living?.raided ?? [];
     this.factions = r.data.factions ?? [];
+    this.clock = r.data.clock ?? null;
     // Only ever one of this player's own adventurers.
     if (this.myAdvId !== null && this.advs.get(this.myAdvId)?.playerId !== this.me?.id) this.myAdvId = null;
     const me = this.myAdventurer();
@@ -590,9 +615,10 @@ export class WorldStore {
     const id = this.myAdvId;
     if (id === null) return;
     this.knowledgeFor = id;
-    const r = await api<{ lines: KnowledgeLine[]; fresh: number }>('GET', `adventurers/${id}/knowledge`);
+    const r = await api<{ lines: KnowledgeLine[]; threads?: ThreadView[]; fresh: number }>('GET', `adventurers/${id}/knowledge`);
     if (r.status === 200 && r.data && this.myAdvId === id) {
       this.knowledge = r.data.lines;
+      this.threads = r.data.threads ?? [];
       this.knowledgeFresh = r.data.fresh;
       this.changed();
     }
