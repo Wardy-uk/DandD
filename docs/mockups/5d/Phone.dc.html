@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<title>Quest phone: chat-first layout</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#111318}
+.b{min-height:44px;padding:0 12px;font:600 14px/1 Inter,system-ui,sans-serif;border-radius:6px;cursor:pointer;color:#e9e6df;background:transparent;border:1px solid #2a2f3a;display:inline-flex;align-items:center;gap:6px}
+.badge{min-width:20px;height:20px;padding:0 6px;box-sizing:border-box;border-radius:10px;background:#e0a44a;color:#1a1408;font:700 12px/20px Inter,sans-serif;text-align:center}
+.p{margin:0 0 10px;font:500 18px/1.45 'Cormorant Garamond',serif;color:#ece7dc}
+.wn{display:flex;align-items:center;gap:8px;padding:4px 0}
+.wt{margin:0;font:600 14px/1.25 Inter,sans-serif;color:#efe9dc}
+.wm{margin:0;font:400 12px/1.3 Inter,sans-serif;color:#a7a39a}
+</style>
+</helmet>
+<div style="width:390px;height:844px;display:flex;flex-direction:column;background:#111318;color:#e9e6df;font:15px/1.5 Inter,system-ui,sans-serif;overflow:hidden">
+<header style="height:52px;flex:none;display:flex;align-items:center;gap:8px;padding:0 10px;border-bottom:1px solid #2a2f3a;background:#1a1d24">
+<span style="font:700 20px/1 'Cormorant Garamond',serif;letter-spacing:0.14em">QUEST</span>
+<span style="display:inline-flex;border:1px solid #2a2f3a;border-radius:6px;overflow:hidden;margin-left:auto">
+<button style="min-height:40px;padding:0 12px;font:600 14px Inter,sans-serif;border:0;background:#e0a44a;color:#1a1408">Map</button>
+<button style="min-height:40px;padding:0 12px;font:600 14px Inter,sans-serif;border:0;background:transparent;color:#a7a39a">Chart</button>
+</span>
+</header>
+
+<section aria-label="Wardy" style="flex:none;padding:8px 12px;background:#1a1d24;border-bottom:1px solid #2a2f3a;display:flex;flex-direction:column;gap:6px">
+<div style="display:flex;align-items:center;gap:10px">
+<h2 style="margin:0;font:700 21px/1 'Cormorant Garamond',serif;color:#e0a44a">Wardy</h2>
+<div style="flex:1;position:relative;height:16px;border-radius:8px;background:#2a1414;overflow:hidden" role="img" aria-label="4 of 18 hit points">
+<div style="width:22%;height:100%;background:#c0483a"></div>
+<span style="position:absolute;inset:0;text-align:center;font:700 11px/16px Inter,sans-serif;color:#fff">4 / 18 HP</span>
+</div>
+<button class="b">Journal <span class="badge">3</span></button>
+<button class="b" aria-label="More: sheet, rest, the place's services" style="padding:0 10px">
+<svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><circle cx="3" cy="9" r="1.8" fill="#e9e6df"></circle><circle cx="9" cy="9" r="1.8" fill="#e9e6df"></circle><circle cx="15" cy="9" r="1.8" fill="#e9e6df"></circle></svg>
+</button>
+</div>
+<p style="margin:0;font-size:13px;line-height:1.3;color:#c9c4b8">Marshby · <b style="color:#efe9dc">23:18 · Night</b> · Tamsin Reed and two locals here</p>
+</section>
+
+<div style="flex:none;height:190px;position:relative;background:#0b0d11;overflow:hidden;border-bottom:1px solid #2a2f3a">
+<svg width="390" height="190" viewBox="0 0 390 190" aria-hidden="true" style="display:block">
+<defs>
+<pattern id="pg" width="32" height="32" patternUnits="userSpaceOnUse"><rect width="32" height="32" fill="#1f2c1c"></rect><path d="M32 0H0V32" fill="none" stroke="#1b2719" stroke-width="1"></path></pattern>
+<radialGradient id="pfog" cx="50%" cy="50%" r="70%"><stop offset="50%" stop-color="#0b0d11" stop-opacity="0"></stop><stop offset="100%" stop-color="#0b0d11" stop-opacity="0.9"></stop></radialGradient>
+</defs>
+<rect width="390" height="190" fill="url(#pg)"></rect>
+<g fill="#16241a"><circle cx="40" cy="40" r="40"></circle><circle cx="340" cy="150" r="36"></circle></g>
+<path d="M0 140 C90 125 130 170 210 168 S320 180 390 172" fill="none" stroke="#1d3c4c" stroke-width="16"></path>
+<g fill="#4a4033" stroke="#0b0d11" stroke-width="2"><rect x="160" y="78" width="26" height="20"></rect><rect x="196" y="72" width="22" height="26"></rect></g>
+<g fill="#605849" stroke="#0b0d11" stroke-width="2"><rect x="232" y="50" width="12" height="48"></rect><path d="M228 50 L238 36 L248 50 Z"></path></g>
+<text x="150" y="66" fill="#efe9dc" font-family="Cormorant Garamond, serif" font-size="16" font-weight="700">Marshby</text>
+<circle cx="196" cy="116" r="9" fill="#e0a44a" stroke="#1a1408" stroke-width="3"></circle>
+<rect width="390" height="190" fill="url(#pfog)"></rect>
+</svg>
+<button aria-label="Open the map full screen" style="position:absolute;right:8px;top:8px;width:44px;height:44px;color:#e9e6df;background:rgba(26,29,36,.92);border:1px solid #2a2f3a;border-radius:8px;display:flex;align-items:center;justify-content:center">
+<svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true" fill="none" stroke="#e9e6df" stroke-width="2" stroke-linecap="round"><path d="M11 2h5v5M7 16H2v-5M16 2l-6 6M2 16l6-6"></path></svg>
+</button>
+</div>
+
+<section aria-label="Story" style="flex:1;min-height:0;overflow:hidden;padding:12px 14px 0;display:flex;flex-direction:column;justify-content:flex-end;background:#15171d">
+<p class="p">The bell in the tower rings once. Then again. No light shows in the tower, and no one comes out to see.</p>
+<p class="p">A woman stands in the inn doorway with a cloth pressed to her side. "Don't stand in the road," she says. "Not when it rings."</p>
+<div style="margin:0 0 10px;padding:4px 0;border-top:1px solid #6b5426;border-bottom:1px solid #6b5426;display:flex;align-items:center;gap:8px">
+<p style="margin:0;flex:1;font:500 13px/1.35 Inter,sans-serif;color:#e0a44a">New in your journal: 2 questions</p>
+<button class="b" style="min-height:44px">Open</button>
+</div>
+</section>
+
+<section aria-label="What now" style="flex:none;padding:6px 12px;background:#211c14;border-top:1px solid #6b5426">
+<div class="wn">
+<div style="flex:1;min-width:0"><p class="wt">Search the mill by the river</p><p class="wm">about 6 E · step 2 of 4</p></div>
+<button class="b" style="background:#e0a44a;color:#1a1408;border-color:#e0a44a">Go</button>
+</div>
+<div class="wn" style="border-top:1px solid #3a3326">
+<div style="flex:1;min-width:0"><p class="wt">Ask at the inn about Rowan</p><p class="wm">here</p></div>
+<button class="b">Go</button>
+</div>
+</section>
+
+<div style="flex:none;display:flex;gap:8px;padding:8px 10px 12px;background:#15171d;border-top:1px solid #2a2f3a">
+<label for="psay" style="position:absolute;left:-9999px">Say or do anything</label>
+<input id="psay" placeholder="Say or do anything" style="flex:1;min-width:0;min-height:48px;padding:0 12px;box-sizing:border-box;font:400 16px Inter,sans-serif;color:#e9e6df;background:#1a1d24;border:1px solid #2a2f3a;border-radius:8px">
+<button style="min-height:48px;padding:0 16px;font:600 16px Inter,sans-serif;color:#1a1408;background:#e0a44a;border:0;border-radius:8px">Send</button>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>
