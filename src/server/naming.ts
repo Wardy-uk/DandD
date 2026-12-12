@@ -271,7 +271,7 @@ export class Naming {
       else db.prepare("UPDATE region_lore SET status = 'named', updated_at = ? WHERE rx = ? AND ry = ?").run(nowIso, rx, ry);
       if (out.leads.length) {
         // Template leads nobody has heard yet make way for the real ones.
-        db.prepare("UPDATE leads SET retired_at = ? WHERE rx = ? AND ry = ? AND source = 'template' AND retired_at IS NULL AND id NOT IN (SELECT lead_id FROM leads_heard)").run(nowIso, rx, ry);
+        db.prepare("UPDATE leads SET retired_at = ? WHERE rx = ? AND ry = ? AND source = 'template' AND retired_at IS NULL AND id NOT IN (SELECT lead_id FROM knowledge WHERE lead_id IS NOT NULL)").run(nowIso, rx, ry);
         const ins = db.prepare("INSERT INTO leads (rx, ry, place_id, text, source, created_at) VALUES (?, ?, ?, ?, 'dm', ?)");
         for (const l of out.leads) ins.run(rx, ry, l.placeId, l.text, nowIso);
       }

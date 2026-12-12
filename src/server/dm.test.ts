@@ -185,7 +185,7 @@ describe('a DM turn: the tool loop', () => {
       assert.match(content[1].text, /^SCENE/);
       assert.match(content[2].text, /^<player_input speaker="Ada">What is that smoke\?<\/player_input>$/);
       assert.deepEqual(p.tool_choice, { type: 'auto' });
-      assert.equal((p.tools ?? []).length, 12, 'seven tools from phase 3, happening (3b), rest and drink_potion (7 Dec 2026), arc_beat (4a), gather (11 Dec 2026)');
+      assert.equal((p.tools ?? []).length, 14, 'seven tools from phase 3, happening (3b), rest and drink_potion (7 Dec 2026), arc_beat (4a), gather (11 Dec 2026), record_fact and note_knowledge (5b)');
       assert.equal(lines(t.game, t.a).at(-1)?.text, 'Rain on the thatch.');
     } finally {
       t.env.cleanup();
@@ -572,14 +572,17 @@ describe('NPCs: fights, deaths, wanted, replacements', () => {
     }
   });
 
-  test('NPCs keep short notes about each adventurer, capped', () => {
+  test('NPCs keep short memories of each adventurer, never capped in storage (phase 5b: memory facts)', () => {
     const t = setup([], false);
     try {
       const n = t.npcs[0];
       for (let i = 0; i < 12; i++) t.game.npcs.remember(n.id, t.a.id, `note ${i} ${'x'.repeat(300)}`, 'warmer');
       const rel = t.game.npcs.relation(n.id, t.a.id);
-      assert.equal(rel.notes.length, 8);
-      assert.ok(rel.notes.every((x) => x.length <= 160));
+      const mem = t.game.knowledge.memories(n.id, t.a.id);
+      assert.equal(mem.length, 12, 'all twelve kept (the old list dropped the oldest past 8)');
+      assert.ok(mem.every((x) => x.text.length <= 160));
+      assert.deepEqual(mem.map((x) => x.text.split(' ')[1]), ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11'], 'in order');
+      assert.ok(mem.every((x) => x.kind === 'memory' && x.aboutAdv === t.a.id));
       assert.equal(rel.disposition, 3, 'clamped to +3');
       assert.equal(t.game.npcs.relation(n.id, 999).disposition, 0);
     } finally {

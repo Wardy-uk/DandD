@@ -122,10 +122,10 @@ export class SiteManager {
     const rx = regionOfTile(p.x);
     const ry = regionOfTile(p.y);
     this.game.naming.ensureLore(rx, ry);
-    const heard = new Set((this.game.ctx.db.prepare('SELECT lead_id FROM leads_heard WHERE adventurer_id = ?').all(a.id) as Array<{ lead_id: number }>).map((r) => r.lead_id));
+    const heard = this.game.knowledge.heardLeadIds(a.id);
     const lead = this.game.naming.leadsNear(rx, ry).find((l) => !heard.has(l.id));
     if (!lead) return null;
-    this.game.ctx.db.prepare('INSERT OR IGNORE INTO leads_heard (adventurer_id, lead_id, heard_at, from_npc) VALUES (?, ?, ?, NULL)').run(a.id, lead.id, this.game.ctx.clock().toISOString());
+    this.game.knowledge.hearLead(a.id, lead.id, null);
     this.game.emit({ to: 'player', playerId: a.playerId, msg: { t: 'leads', advId: a.id, leads: this.game.dm.leadsOf(a.id) } });
     // Phase 4a: a lore site's lead can be taken up as an arc.
     this.game.arcs.offer(a, { k: 'lead', placeId: lead.placeId, giverNpcId: null, leadId: lead.id });

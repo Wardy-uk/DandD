@@ -44,7 +44,6 @@ export interface Npc {
 
 export interface Relation {
   disposition: number;
-  notes: string[];
   lastMet: string | null;
   rewardAt: string | null;
 }
@@ -59,7 +58,7 @@ export interface WantedRow {
   clearsAt: string;
 }
 
-export const MAX_NOTES = 8;
+/** Phase 5b: a memory is never capped in storage; only this long. */
 export const MAX_NOTE_CHARS = 160;
 
 interface NpcRow {
@@ -257,7 +256,10 @@ export class NpcManager {
   pruneRoadFolk(npcId: number | null = null): number {
     const where = npcId === null ? '' : ' AND id = ?';
     const r = this.game.ctx.db
-      .prepare(`DELETE FROM npcs WHERE place_id IS NULL${where} AND NOT EXISTS (SELECT 1 FROM npc_relations WHERE npc_id = npcs.id) AND NOT EXISTS (SELECT 1 FROM discounts WHERE npc_id = npcs.id)`)
+      .prepare(
+        `DELETE FROM npcs WHERE place_id IS NULL${where} AND NOT EXISTS (SELECT 1 FROM npc_relations WHERE npc_id = npcs.id) AND NOT EXISTS (SELECT 1 FROM discounts WHERE npc_id = npcs.id)
+         AND NOT EXISTS (SELECT 1 FROM knowledge WHERE source_npc_id = npcs.id) AND NOT EXISTS (SELECT 1 FROM facts WHERE subject_kind = 'npc' AND subject_ref = CAST(npcs.id AS TEXT))`,
+      )
       .run(...(npcId === null ? [] : [npcId]));
     return Number(r.changes);
   }
@@ -377,32 +379,31 @@ export class NpcManager {
   // What each NPC remembers about each adventurer.
 
   relation(npcId: number, advId: number): Relation {
-    const r = this.game.ctx.db.prepare('SELECT disposition, notes, last_met, reward_at FROM npc_relations WHERE npc_id = ? AND adventurer_id = ?').get(npcId, advId) as
-      | { disposition: number; notes: string; last_met: string | null; reward_at: string | null }
+    const r = this.game.ctx.db.prepare('SELECT disposition, last_met, reward_at FROM npc_relations WHERE npc_id = ? AND adventurer_id = ?').get(npcId, advId) as
+      | { disposition: number; last_met: string | null; reward_at: string | null }
       | undefined;
-    if (!r) return { disposition: 0, notes: [], lastMet: null, rewardAt: null };
-    let notes: string[] = [];
-    try {
-      notes = JSON.parse(r.notes) as string[];
-    } catch {
-      notes = [];
-    }
-    return { disposition: r.disposition, notes, lastMet: r.last_met, rewardAt: r.reward_at };
+    if (!r) return { disposition: 0, lastMet: null, rewardAt: null };
+    return { disposition: r.disposition, lastMet: r.last_met, rewardAt: r.reward_at };
   }
 
   private saveRelation(npcId: number, advId: number, rel: Relation): void {
     this.game.ctx.db
       .prepare(
-        `INSERT INTO npc_relations (npc_id, adventurer_id, disposition, notes, last_met, reward_at) VALUES (?, ?, ?, ?, ?, ?)
-         ON CONFLICT(npc_id, adventurer_id) DO UPDATE SET disposition = excluded.disposition, notes = excluded.notes, last_met = excluded.last_met, reward_at = excluded.reward_at`,
+        `INSERT INTO npc_relations (npc_id, adventurer_id, disposition, last_met, reward_at) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(npc_id, adventurer_id) DO UPDATE SET disposition = excluded.disposition, last_met = excluded.last_met, reward_at = excluded.reward_at`,
       )
-      .run(npcId, advId, Math.max(-3, Math.min(3, rel.disposition)), JSON.stringify(rel.notes), rel.lastMet, rel.rewardAt);
+      .run(npcId, advId, Math.max(-3, Math.min(3, rel.disposition)), rel.lastMet, rel.rewardAt);
   }
 
-  /** A note the NPC keeps (capped length and count, oldest dropped) and a nudge to how they feel (one step at most). */
-  remember(npcId: number, advId: number, note: string, mood: 'warmer' | 'colder' | 'same'): Relation {
+  /**
+   * Something the NPC keeps about this adventurer (phase 5b: a memory fact,
+   * appended, never capped or dropped; the old notes list is no longer used)
+   * and a nudge to how they feel (one step at most). `source` says whose
+   * words the memory is: the DM's, or the engine's own.
+   */
+  remember(npcId: number, advId: number, note: string, mood: 'warmer' | 'colder' | 'same', source: 'dm' | 'engine' = 'engine'): Relation {
     const rel = this.relation(npcId, advId);
-    rel.notes = [...rel.notes, note.slice(0, MAX_NOTE_CHARS)].slice(-MAX_NOTES);
+    this.game.knowledge.remember(npcId, advId, note.slice(0, MAX_NOTE_CHARS), source);
     rel.disposition += mood === 'warmer' ? 1 : mood === 'colder' ? -1 : 0;
     rel.lastMet = this.now().toISOString();
     this.saveRelation(npcId, advId, rel);
@@ -508,6 +509,8 @@ export class NpcManager {
     const n = this.get(npcId);
     if (!n || !n.alive) return;
     this.game.ctx.db.prepare('UPDATE npcs SET alive = 0, died_at = ?, killed_by = ? WHERE id = ?').run(this.now().toISOString(), byAdvId, npcId);
+    // Phase 5b: a death is canon (engine words): the DM is shown it, and a claim that they live is refused citing it.
+    this.game.knowledge.addFact({ kind: 'canon', subject: { kind: 'npc', ref: String(n.id) }, text: `${n.name} the ${npcLabel(n)} is dead.`, source: 'engine' });
     // Phase 3b: a killing is news.
     const killer = byAdvId === null ? null : this.game.adv(byAdvId);
     const place = n.placeId ? this.game.placeInfo(n.placeId) : null;

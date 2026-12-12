@@ -176,6 +176,8 @@ export class HappeningManager {
     }
     this.tell(a, null);
     this.open.delete(h.id);
+    // Phase 5b: a happening done is something just finished: the next DM turn is a hook turn.
+    dm.justFinished([a.id], false);
     return { ok: true, outcome: out };
   }
 

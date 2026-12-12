@@ -81,6 +81,7 @@ import { WorldTick } from './worldtick.ts';
 import { Recaps } from './recap.ts';
 import { Walks } from './walks.ts';
 import { WhatNow } from './whatnow.ts';
+import { Knowledge } from './knowledge.ts';
 import { standingTier } from '../rules/factions.ts';
 
 export const MAX_ADVENTURERS = 3;
@@ -314,6 +315,8 @@ export class Game {
   /** Phase 5a: Go walks the whole way (stopping for trouble), and the "What now?" list. */
   walks: Walks;
   whatNow: WhatNow;
+  /** Phase 5b: world truth (facts) and what each adventurer believes (knowledge). */
+  knowledge: Knowledge;
   hooks: GameHooks = { enterRegion: [], arrive: [], fightEnd: [] };
   private generated = new Set<string>();
   private chunks = new Map<string, ChunkState>();
@@ -373,6 +376,7 @@ export class Game {
     this.jobs = new JobManager(this);
     this.walks = new Walks(this);
     this.whatNow = new WhatNow(this);
+    this.knowledge = new Knowledge(this);
     this.ai = new Ai(ctx, options.aiTransport ?? null);
     this.chronicle = new Chronicle(this);
     this.factions = new Factions(this);
