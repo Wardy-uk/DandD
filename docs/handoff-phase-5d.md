@@ -15,9 +15,8 @@ For the next Claude session on Quest. Start fresh. Written 12 Dec 2026 after 5c 
 
 | What | State |
 |---|---|
-| Repo | Wardy-uk/DandD `main` = 46cdfcf (PR #6, phase 5c, merged by Nick). This handoff is on branch `journal-5d`, in the worktree `C:\Users\NickW\Claude\DandD-5d`. |
-| The usual clone | `C:\Users\NickW\Claude\DandD-v2` was switched (not by the 5c session) to a branch `fight-hud-clarity` cut from the OLD 5a main (baf4c95) with uncommitted changes in `src/client/game/panels.tsx` and `styles.css`. Not ours: ask Nick before touching it; it will conflict with 5b and 5c if built on as it is. |
-| Live | pi-apps `/quest/`, schema 11, deployed 12 Dec 11:40 from 2186a70 (= `main` without the merge commit). 631 tests. |
+| Repo | Wardy-uk/DandD `main` = 4211b88: PR #6 (phase 5c) and PR #7 (fight HUD clarity: End turn beside the turn line, spent actions hidden, rare actions folded), both merged by Nick. This handoff is on branch `journal-5d` (from 4211b88), in the worktree `C:\Users\NickW\Claude\DandD-5d`; the usual clone `C:\Users\NickW\Claude\DandD-v2` is on `main` at 4211b88. |
+| Live | pi-apps `/quest/`, schema 11, deployed 12 Dec 11:40 from 2186a70 (5c). PR #7 is merged but NOT deployed (live client bundle `index-CVcz_h3L.js`, a `main` build gives `index-Ca4kqHZE.js`): it goes live with the next deploy unless Nick wants it out sooner. 631 tests at 5c. |
 | Mystery | ONE active: mystery 1 in Duncote (`0_0_s1`), 5 stages, 4 threads, 2 escalation steps. First contact is EMPTY (reset after the check players): Wardy's first arrival in Duncote starts the escalation clock. |
 | Players | Nick only (Wardy, adventurer 3). Check players 18 to 20 removed. |
 | Backups | pi5 `/mnt/data/backups/quest/`: `quest-2026-12-12_1133.db` (before 5c), `_1140.db` (before the fix redeploy). |
@@ -49,7 +48,7 @@ For the next Claude session on Quest. Start fresh. Written 12 Dec 2026 after 5c 
 - **Invites:** `POST /admin/invites` returns the token inside `link`, not as a field. A failed parse still CREATES the invites: list them afterwards (`GET /admin/invites`, note) and revoke stray open ones (`DELETE /admin/invites/:id`).
 - **Check players leave traces:** their mystery progress rows stay counted in the admin "adventurers per stage" (cosmetic), and their first contact starts escalation unless reset (`node scripts/deploy/mystery-check.mjs recount <id>` after removing them).
 - **After a builder edits through a script, scan for control bytes and CRLF** (one put raw bytes into `mysteries.ts`; it caught and fixed them itself).
-- **Check `git status` and the branch before working**: the usual clone was switched to another branch with uncommitted work during the 5c session. Use a worktree off `origin/main`.
+- **Check `git status` and the branch before working**: during the 5c session the usual clone was switched to another branch (the fight HUD work, since merged as PR #7). Several sessions share that clone; use a worktree off `origin/main` for phase work.
 - From 5b, still true: fake-AI tests cannot see API schema limits; prompt compliance is only proved live, with numbers; `pi-apps-update.sh` keeps ONE previous code folder.
 
 ## Design questions to ask Nick (one at a time; my recommendation first)
