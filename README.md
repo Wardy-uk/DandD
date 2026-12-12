@@ -269,6 +269,17 @@ Built on the `phase-4b` branch (schema 7), not yet deployed.
   - A summary is `{id, trigger: "schedule" | "admin", status: "running" | "done" | "failed", startedAt, finishedAt, regions: [{rx, ry, name, rulesChanges, storyMoves, rolledBackAt}], costGbp, error}`.
 - **Schema 7** (additive): `world_ticks`, `tick_regions`, `tick_changes`, `tick_rows`, `living_state`, `region_world`, `recaps`, `arcs.world_tick`, `tick_rows.played_at`, and an index on `adventurer_trail(at)`.
 
+## Truth and belief (phase 5b)
+
+The world's truth and what each adventurer believes are kept apart. `facts` is world truth, append-only (database triggers refuse an edit or a delete): canon facts about an NPC, place, faction or arc, and memory facts an NPC keeps about one adventurer (never capped). A fact is current until another supersedes it, with a reason. `knowledge` is what ONE adventurer believes: known (seen), suspected (a hunch), rumour (heard), claim (someone said it) or contradicted, with its source and time. It has no truth column: a belief can be wrong, and its only link to the world is an explicit one. Heard leads are rumours that point at the lead.
+
+The DM's scene is built fresh by `src/server/context.ts` in twelve sections (tone, adventurer, the scene, what people here remember of this adventurer, their beliefs, open threads, recent events with an 8-line story window, canon, fenced SECRET DM FACTS for this scene's subjects only, What now, the turn's rules, the player's words). The DM records with `record_fact` and `note_knowledge`; an asserted structured field (alive, where someone is, attitude, a place burnt or open, who holds it) that clashes with the engine is refused with the reason and logged; two refusals in one turn take the canon tools away for the rest of it. The engine sets the pace (a big moment only on a first arrival, an arc done or failed, a death or near-death, the recap) and the hook turns (the player asked what to do, something just finished, or eight hours since their last words).
+
+- **HTTP** (signed in, your own adventurer only): `GET /api/adventurers/:id/knowledge` (`{lines: [{id, status, text, source, place, at, approx, contradicted: {by, at} | null, fresh}], fresh}`), `POST /api/adventurers/:id/knowledge/seen` (no body; `{ok, fresh: 0}`).
+- **WebSocket** from the server: `knowledge {advId, fresh}` whenever one of their beliefs is added or changed.
+- **Admin:** `GET /admin/canon-refusals` (refs and counts only).
+- **Schema 10** (additive): `facts`, `knowledge`, `canon_refusals`, `adventurers.knowledge_seen_at`. `leads_heard` and `npc_relations.notes` stay, unused.
+
 ## Two ports, and why
 
 - **Public (`PORT`)**: Tailscale Funnel proxies `https://pi-apps.tailecb90f.ts.net/quest/*` here. The server accepts paths with or without the `/quest` prefix, because it is not certain whether Funnel strips it.
@@ -290,6 +301,7 @@ Built on the `phase-4b` branch (schema 7), not yet deployed.
 | `POST /admin/players/:id/play-ticket` | No body (any body, even `{}`, is 400 `invalid_body`). 201 `{ticket, url, expiresAt}`: `url` is `QUEST_PUBLIC_URL/play?ticket=<ticket>`, single use, good for 60 seconds. 404 unknown player, 409 `{"error": "player_removed"}`. Logs one audit line (player id and username, never the ticket or url). See "Playing inside NEURO" |
 | `GET /admin/world/life` | Phase 3b: `{at, entities: {total, byKind, hostile, lastTickMs}, happenings: {open, byKind}, bands: [{id, name, species, fighters, danger, rx, ry, x, y, targetId, targetName, formedAt, etaAt}], raided: [{placeId, name, at, recoversAt, dead}], bandTotals: {roaming?, raided?, killed?}, places: {<kind>: count}}`. Roamers and happenings are what the server holds right now (in memory) |
 | `GET /admin/world/factions` | Phase 4a, read only: factions with holdings and relations, arcs by status, the chronicle's size (see "How arcs and factions work") |
+| `GET /admin/canon-refusals` | Phase 5b, read only: `{at, counts: [{day, tool, field, n}], recent: [{ts, adventurerId, tool, subjectKind, subjectRef, field, conflictFactId}]}`. Refs and counts only, never story text |
 | `GET /admin/world` | `{seed, createdAt, ageDays, chunksGenerated, regions, adventurers}`. Each adventurer (alive or fallen) has `id, name, player, x, y, plane, online, lastSeenAt, created, calling, level, alive, deathMode`; for one that has a name only, `calling`, `level` and `deathMode` are null, never zero |
 
 Example: `curl -s -X POST -H "X-Quest-Admin-Token: $QUEST_ADMIN_TOKEN" -H "content-type: application/json" -d '{"note":"for Wren"}' http://100.83.97.46:3012/admin/invites`
