@@ -1744,6 +1744,18 @@ input[aria-invalid='true'] {
 }
 
 /* Fight turn clarity: what is left this turn, and what each button costs. */
+.turn-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+}
+.turn-done {
+  margin: 0;
+}
+.more-toggle {
+  align-self: flex-start;
+}
 .turn-budget .budget-on {
   color: #a6e3a0;
 }
