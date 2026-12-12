@@ -138,6 +138,8 @@ export class HappeningManager {
     const h: Happening = { id: this.nextId++, advId: a.id, x, y, facts, createdAt: this.game.ctx.clock().getTime(), reached: false, done: false };
     this.open.set(h.id, h);
     this.tell(a, h);
+    // Phase 5a: a Go stops for it now if the way ahead misses it (else when it is reached).
+    this.game.walks.onHappening(a, facts.title, a.path.slice(a.pathIndex).some(([px, py]) => px === x && py === y));
     return h;
   }
 
@@ -145,6 +147,7 @@ export class HappeningManager {
     h.reached = true;
     this.game.dm.scene(a, { kind: 'happening', happening: h.id, facts: h.facts });
     this.tell(a, h);
+    this.game.walks.onHappening(a, h.facts.title, false);
   }
 
   /** A choice from a button, a typed word or the DM's tool. One per happening. */

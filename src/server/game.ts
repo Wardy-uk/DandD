@@ -79,6 +79,8 @@ import { Factions } from './factions.ts';
 import { Arcs } from './arcs.ts';
 import { WorldTick } from './worldtick.ts';
 import { Recaps } from './recap.ts';
+import { Walks } from './walks.ts';
+import { WhatNow } from './whatnow.ts';
 import { standingTier } from '../rules/factions.ts';
 
 export const MAX_ADVENTURERS = 3;
@@ -309,6 +311,9 @@ export class Game {
   /** Phase 4b: the nightly world tick, pause, snapshots and rollback; "while you were away". */
   worldTick: WorldTick;
   recaps: Recaps;
+  /** Phase 5a: Go walks the whole way (stopping for trouble), and the "What now?" list. */
+  walks: Walks;
+  whatNow: WhatNow;
   hooks: GameHooks = { enterRegion: [], arrive: [], fightEnd: [] };
   private generated = new Set<string>();
   private chunks = new Map<string, ChunkState>();
@@ -366,6 +371,8 @@ export class Game {
     this.forge = new Forge(this);
     this.gathering = new Gathering(this);
     this.jobs = new JobManager(this);
+    this.walks = new Walks(this);
+    this.whatNow = new WhatNow(this);
     this.ai = new Ai(ctx, options.aiTransport ?? null);
     this.chronicle = new Chronicle(this);
     this.factions = new Factions(this);
@@ -639,7 +646,11 @@ export class Game {
       // Every place in sight, even on ground explored before it existed (3b sites).
       const placeId = this.placeAt.get(tileKey(x, y));
       if (placeId) this.discover(placeId, a);
-      if (setBit(this.seenBits(a.id, cx, cy), i)) this.dirtySeen.add(`${a.id}:${cx},${cy}`);
+      if (setBit(this.seenBits(a.id, cx, cy), i)) {
+        this.dirtySeen.add(`${a.id}:${cx},${cy}`);
+        // Phase 5a: a place in this adventurer's sight for the first time stops a Go.
+        if (placeId) this.walks.onSight(a, placeId);
+      }
     }
   }
 
@@ -960,6 +971,8 @@ export class Game {
 
   /** @internal Stops walking (and announces the stop). */
   stopAdv(a: Adv): void {
+    // Phase 5a: a Go under way ends too (a fight, a rest, Stop, a lost connection); it can be carried on.
+    this.walks.interrupted(a);
     const wasMoving = a.pathIndex < a.path.length;
     a.path = [];
     a.pathIndex = 0;
@@ -990,6 +1003,12 @@ export class Game {
     this.emit({ to: 'player', playerId: a.playerId, msg: { t: 'path', id: a.id, path, speed } });
   }
 
+  /** @internal Phase 5a: one leg of a Go (walks.ts), without ending the Go it belongs to. */
+  walkPath(a: Adv, path: Array<[number, number]>, speed: number, travelTo: string | null): void {
+    this.endRest(a, 'You stop resting.');
+    this.startPath(a, path, speed, travelTo);
+  }
+
   requestMove(advId: number, tx_: number, ty: number): MoveResult {
     const a = this.advs.get(advId);
     if (!a) return { ok: false, error: 'unknown_adventurer' };
@@ -1003,6 +1022,7 @@ export class Game {
     if (!isWalkable(t)) return { ok: false, error: 'blocked' };
     const path = findPath(terrainAt, a.x, a.y, tx_, ty, { maxNodes: 40000 });
     if (!path) return { ok: false, error: 'unreachable' };
+    this.walks.cancel(a);
     this.endRest(a, 'You stop resting.');
     this.startPath(a, path, WALK_SPEED, null);
     return { ok: true, path };
@@ -1017,6 +1037,7 @@ export class Game {
     if (!p || p.discovered_at === null) return { ok: false, error: 'unknown_place' };
     const path = findPath(this.terrainAt, a.x, a.y, p.x, p.y, { maxNodes: 400000, greed: 2 });
     if (!path) return { ok: false, error: 'unreachable' };
+    this.walks.cancel(a);
     this.endRest(a, 'You stop resting.');
     this.startPath(a, path, TRAVEL_SPEED, p.id);
     return { ok: true, path };
@@ -1061,7 +1082,7 @@ export class Game {
       a.lastStepAt += taken * stepMs;
       a.lastSeenAt = new Date(now).toISOString();
       a.moved = true;
-      const moving = a.pathIndex < a.path.length;
+      let moving = a.pathIndex < a.path.length;
       if (!moving) {
         a.path = [];
         a.pathIndex = 0;
@@ -1070,6 +1091,11 @@ export class Game {
           this.trailQueue.push([a.id, a.x, a.y, new Date(now).toISOString()]);
           a.trailX = a.x;
           a.trailY = a.y;
+        }
+        // Phase 5a: a leg of a Go walked out: arrived, or on to the next leg.
+        if (this.walks.walking(a.id)) {
+          this.walks.onPathEnd(a);
+          moving = a.pathIndex < a.path.length;
         }
       }
       this.emit({ to: 'all', msg: { t: 'pos', id: a.id, x: a.x, y: a.y, plane: a.plane, moving, speed: a.speed } });
@@ -1084,6 +1110,7 @@ export class Game {
     this.happenings.tick(now);
     this.living.tick(now);
     this.worldTick.tick(now);
+    this.whatNow.tick(now);
   }
 
   /**
@@ -1119,6 +1146,8 @@ export class Game {
     // still give the grace after a fight or a town, and talked-down peace.
     a.encounterSteps += 1;
     if (a.calmSteps > 0) a.calmSteps -= 1;
+    // Phase 5a: a Go stops for something hostile coming at you.
+    this.walks.onStep(a);
     this.happenings.onStep(a);
     return a.fightId !== null;
   }

@@ -6,10 +6,21 @@ import type { FormEvent, KeyboardEvent as ReactKeyboardEvent, PointerEvent as Re
 import { api } from '../api.ts';
 import { ROLE_NAMES, direction, errorText } from './store.ts';
 import type { Lead, StoryLine, WorldStore } from './store.ts';
+import { OfferCard } from './arcs.tsx';
+import { WhatNowChips } from './whatnow.tsx';
 
 const MAX_CHARS = 500;
 
-function Line({ l }: { l: StoryLine }) {
+function Line({ l, store }: { l: StoryLine; store: WorldStore }) {
+  // Phase 5a: an offer (or one asking again) is a card you can answer here; a walk that stopped says why.
+  if (l.card === 'offer' || l.card === 'here' || l.card === 'reminder') return <OfferCard store={store} line={l} />;
+  if (l.card === 'stopped') {
+    return (
+      <p className="story-line story-stop">
+        <b>{l.speaker}.</b> {l.text}
+      </p>
+    );
+  }
   if (l.kind === 'npc') {
     return (
       <p className="story-line story-npc">
@@ -157,7 +168,19 @@ function RecapCard({ store }: { store: WorldStore }) {
   );
 }
 
-export function StoryPanel({ store, compact, onFocus }: { store: WorldStore; compact?: boolean; onFocus?: () => void }) {
+export function StoryPanel({
+  store,
+  compact,
+  onFocus,
+  send: sendMsg,
+  onArcs,
+}: {
+  store: WorldStore;
+  compact?: boolean;
+  onFocus?: () => void;
+  send?: (m: Record<string, unknown>) => void;
+  onArcs?: () => void;
+}) {
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -221,7 +244,7 @@ export function StoryPanel({ store, compact, onFocus }: { store: WorldStore; com
         ) : null}
         {lines.length === 0 ? <p className="story-line story-system">{created ? 'Type to the DM: ask about what you see, say where you want to go, or talk to people.' : 'Finish creating your adventurer to talk to the DM.'}</p> : null}
         {lines.map((l) => (
-          <Line key={l.id} l={l} />
+          <Line key={l.id} l={l} store={store} />
         ))}
         {store.dmThinking ? (
           <p className="story-thinking" aria-label="The DM is thinking">
@@ -229,6 +252,7 @@ export function StoryPanel({ store, compact, onFocus }: { store: WorldStore; com
           </p>
         ) : null}
       </div>
+      {!compact && sendMsg && onArcs ? <WhatNowChips store={store} send={sendMsg} onArcs={onArcs} /> : null}
       <form className="story-form" onSubmit={send}>
         {store.talkTo ? (
           <span className="story-to">
@@ -253,7 +277,7 @@ export function StoryPanel({ store, compact, onFocus }: { store: WorldStore; com
             value={text}
             onChange={(e) => setText(e.target.value)}
             onFocus={onFocus}
-            placeholder={store.talkTo ? `Say something to ${store.talkTo.name.split(' ')[0]}...` : 'What do you do?'}
+            placeholder={store.talkTo ? `Say something to ${store.talkTo.name.split(' ')[0]}...` : 'Say or do anything'}
             aria-label="Type to the DM"
             maxLength={MAX_CHARS + 50}
             disabled={!created}

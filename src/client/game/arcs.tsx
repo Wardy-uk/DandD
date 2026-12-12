@@ -1,12 +1,14 @@
-// Phase 4a: the Arcs panel. Offers (Accept / Not now, with any deadline shown
-// at offer time), invitations to join someone's arc at your table, the arcs
-// you are on (goal, the current step and its clue, a deadline countdown, who
-// is with you, choice and hand-over buttons, Abandon), and the last few you
-// finished. A compact strip shows the current step on the main panel.
+// Phase 4a: the Arcs panel. Offers (Accept / Not now / Decline, with any
+// deadline shown at offer time), invitations to join someone's arc at your
+// table, the arcs you are on (goal, the current step and its clue, a deadline
+// countdown, who is with you, choice and hand-over buttons, Abandon), and the
+// last few you finished. Phase 5a: an offer is also a card in the story
+// (OfferCard), and "What now?" replaced the strip on the main panel.
 import { useEffect, useState } from 'react';
 import { api } from '../api.ts';
+import { bearing8, tilesBetween } from '../../world/bearing.ts';
 import { errorText } from './store.ts';
-import type { ArcView, WorldStore } from './store.ts';
+import type { ArcView, StoryLine, WorldStore } from './store.ts';
 
 /** "due in 5 hours", "due in 2 days", "overdue". */
 export function dueText(iso: string | null, now: number): string | null {
@@ -20,7 +22,7 @@ export function dueText(iso: string | null, now: number): string | null {
 }
 
 /** Re-renders every half minute so countdowns move. */
-function useNow(): number {
+export function useNow(): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const t = window.setInterval(() => setNow(Date.now()), 30_000);
@@ -35,6 +37,7 @@ function ArcCard({ store, arc, now, onTalk, onDone }: { store: WorldStore; arc: 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirm, setConfirm] = useState(false);
+  const [declining, setDeclining] = useState(false);
   const me = store.myAdvId;
   const act = async (what: string, body: Record<string, unknown> = {}) => {
     if (me === null) return;
@@ -64,6 +67,8 @@ function ArcCard({ store, arc, now, onTalk, onDone }: { store: WorldStore; arc: 
       </div>
       <h3 className="arc-goal">{arc.goal}</h3>
       {arc.relation === 'offer' || arc.relation === 'invite' ? <p className="small arc-pitch">{arc.pitch}</p> : null}
+      {arc.target && arc.relation !== 'past' ? <p className="small muted">At {arc.target.name}: {arc.target.where}</p> : null}
+      {arc.relation === 'offer' && arc.offerExpires ? <p className="small muted">Offer ends {ukTime(arc.offerExpires)} ({leftText(Date.parse(arc.offerExpires) - now)} left){arc.parked ? ', put off for now' : ''}</p> : null}
       {arc.relation === 'invite' ? <p className="small muted">{arc.owner} has taken this on and you could join them.</p> : null}
       {arc.members.length > 1 ? <p className="small muted">With {arc.members.join(', ')}</p> : null}
       {beat && arc.relation !== 'past' ? (
@@ -92,9 +97,34 @@ function ArcCard({ store, arc, now, onTalk, onDone }: { store: WorldStore; arc: 
             <button type="button" className="button" disabled={busy} onClick={() => void act('accept')}>
               {arc.relation === 'invite' ? 'Join' : 'Accept'}
             </button>
-            <button type="button" className="button button-quiet" disabled={busy} onClick={() => void act('decline')}>
-              Not now
-            </button>
+            {arc.relation === 'invite' ? (
+              <button type="button" className="button button-quiet" disabled={busy} onClick={() => void act('decline')}>
+                Turn down
+              </button>
+            ) : (
+              <>
+                {!arc.parked ? (
+                  <button type="button" className="button button-quiet" disabled={busy} onClick={() => void act('park')}>
+                    Not now
+                  </button>
+                ) : null}
+                {/* Phase 5a: declining for good is a deliberate choice, here only. */}
+                {declining ? (
+                  <>
+                    <button type="button" className="button button-danger" disabled={busy} onClick={() => void act('decline')}>
+                      Decline for good
+                    </button>
+                    <button type="button" className="button button-quiet" onClick={() => setDeclining(false)}>
+                      Keep it
+                    </button>
+                  </>
+                ) : (
+                  <button type="button" className="button button-quiet" onClick={() => setDeclining(true)}>
+                    Decline
+                  </button>
+                )}
+              </>
+            )}
           </>
         ) : null}
         {live && beat?.kind === 'choice'
@@ -175,27 +205,91 @@ export function ArcsView({ store, onClose, onTalk }: { store: WorldStore; onClos
   );
 }
 
-/** The current step of my arcs, on the main panel; a tap opens the Arcs panel. */
-export function ArcStrip({ store, onOpen }: { store: WorldStore; onOpen: () => void }) {
+/** "Mon 14 Dec, 16:45" in UK time (deadlines and offers are real time). */
+export function ukTime(iso: string): string {
+  return new Date(iso).toLocaleString('en-GB', { timeZone: 'Europe/London', weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+}
+
+/** "2 days 21 h", "5 h", "40 min". */
+export function leftText(ms: number): string {
+  if (ms <= 60_000) return 'moments';
+  const mins = Math.floor(ms / 60_000);
+  if (mins < 60) return `${mins} min`;
+  const h = Math.floor(mins / 60);
+  if (h < 24) return `${h} h`;
+  const d = Math.floor(h / 24);
+  const rest = h % 24;
+  return `${d} day${d === 1 ? '' : 's'}${rest ? ` ${rest} h` : ''}`;
+}
+
+/**
+ * Phase 5a: an offer as a card in the story, where the player is looking.
+ * Accept takes it on (the same path as the Arcs panel); Not now parks it (it
+ * stays in "What now" with its countdown). The card folds once answered or
+ * gone; a card asking again (at its target, or the one reminder) is open.
+ */
+export function OfferCard({ store, line }: { store: WorldStore; line: StoryLine }) {
   const now = useNow();
-  const mine = store.arcs.filter((a) => a.relation === 'member');
-  const offers = store.arcs.filter((a) => a.relation === 'offer' || a.relation === 'invite').length;
-  if (!mine.length && !offers) return null;
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const arc = store.arcs.find((a) => a.id === line.arcId) ?? null;
+  const me = store.myAdventurer();
+  const waiting = arc && arc.relation === 'offer';
+  const parkedHere = waiting && arc.parked && arc.parkedAt !== null && Date.parse(arc.parkedAt) >= Date.parse(line.ts);
+  if (!waiting || parkedHere) {
+    const state = !arc ? 'no longer offered' : arc.relation === 'member' ? 'taken on' : arc.relation === 'past' ? 'over' : arc.parked ? `put off, ${arc.offerExpires ? `${leftText(Date.parse(arc.offerExpires) - now)} left` : 'still offered'}` : 'no longer offered';
+    return (
+      <p className="story-line story-card is-folded">
+        <span className="story-card-src">{line.speaker}:</span> {line.text} <span className="muted">({state})</span>
+      </p>
+    );
+  }
+  const act = async (what: 'accept' | 'park') => {
+    if (store.myAdvId === null) return;
+    setBusy(true);
+    setError(null);
+    const r = await api<{ arcs: ArcView[] }>('POST', `adventurers/${store.myAdvId}/arcs/${arc.id}/${what}`, {});
+    setBusy(false);
+    if (r.status === 200 && r.data) {
+      store.arcs = r.data.arcs;
+      store.changed();
+      return;
+    }
+    setError(r.status === 0 ? 'Could not reach Quest.' : (r.data?.message ?? errorText(r.data?.error ?? '')));
+  };
+  const t = arc.target;
+  // A found place is placed live from where you stand; one nobody has found only in the engine's words.
+  const where = t && t.x !== null && t.y !== null && me && me.plane === 'world'
+    ? (() => {
+        const d = tilesBetween(me, { x: t.x, y: t.y });
+        const b = bearing8(t.x - me.x, t.y - me.y);
+        return d === 0 || !b ? 'here' : `${d} tile${d === 1 ? '' : 's'} ${b}`;
+      })()
+    : (t?.where ?? null);
+  const ends = arc.offerExpires ? `${line.card === 'offer' ? `ends ${ukTime(arc.offerExpires)} ` : ''}(${leftText(Date.parse(arc.offerExpires) - now)} left)` : null;
   return (
-    <button type="button" className="arc-strip" onClick={onOpen} aria-label="Open your arcs">
-      {mine.slice(0, 2).map((a) => {
-        const due = dueText(a.deadline, now);
-        return (
-          <span key={a.id} className="arc-strip-row">
-            <span className="arc-strip-goal">{a.goal}</span>
-            <span className="small muted">
-              {a.beat ? `Step ${a.step} of ${a.steps}: ${a.beat.text}` : ''}
-              {due ? ` · ${due}` : ''}
-            </span>
-          </span>
-        );
-      })}
-      {offers ? <span className="small arc-strip-offers">{offers === 1 ? 'Something is offered to you' : `${offers} things are offered to you`}: see Arcs</span> : null}
-    </button>
+    <div className="story-card" role="group" aria-label="An offer">
+      <span className="story-card-src">{line.speaker}</span>
+      <span className="story-card-title">{line.text}</span>
+      <span className="story-card-meta">
+        {line.card === 'here' ? 'Still waiting for you' : where ? `Target ${where}` : 'See Arcs for where'}
+        {ends ? ` · ${ends}` : ''}
+      </span>
+      <span className="story-card-actions">
+        <button type="button" className="button" disabled={busy} onClick={() => void act('accept')}>
+          Accept
+        </button>
+        {!arc.parked || line.card !== 'offer' ? (
+          <button type="button" className="button button-quiet" disabled={busy} onClick={() => void act('park')}>
+            Not now
+          </button>
+        ) : null}
+      </span>
+      {error ? (
+        <span className="error small" role="alert">
+          {error}
+        </span>
+      ) : null}
+    </div>
   );
 }

@@ -49,6 +49,8 @@ import { tx } from './db.ts';
 import { placeOfPlane } from './dungeons.ts';
 import type { Adv, Game } from './game.ts';
 import { npcLabel } from './npcs.ts';
+import { leftText, longWhere, offerPlaceId, placePoint } from './whatnow.ts';
+import type { Point } from './whatnow.ts';
 
 /** A seed with its stored id, status and beats as they stand. */
 export interface Arc {
@@ -78,6 +80,10 @@ export interface Arc {
   createdAt: string;
   acceptedAt: string | null;
   resolvedAt: string | null;
+  /** Phase 5a: Not now pressed (still offered, not declined), the one reminder, and how often the DM may still bring it up. */
+  parkedAt: string | null;
+  remindedAt: string | null;
+  dmLeft: number;
   beats: Beat[];
 }
 
@@ -109,6 +115,16 @@ export interface ArcView {
   done: string[];
   outcome: string | null;
   resolvedAt: string | null;
+  /** Phase 5a: an offer put off with Not now (still offered), and when. */
+  parked: boolean;
+  parkedAt: string | null;
+  /**
+   * Phase 5a: where the offer or the current step points, for this reader:
+   * a found place by name with its tile (x, y), an unfound one only in words
+   * (x and y null). `where` is the engine's bearing and distance at the time
+   * of sending.
+   */
+  target: { name: string; x: number | null; y: number | null; where: string } | null;
 }
 
 interface ArcRowDb {
@@ -138,6 +154,9 @@ interface ArcRowDb {
   created_at: string;
   accepted_at: string | null;
   resolved_at: string | null;
+  parked_at: string | null;
+  reminded_at: string | null;
+  dm_left: number;
 }
 
 interface BeatRowDb {
@@ -270,6 +289,9 @@ export class Arcs {
       createdAt: r.created_at,
       acceptedAt: r.accepted_at,
       resolvedAt: r.resolved_at,
+      parkedAt: r.parked_at ?? null,
+      remindedAt: r.reminded_at ?? null,
+      dmLeft: Number(r.dm_left ?? 0),
       beats,
     };
   }
@@ -411,13 +433,123 @@ export class Arcs {
       done: arc.beats.filter((b) => b.doneAt !== null).map((b) => render(b.text)),
       outcome: arc.outcome ? arc.outcome.text : null,
       resolvedAt: arc.resolvedAt,
+      parked: arc.status === 'offered' && arc.parkedAt !== null,
+      parkedAt: arc.status === 'offered' ? arc.parkedAt : null,
+      target: this.targetView(arc, relation, from),
     };
   }
+
+  /** Where an offer or the current step points, for the Arcs panel and the story card. */
+  private targetView(arc: Arc, relation: ArcView['relation'], from: { x: number; y: number }): ArcView['target'] {
+    const p = relation === 'offer' || relation === 'invite' ? this.offerPoint(arc, from) : relation === 'member' ? this.stepPoint(arc, from) : null;
+    if (!p) return null;
+    return { name: p.name, x: p.found ? p.x : null, y: p.found ? p.y : null, where: longWhere(from, p) };
+  }
+
+  // -------------------------------------------------------------------------
+  // Phase 5a: where things are, and offers you cannot miss.
+
+  /** The place an offer is about (its anchor, else the first step with a place), as this reader may know it. */
+  offerPoint(arc: Arc, from: { x: number; y: number }): Point | null {
+    return placePoint(this.game, offerPlaceId(arc), from);
+  }
+
+  /**
+   * Where the current step of an active arc points: its place, the person to
+   * talk to or pay (where they are now), or the place an arc foe waits. Null
+   * for a choice or a war band (no fixed place).
+   */
+  stepPoint(arc: Arc, from: { x: number; y: number }): Point | null {
+    const b = arc.beats[arc.beatIndex];
+    if (!b) return null;
+    if ((b.kind === 'talk' || b.kind === 'deliver') && b.npcId !== null) {
+      const n = this.game.npcs.get(b.npcId);
+      if (!n || !n.alive) return null;
+      if (n.placeId === null) {
+        const pos = this.game.life.npcPosition(n.id);
+        return pos ? { x: pos[0], y: pos[1], placeId: null, found: true, name: n.name } : null;
+      }
+      const home = placePoint(this.game, n.placeId, from);
+      if (!home) return null;
+      return { x: n.x, y: n.y, placeId: n.placeId, found: home.found, name: home.found ? `${n.name} in ${home.name}` : home.name };
+    }
+    const placeId = b.placeId ?? (b.foe && b.foe.k === 'arc' ? b.foe.placeId : null);
+    return placePoint(this.game, placeId, from);
+  }
+
+  /** This adventurer's own offers still waiting for Accept (parked or not), oldest first. */
+  waitingOffers(advId: number): Arc[] {
+    const now = new Date(this.now()).toISOString();
+    return (this.game.ctx.db
+      .prepare("SELECT a.id FROM arc_members m JOIN arcs a ON a.id = m.arc_id WHERE m.adventurer_id = ? AND a.adventurer_id = ? AND m.status = 'invited' AND a.status = 'offered' AND (a.offer_expires_at IS NULL OR a.offer_expires_at > ?) ORDER BY a.id")
+      .all(advId, advId, now) as Array<{ id: number }>)
+      .map((r) => this.get(Number(r.id)))
+      .filter((x): x is Arc => x !== null);
+  }
+
+  /** The words a story card opens with: where the offer came from (engine words, worked out when it is made). */
+  private sourceLine(a: Adv, t: Trigger): string {
+    const here = this.game.localPlace(a);
+    switch (t.k) {
+      case 'lead':
+        return `An offer, from what you heard${here ? ` at ${here.name}` : ''}`;
+      case 'board':
+        return `An offer, from the notice board at ${this.game.living.placeWords(t.placeId, a)}`;
+      case 'band':
+        return 'An offer: a war band is on the march';
+      default:
+        return 'An offer, from your deeds';
+    }
+  }
+
+  /** A card in the story for one adventurer, about an offer (made, asked again at its target, or the one reminder). */
+  private card(a: Adv, arc: Arc, card: 'offer' | 'here' | 'reminder', speaker: string): void {
+    this.game.dm.addLine([a], 'system', speaker, this.game.living.render(arc.goal, a), null, { card, arcId: arc.id });
+  }
+
+  /**
+   * Not now: the offer is PARKED, not declined. It stays a "what now" line
+   * with its countdown, the DM may bring it up once more, and there is one
+   * reminder when under a day is left. Declining is a deliberate button in
+   * the Arcs panel (decline).
+   */
+  park(advId: number, arcId: unknown): { ok: true } | { ok: false; error: string } {
+    if (typeof arcId !== 'number' || !Number.isInteger(arcId)) return { ok: false, error: 'invalid_arc' };
+    this.check(this.now());
+    const arc = this.get(arcId);
+    const me = arc ? this.members(arc.id).find((m) => m.advId === advId) : null;
+    if (!arc || !me || me.status !== 'invited' || arc.status !== 'offered' || arc.adventurerId !== advId) return { ok: false, error: 'no_such_offer' };
+    if (arc.offerExpires !== null && this.now() >= arc.offerExpires) return { ok: false, error: 'no_such_offer' };
+    this.game.ctx.db.prepare("UPDATE arcs SET parked_at = ?, dm_left = 1 WHERE id = ? AND status = 'offered'").run(new Date(this.now()).toISOString(), arc.id);
+    this.push(advId);
+    return { ok: true };
+  }
+
+  /**
+   * Lines for the DM's scene about offers waiting: each while the DM may
+   * still bring it up (once when made, once more after Not now). Counting
+   * down here is the bound: a scene that lists it is a scene that may use it.
+   */
+  offersContext(a: Adv): string[] {
+    const waiting = this.waitingOffers(a.id).filter((arc) => arc.dmLeft > 0);
+    if (!waiting.length) return [];
+    const now = this.now();
+    const out = ['OFFERS WAITING for this adventurer (the player accepts or puts them off with buttons, never through you). If it fits the moment, bring ONE up once, in character (a memory of what was said, someone nearby, a sign at the place); do not press it:'];
+    const dec = this.game.ctx.db.prepare('UPDATE arcs SET dm_left = dm_left - 1 WHERE id = ? AND dm_left > 0');
+    for (const arc of waiting) {
+      const p = this.offerPoint(arc, a);
+      out.push(`- "${quoteAi(this.game.living.render(arc.goal, a))}"${p ? ` | at ${p.name}, ${longWhere(a, p)}` : ''}${arc.offerExpires !== null ? ` | offer ends in ${leftText(arc.offerExpires - now)}` : ''}${arc.parkedAt ? ' | the player said Not now: mention it at most this once more' : ''}`);
+      dec.run(arc.id);
+    }
+    return out;
+  }
+
 
   /** Tells a player's client that one of their adventurers' arcs changed. */
   push(advId: number): void {
     const a = this.game.adv(advId);
     if (a) this.game.emit({ to: 'player', playerId: a.playerId, msg: { t: 'arcs', advId, arcs: this.list(advId) } });
+    this.game.whatNow.refresh(advId);
   }
 
   private pushAll(arcId: number): void {
@@ -520,7 +652,9 @@ export class Arcs {
       const id = this.store(a, seed, c.danger);
       if (id === null) return null;
       const arc = this.get(id) as Arc;
-      this.game.dm.addLine([a], 'system', null, `Something to take on: ${this.game.living.render(arc.pitch, a)} (see Arcs: Accept or Not now${arc.deadline ? `; it must be done within ${this.within(arc.deadline, now)}` : ''}).`, null);
+      // Phase 5a: a card in the story, where the player is looking (Accept / Not now), not a line pointing elsewhere.
+      this.card(a, arc, 'offer', this.sourceLine(a, t));
+      this.game.walks.onOffer(a);
       this.push(a.id);
       this.pitch(a, arc);
       return arc;
@@ -940,6 +1074,21 @@ export class Arcs {
     }
     const p = this.game.placeInfo(placeId);
     if (p && (p.kind === 'settlement' || p.kind === 'hamlet')) this.offersOnArrival(a, p);
+    this.askAtTarget(a, placeId);
+  }
+
+  /**
+   * Phase 5a: arriving at the place a waiting (or parked) offer is about asks
+   * there and then, with the card again. Not when the offer was only just
+   * made or asked (one card per arrival).
+   */
+  private askAtTarget(a: Adv, placeId: string): void {
+    const since = new Date(this.now() - 60_000).toISOString();
+    for (const arc of this.waitingOffers(a.id)) {
+      if (offerPlaceId(arc) !== placeId) continue;
+      if (this.game.ctx.db.prepare('SELECT 1 FROM story_lines WHERE adventurer_id = ? AND arc_id = ? AND ts >= ?').get(a.id, arc.id, since)) continue;
+      this.card(a, arc, 'here', 'You are standing at its target');
+    }
   }
 
   /** A war band marching on a hamlet near here is an offer with a deadline; a burnt hamlet is a deed offer (revenge). */
@@ -1381,6 +1530,30 @@ export class Arcs {
       const b = arc.beats[arc.beatIndex];
       if (b?.kind === 'hold') this.event(arc, { k: 'time', now }, null);
     }
+    this.remind(now);
+  }
+
+  /**
+   * Phase 5a: one reminder for a waiting offer once under a day is left (only
+   * for offers that had more than a day when made: a short one is not
+   * reminded straight after its card).
+   */
+  private remind(now: number): void {
+    const db = this.game.ctx.db;
+    const rows = db
+      .prepare("SELECT id FROM arcs WHERE status = 'offered' AND reminded_at IS NULL AND offer_expires_at > ? AND offer_expires_at <= ?")
+      .all(new Date(now).toISOString(), new Date(now + 86_400_000).toISOString()) as Array<{ id: number }>;
+    for (const { id } of rows) {
+      const arc = this.get(Number(id));
+      if (!arc || arc.offerExpires === null) continue;
+      const r = db.prepare("UPDATE arcs SET reminded_at = ? WHERE id = ? AND reminded_at IS NULL AND status = 'offered'").run(new Date(now).toISOString(), arc.id);
+      if (Number(r.changes) !== 1) continue;
+      if (arc.offerExpires - Date.parse(arc.createdAt) <= 86_400_000) continue;
+      const a = this.game.adv(arc.adventurerId);
+      if (!a) continue;
+      this.card(a, arc, 'reminder', `Still offered to you, ${leftText(arc.offerExpires - now)} left`);
+      this.push(a.id);
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -1398,7 +1571,9 @@ export class Arcs {
       const b = arc.beats[arc.beatIndex];
       if (!b) continue;
       const who = b.npcId !== null ? this.game.npcs.get(b.npcId) : null;
-      const where = b.placeId ? this.game.living.placeWords(b.placeId, a) : null;
+      // Phase 5a: the engine's bearing and distance, so the DM never works out a direction itself.
+      const pt = this.stepPoint(arc, a);
+      const where = pt ? `${pt.name}, ${longWhere(a, pt)} from the adventurer` : null;
       const with_ = this.members(arc.id).filter((m) => m.status === 'joined' && m.advId !== a.id).map((m) => m.name);
       const r = (t: string): string => this.game.living.render(t, a);
       // The planner wrote for the owner: anyone else on the arc sees the engine's wording only (review fix 5).

@@ -213,6 +213,24 @@ export interface ArcView {
   done: string[];
   outcome: string | null;
   resolvedAt: string | null;
+  /** Phase 5a: put off with Not now (still offered), and when. */
+  parked: boolean;
+  parkedAt: string | null;
+  /** Where the offer or the current step points: a found place has x and y; an unfound one only words. */
+  target: { name: string; x: number | null; y: number | null; where: string } | null;
+}
+
+/** Phase 5a: one line of "What now?" (ideas from the engine, never a menu). */
+export interface WhatNowItem {
+  key: string;
+  kind: 'carry' | 'arc' | 'offer' | 'job' | 'site' | 'foes' | 'gather';
+  headline: string;
+  detail: string;
+  bearing: 'N' | 'NE' | 'E' | 'SE' | 'S' | 'SW' | 'W' | 'NW' | null;
+  tiles: number | null;
+  where: string | null;
+  action: 'go' | 'accept' | 'gather' | 'arcs' | null;
+  arcId: number | null;
 }
 
 export interface TradeSide {
@@ -248,6 +266,9 @@ export interface StoryLine {
   speaker: string | null;
   text: string;
   placeId: string | null;
+  /** Phase 5a: a card (an offer, asked again at its target, a reminder, a stopped walk), else null. */
+  card?: 'offer' | 'here' | 'reminder' | 'stopped' | null;
+  arcId?: number | null;
 }
 
 /** A settlement NPC as anyone can see them on the map. */
@@ -387,6 +408,9 @@ export class WorldStore {
   /** Phase 4a: my adventurer's arcs (offers, invitations, the ones they are on, the last few finished), and every known faction. */
   arcs: ArcView[] = [];
   arcsFor: number | null = null;
+  /** Phase 5a: "What now?" for my adventurer. */
+  whatNow: WhatNowItem[] = [];
+  whatNowFor: number | null = null;
   factions: FactionView[] = [];
   /** Phase 4b: what changed while my adventurer was away, until dismissed. */
   recap: RecapView | null = null;
@@ -528,6 +552,18 @@ export class WorldStore {
     if (r.status === 200 && r.data && this.myAdvId === id) {
       this.arcs = r.data.arcs;
       this.arcsFor = id;
+      this.changed();
+    }
+  }
+
+  /** Phase 5a: my adventurer's "What now?" (pushed live after this). */
+  async loadWhatNow(): Promise<void> {
+    const id = this.myAdvId;
+    if (id === null) return;
+    this.whatNowFor = id;
+    const r = await api<{ items: WhatNowItem[] }>('GET', `adventurers/${id}/whatnow`);
+    if (r.status === 200 && r.data && this.myAdvId === id) {
+      this.whatNow = r.data.items;
       this.changed();
     }
   }
@@ -870,6 +906,14 @@ export class WorldStore {
         if (msg.advId === this.myAdvId) {
           this.arcs = msg.arcs ?? [];
           this.arcsFor = msg.advId;
+          this.changed();
+        }
+        break;
+      // Phase 5a: "What now?" changed (a move, an offer, a stop, a step done).
+      case 'whatnow':
+        if (msg.advId === this.myAdvId) {
+          this.whatNow = msg.items ?? [];
+          this.whatNowFor = msg.advId;
           this.changed();
         }
         break;

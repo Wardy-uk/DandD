@@ -43,6 +43,14 @@ export class Gathering {
     return gatherSpot(this.game.terrainAt, a.x, a.y, this.game.placeNear(a)?.kind === 'ruin');
   }
 
+  /** Phase 5a: whether a search here would be allowed today (for "what now"; no busy check). */
+  searchesLeft(a: Adv): boolean {
+    const day = dayOf(this.game.ctx.clock().getTime());
+    if (this.countDay !== day) return true;
+    const [dayKey, regionKey] = this.keys(a, day);
+    return (this.counts.get(dayKey) ?? 0) < GATHER_PER_DAY && (this.counts.get(regionKey) ?? 0) < GATHER_PER_REGION_DAY;
+  }
+
   private keys(a: Adv, day: number): [string, string] {
     return [`${a.id}:${day}`, `${a.id}:${day}:${regionOfTile(a.x)},${regionOfTile(a.y)}`];
   }

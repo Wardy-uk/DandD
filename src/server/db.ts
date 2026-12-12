@@ -762,6 +762,23 @@ export const MIGRATIONS: Migration[] = [
       CREATE INDEX play_tickets_expires ON play_tickets(expires_at);
     `,
   },
+  {
+    // Phase 5a: "what now". Additive only: new nullable or defaulted columns,
+    // no table rebuilt, so it is safe on the live DB. An offer the player put
+    // off with Not now is PARKED (still offered, not declined); it is
+    // reminded about once when under a day is left; the DM may bring a
+    // waiting offer up a bounded number of times (dm_left). A story line can
+    // be a card (an offer, an offer asked again at its target, a reminder, a
+    // stopped walk) tied to an arc.
+    version: 9,
+    sql: `
+      ALTER TABLE arcs ADD COLUMN parked_at TEXT;
+      ALTER TABLE arcs ADD COLUMN reminded_at TEXT;
+      ALTER TABLE arcs ADD COLUMN dm_left INTEGER NOT NULL DEFAULT 1;
+      ALTER TABLE story_lines ADD COLUMN card TEXT;
+      ALTER TABLE story_lines ADD COLUMN arc_id INTEGER;
+    `,
+  },
 ];
 
 export function openDb(path: string): DatabaseSync {

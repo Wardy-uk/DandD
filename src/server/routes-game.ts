@@ -295,11 +295,17 @@ export function gameRouter(ctx: Ctx, game: Game): express.Router {
     res.json({ arcs: game.arcs.list(id) });
   }));
 
+  // Phase 5a: "What now?" for this adventurer (also pushed live as 'whatnow').
+  router.get('/adventurers/:id/whatnow', auth, mine([], (id, _b, res) => {
+    const a = game.adv(id);
+    res.json({ items: a ? game.whatNow.items(a) : [] });
+  }));
+
   const arcStatus = (error: string): number => (error === 'no_such_offer' || error === 'no_such_arc' ? 404 : error === 'too_many_arcs' || error === 'not_enough' || error === 'same_target' ? 409 : 400);
   router.post('/adventurers/:id/arcs/:aid/:what', auth, (req: Authed, res) => {
     const aid = parseId(req.params.aid);
     const what = req.params.what;
-    if (aid === null || !['accept', 'decline', 'abandon', 'choose', 'handover'].includes(what as string)) {
+    if (aid === null || !['accept', 'park', 'decline', 'abandon', 'choose', 'handover'].includes(what as string)) {
       res.status(404).json({ error: 'not_found' });
       return;
     }
@@ -307,7 +313,9 @@ export function gameRouter(ctx: Ctx, game: Game): express.Router {
       const r =
         what === 'accept'
           ? game.arcs.accept(id, aid)
-          : what === 'decline'
+          : what === 'park'
+            ? game.arcs.park(id, aid)
+            : what === 'decline'
             ? game.arcs.decline(id, aid)
             : what === 'abandon'
               ? game.arcs.abandon(id, aid)

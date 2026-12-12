@@ -1902,39 +1902,6 @@ input[aria-invalid='true'] {
 .arc-actions .button {
   flex: 1 1 auto;
 }
-.arc-strip {
-  display: flex;
-  flex-direction: column;
-  gap: 0.35rem;
-  width: 100%;
-  text-align: left;
-  font: inherit;
-  color: var(--text);
-  background: rgba(224, 164, 74, 0.06);
-  border: 1px solid rgba(224, 164, 74, 0.35);
-  border-radius: 10px;
-  padding: 0.6rem 0.75rem;
-  cursor: pointer;
-}
-.arc-strip-row {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-.arc-strip-goal {
-  font-weight: 600;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.arc-strip-row .small {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.arc-strip-offers {
-  color: var(--accent);
-}
 .tag.standing-good {
   border-color: #5f9c55;
   color: #8fd18a;
@@ -1952,12 +1919,167 @@ input[aria-invalid='true'] {
   margin: 0.25rem 0 0.5rem;
 }
 
-/* Phase 4a on a phone: arc buttons stack full width, the strip stays compact. */
+/* Phase 4a on a phone: arc buttons stack full width. */
 @media (max-width: 899px) {
   .arc-actions .button {
     flex: 1 1 100%;
   }
-  .arc-strip-row .small {
-    white-space: normal;
+}
+
+/* Phase 5a: "What now?" Desktop: a block directly above the story. Phone: chips
+   directly above the story's text box. Ideas, never a menu. */
+.whatnow {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  margin: 0 12px 0.5rem;
+  padding: 0.6rem 0.75rem 0.5rem;
+  border: 1px solid rgba(224, 164, 74, 0.45);
+  border-radius: 10px;
+  background: rgba(224, 164, 74, 0.07);
+}
+.whatnow-head {
+  margin: 0;
+  font-family: var(--display);
+  font-size: 1.3rem;
+  font-weight: 600;
+  color: var(--accent);
+}
+.whatnow-row {
+  display: grid;
+  grid-template-columns: 22px 1fr auto;
+  align-items: center;
+  gap: 0.5rem;
+}
+.whatnow-arrow {
+  text-align: center;
+  color: var(--accent);
+}
+.whatnow-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.3;
+}
+.whatnow-detail {
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.whatnow-row .button {
+  min-height: 34px;
+  padding: 0.25rem 0.8rem;
+}
+.whatnow-note {
+  margin: 0.1rem 0 0;
+  font-size: 0.78rem;
+  font-style: italic;
+  color: var(--muted);
+}
+.whatnow-chips {
+  display: flex;
+  gap: 0.4rem;
+  align-items: center;
+  overflow-x: auto;
+  padding: 0.35rem 0 0.4rem;
+  scrollbar-width: none;
+}
+.whatnow-chips::-webkit-scrollbar {
+  display: none;
+}
+.whatnow-chips-label {
+  flex: 0 0 auto;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+.whatnow-chip {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.35rem;
+  min-height: 36px;
+  padding: 0.35rem 0.75rem;
+  font: inherit;
+  font-size: 0.85rem;
+  white-space: nowrap;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  cursor: pointer;
+}
+.whatnow-chip.is-first {
+  color: var(--accent-ink);
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.whatnow-chip.is-info {
+  cursor: default;
+  color: var(--muted);
+}
+.whatnow-chip-d {
+  font-size: 0.75rem;
+  opacity: 0.8;
+}
+.story-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  margin: 0.2rem 0;
+  padding: 0.55rem 0.7rem;
+  border: 1px solid rgba(224, 164, 74, 0.5);
+  border-left: 3px solid var(--accent);
+  border-radius: 0 8px 8px 0;
+  background: rgba(224, 164, 74, 0.08);
+}
+.story-card-src {
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+.story-card-title {
+  font-weight: 600;
+}
+.story-card-meta {
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+.story-card-actions {
+  display: flex;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+.story-card.is-folded {
+  display: block;
+  font-size: 0.82rem;
+  border-color: var(--border);
+  border-left-color: var(--muted);
+  background: transparent;
+}
+.story-stop {
+  font-size: 0.85rem;
+  color: #f0c46a;
+  border-left: 3px solid #c0473a;
+  padding: 0.15rem 0.5rem;
+}
+/* The quick actions step back: "What now?" and the text box lead. */
+.actions .action-grid .button {
+  min-height: 32px;
+  padding: 0.2rem 0.65rem;
+  font-size: 0.82rem;
+}
+@media (max-width: 899px) {
+  .whatnow {
+    display: none;
+  }
+  .actions .action-grid .button {
+    min-height: 40px;
+  }
+}
+@media (min-width: 900px) {
+  .whatnow-chips {
+    display: none;
+  }
+  .side:has(> .whatnow) .story {
+    min-height: 40%;
   }
 }

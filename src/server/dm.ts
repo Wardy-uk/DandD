@@ -24,6 +24,7 @@ import type { HappeningFacts } from '../rules/happenings.ts';
 import { SPECIES } from '../rules/life.ts';
 import { regionDanger, regionPlan } from '../world/regions.ts';
 import { regionSites } from '../world/sites.ts';
+import { bearing8, bearingWord, tilesBetween, whereText } from '../world/bearing.ts';
 import { directionTarget } from '../world/direction.ts';
 import { TERRAIN_WORDS, regionOfTile } from '../world/tiles.ts';
 import { placeOfPlane } from './dungeons.ts';
@@ -43,7 +44,13 @@ export interface StoryLine {
   speaker: string | null;
   text: string;
   placeId: string | null;
+  /** Phase 5a: a card in the story (an offer, an offer asked again at its target, a reminder, a stopped walk), else null. */
+  card: StoryCard | null;
+  /** The arc a card is about. */
+  arcId: number | null;
 }
+
+export type StoryCard = 'offer' | 'here' | 'reminder' | 'stopped';
 
 export const MAX_INPUT_CHARS = 500;
 export const MAX_TOOL_ROUNDS = 3;
@@ -138,6 +145,14 @@ function ago(fromIso: string, now: number): string {
   return `${Math.floor(h / 24)} days ago`;
 }
 
+/** "about 30 tiles north-west": for somewhere nobody has found (never the exact distance). */
+function roughWhere(from: { x: number; y: number }, to: { x: number; y: number }): string {
+  const d = tilesBetween(from, to);
+  const b = bearing8(to.x - from.x, to.y - from.y);
+  if (!b || d <= 3) return 'around here';
+  return `about ${d <= 10 ? d : Math.round(d / 5) * 5} tiles ${bearingWord(b)}`;
+}
+
 function dirName(dx: number, dy: number): string {
   if (dx === 0 && dy === 0) return 'here';
   const a = (Math.atan2(dy, dx) * 180) / Math.PI;
@@ -168,16 +183,16 @@ export class DungeonMaster {
   // Story lines.
 
   /** Writes a line to each recipient's log and sends it to them live. */
-  addLine(recipients: Adv[], kind: LineKind, speaker: string | null, text: string, placeId: string | null): void {
+  addLine(recipients: Adv[], kind: LineKind, speaker: string | null, text: string, placeId: string | null, card: { card: StoryCard; arcId: number | null } | null = null): void {
     const db = this.game.ctx.db;
     const ts = this.game.ctx.clock().toISOString();
-    const ins = db.prepare('INSERT INTO story_lines (adventurer_id, ts, kind, speaker, text, place_id) VALUES (?, ?, ?, ?, ?, ?)');
+    const ins = db.prepare('INSERT INTO story_lines (adventurer_id, ts, kind, speaker, text, place_id, card, arc_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
     const seen = new Set<number>();
     for (const a of recipients) {
       if (seen.has(a.id)) continue;
       seen.add(a.id);
-      const id = Number(ins.run(a.id, ts, kind, speaker, text, placeId).lastInsertRowid);
-      const line: StoryLine = { id, advId: a.id, ts, kind, speaker, text, placeId };
+      const id = Number(ins.run(a.id, ts, kind, speaker, text, placeId, card?.card ?? null, card?.arcId ?? null).lastInsertRowid);
+      const line: StoryLine = { id, advId: a.id, ts, kind, speaker, text, placeId, card: card?.card ?? null, arcId: card?.arcId ?? null };
       this.game.emit({ to: 'player', playerId: a.playerId, msg: { t: 'story', line } });
       const n = (this.sincePrune.get(a.id) ?? 0) + 1;
       if (n >= STORY_PRUNE_EVERY) {
@@ -206,12 +221,14 @@ export class DungeonMaster {
       speaker: string | null;
       text: string;
       place_id: string | null;
+      card: StoryCard | null;
+      arc_id: number | null;
     }>;
     const more = rows.length > limit;
     const lines = rows
       .slice(0, limit)
       .reverse()
-      .map((r) => ({ id: Number(r.id), advId: r.adventurer_id, ts: r.ts, kind: r.kind, speaker: r.speaker, text: r.text, placeId: r.place_id }));
+      .map((r) => ({ id: Number(r.id), advId: r.adventurer_id, ts: r.ts, kind: r.kind, speaker: r.speaker, text: r.text, placeId: r.place_id, card: r.card ?? null, arcId: r.arc_id === null || r.arc_id === undefined ? null : Number(r.arc_id) }));
     return { lines, more };
   }
 
@@ -828,13 +845,14 @@ export class DungeonMaster {
       const within = g.localPlace(a)?.id ?? null;
       const near = g
         .discoveredPlaces()
-        .map((p) => ({ p, d: Math.round(Math.hypot(p.x - a.x, p.y - a.y)) }))
+        .map((p) => ({ p, d: tilesBetween(a, p) }))
         .filter((x) => x.d <= 300)
         .sort((x, y) => x.d - y.d)
         .slice(0, 12);
       if (near.length) {
-        out.push('Known places nearby (id | name | kind | distance | direction):');
-        for (const { p, d } of near) out.push(p.id === within ? `- ${p.id} | ${p.name} | ${p.kind} | here: the adventurer is in it | -` : `- ${p.id} | ${p.name} | ${p.kind} | ${d <= 1 ? 'here' : `${d} tiles`} | ${dirName(p.x - a.x, p.y - a.y)}`);
+        // Phase 5a: tiles and bearing from the engine (Wardy was told the Oak was "south", then "north-west", from one tile).
+        out.push('Known places nearby (id | name | kind | where from the adventurer, tiles and compass bearing):');
+        for (const { p } of near) out.push(p.id === within ? `- ${p.id} | ${p.name} | ${p.kind} | here: the adventurer is in it | -` : `- ${p.id} | ${p.name} | ${p.kind} | ${whereText(a, p)}`);
       }
     }
     const town = g.settlementAt(a);
@@ -923,16 +941,26 @@ export class DungeonMaster {
       out.push('Jobs this adventurer has taken (taken job id | title | handed in at | ready?), for talk_effect turn_in_job:');
       for (const t of held) {
         const r = g.jobs.readiness(a, t);
-        out.push(`- ${t.id} | ${g.naming.overlay([t.job])[0]?.title ?? t.job.title} | ${r.atName}${town?.id === r.at ? ' (here)' : ''} | ${r.ready ? 'ready' : 'not yet'}: ${r.status}`);
+        const at = g.placeInfo(r.at);
+        out.push(`- ${t.id} | ${g.naming.overlay([t.job])[0]?.title ?? t.job.title} | ${r.atName}${town?.id === r.at ? ' (here)' : ''} | ${r.ready ? 'ready' : 'not yet'}: ${r.status}${town?.id !== r.at && at ? ` (${r.atName} is ${whereText(a, at)})` : ''}`);
       }
     }
     const heard = this.leadsOf(a.id);
-    if (heard.length) out.push(`Leads this adventurer has already heard: ${heard.map((l) => l.text).join(' | ')}`);
+    if (heard.length) {
+      // Phase 5a: where each points, from the engine: exact for a found place, rough for a rumour of one nobody has found.
+      out.push('Leads this adventurer has already heard (rumour | where it points from the adventurer):');
+      for (const l of heard) out.push(`- ${l.text} | ${l.placeName ? `${l.placeName}, ${whereText(a, l.area)}` : `somewhere ${roughWhere(a, l.area)} (nobody has found it: never name it)`}`);
+    }
     const w = g.npcs.wanted(a.id);
     if (w.length && !town) out.push(`Wanted in: ${w.map((x) => `${x.placeName ?? x.placeId} (${x.bounty} gold)`).join(', ')}.`);
     // Phase 4a: the region's factions and this adventurer's standing; their arcs; what the world remembers.
     const factionIds = dPlace === null ? this.factionLines(a, out) : [];
     out.push(...g.arcs.contextFor(a));
+    // Phase 5a: offers waiting (the DM brings one up in character, a bounded number of times) and "what now" to end on.
+    if (dPlace === null) {
+      out.push(...g.arcs.offersContext(a));
+      out.push(...g.whatNow.contextFor(a));
+    }
     const facts = g.chronicle.relevant(
       { adv: a.id, places: [local?.id, dPlace].filter((x): x is string => typeof x === 'string'), npcs: (local ? g.npcs.ensure(local.id).filter((n) => n.alive).map((n) => n.id) : []).slice(0, 12), factions: factionIds, arcs: g.arcs.idsFor(a.id) },
       a,
@@ -1025,8 +1053,7 @@ export class DungeonMaster {
     const p = this.game.discoveredPlaces().find((x) => x.id === placeId);
     const row = this.game.ctx.db.prepare('SELECT x, y FROM places WHERE id = ?').get(placeId) as { x: number; y: number } | undefined;
     if (!row) return 'somewhere';
-    const d = Math.round(Math.hypot(row.x - a.x, row.y - a.y));
-    return `${p ? p.name : 'an unfound place'}, about ${d} tiles ${dirName(row.x - a.x, row.y - a.y)}`;
+    return p ? `${p.name}, ${whereText(a, row)}` : `an unfound place, ${roughWhere(a, row)}`;
   }
 
   /** Leads the people here (a settlement, hamlet or inhabited site) could share and this adventurer has not heard. */
@@ -1424,6 +1451,9 @@ export class DungeonMaster {
         event = job.first
           ? `${a.name} arrives at ${row.name} (${row.kind}) for the first time. Set the scene in ${lean || site ? '1 or 2' : '2 to 4'} sentences: what they see, hear and smell, and one thing that catches the eye. No NPC speech.`
           : `${a.name} is back at ${row.name}. One short sentence noting what has or has not changed.`;
+        // Phase 5a: end on a real next step from the engine's "what now" (its bearing, never a guessed one).
+        const next = this.game.whatNow.items(a).find((i) => i.kind !== 'foes' && i.kind !== 'gather');
+        if (next) event += ` Then end on this next step, in the world's words: ${next.headline}${next.where ? ` (${next.where})` : ''}.`;
       }
       text = await this.narrateCall(feature, a, tier, event, tier === 'dm' ? (lean ? 700 : 1500) : 600, members);
     } else if (this.game.ai.available() && this.game.ai.band() === 'capped') {
