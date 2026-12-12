@@ -153,7 +153,8 @@ export interface MysterySeed {
 
 export type Validated = { ok: true; seed: ValidSeed } | { ok: false; why: string[] };
 
-const KEY_RE = /^[a-z0-9_]{1,12}$/i;
+// Live, 12 Dec 2026: the first real seed used keys longer than 12 and was refused; the prompt now states the limit.
+const KEY_RE = /^[a-z0-9_]{1,32}$/i;
 
 /**
  * Checks a seed against the region (decision 7): the settlement exists here

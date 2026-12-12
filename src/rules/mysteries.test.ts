@@ -98,6 +98,8 @@ test('each failure gives its code with where, never the seed text', () => {
     ['glimpse_restates@fact3', (s) => (s.facts[3].glimpse = 'Rowan’s boots')],
     ['glimpse_restates@fact4', (s) => (s.facts[4].glimpse = 'You see it: Rowan is held under the reeds past the old ford, and you shiver.')],
     ['no_stages', (s) => (s.stages = [])],
+    ['bad_key@fact0', (s) => (s.facts[0].key = 'k'.repeat(33))],
+    ['bad_key@fact0', (s) => (s.facts[0].key = 'has space')],
   ];
   const texts = proofTexts(base());
   for (const [code, mutate] of cases) {
@@ -177,4 +179,15 @@ test('steps fall due at the n-th midnight or n whole game days after first conta
   assert.equal(stepDueAt({ after: 'midnights', n: 1 }, contact), GAME_DAY_MS);
   assert.equal(stepDueAt({ after: 'midnights', n: 2 }, contact), 2 * GAME_DAY_MS);
   assert.equal(stepDueAt({ after: 'game_days', n: 1 }, contact), contact + GAME_DAY_MS);
+});
+
+test('keys up to 32 characters pass (the first live seed used keys longer than 12)', () => {
+  const s = base();
+  const old = s.facts[0].key;
+  const long = 'a_long_fact_key_of_32_characters'.slice(0, 32);
+  assert.equal(long.length, 32);
+  // Rename the key everywhere it is referenced, as a seed would write it.
+  const swapped = JSON.parse(JSON.stringify(s).split(`"${old}"`).join(`"${long}"`));
+  const v = check(swapped);
+  assert.ok(v.ok, JSON.stringify(v));
 });

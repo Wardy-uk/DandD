@@ -351,7 +351,7 @@ ${BANDS}
 
 A mystery is a local problem centred on ONE existing settlement (a hamlet counts): people whose motives matter, hidden truths, consequences if it is ignored, and one or two hidden links to a wider mythology. It happens to whoever walks in: no quest-giver, nothing to accept. The rest of the region stays as it is. The engine gates every truth by stage and checks everything you return; it refuses anything outside these rules.
 
-REFERENCES (use only the ids you are given): an existing person "npc:<id>"; a person you add "new:<key>"; a place "place:<id>"; a thread "thread:<key>"; a fact by its key. Keys are short (letters, digits, underscore).
+REFERENCES (use only the ids you are given): an existing person "npc:<id>"; a person you add "new:<key>"; a place "place:<id>"; a thread "thread:<key>"; a fact by its key. Keys are short: 1 to 32 characters, only letters, digits and underscore, each unique.
 
 WHAT TO WRITE (guidance, not counted by the engine): 4 to 8 named people in all (the settlement's existing people count; add the rest, role local or guard only, with a title of one to three words and a one-word manner), 3 to 8 threads, 4 to 6 stages, 1 or 2 facts of kind link.
 - settlement_id: one of the settlements offered.
