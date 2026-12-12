@@ -413,6 +413,30 @@ describe('the canon tools', () => {
     }
   });
 
+  test('note_knowledge by fact id: only a fact this scene could show, never one from elsewhere in the world', async () => {
+    const t = setup();
+    try {
+      const st = t.game.dm.turnState(t.a);
+      const exec = (i: Record<string, unknown>) => t.game.dm.exec('note_knowledge', i, st);
+      const tamsin = alive(t);
+      const away = unfoundPlace(t);
+      const elsewhere = t.game.knowledge.addFact({ kind: 'canon', subject: { kind: 'place', ref: away.id }, text: 'The crypt under the camp holds Rowan.', source: 'dm', hidden: true });
+      const elsewhereOpen = t.game.knowledge.addFact({ kind: 'canon', subject: { kind: 'place', ref: away.id }, text: 'The camp fire burns blue.', source: 'dm' });
+      const here = t.game.knowledge.addFact({ kind: 'canon', subject: { kind: 'npc', ref: String(tamsin.id) }, text: 'Tamsin has a fresh wound.', source: 'dm' });
+      const secret = t.game.knowledge.addFact({ kind: 'canon', subject: { kind: 'npc', ref: String(tamsin.id) }, text: 'Tamsin went into the reeds last night.', source: 'dm', hidden: true });
+      for (const f of [elsewhere, elsewhereOpen]) {
+        const r = exec(belief({ status: 'known', fact_id: f.id, source: 'seen' }));
+        assert.equal(r.ok, false);
+        assert.match(r.text, /not part of this scene/);
+      }
+      assert.ok(!t.game.knowledge.beliefs(t.a.id).some((b) => b.text.includes('Rowan') || b.text.includes('blue')), 'nothing from elsewhere reached Ada');
+      assert.equal(exec(belief({ status: 'known', fact_id: here.id, source: 'seen' })).ok, true);
+      assert.equal(exec(belief({ status: 'known', fact_id: secret.id, source: 'seen' })).ok, true, 'a secret of this scene may be discovered');
+    } finally {
+      await t.done();
+    }
+  });
+
   test('a turn writes at most a handful of records', async () => {
     const t = setup();
     try {

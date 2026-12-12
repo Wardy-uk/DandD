@@ -253,7 +253,7 @@ function relationOf(g: Game, raw: unknown): { kind: 'affirms' | 'contradicts'; f
 }
 
 /** note_knowledge: what this adventurer (or the table) now believes, or a change to one of their beliefs. */
-export function noteKnowledge(g: Game, st: CanonTurn, i: Record<string, unknown>): Result {
+export function noteKnowledge(g: Game, st: CanonTurn, i: Record<string, unknown>, inScene: (factId: number) => boolean = () => false): Result {
   const off = gate(st);
   if (off) return off;
   if (typeof i.status !== 'string' || !(STATUSES as readonly string[]).includes(i.status)) return { ok: false, text: 'Status is known, suspected, rumour, claim or contradicted.' };
@@ -285,6 +285,8 @@ export function noteKnowledge(g: Game, st: CanonTurn, i: Record<string, unknown>
   if (hasFact) {
     const f = int(i.fact_id) === null ? null : g.knowledge.fact(i.fact_id as number);
     if (!f || f.kind !== 'canon') return { ok: false, text: `There is no canon fact f${String(i.fact_id)}.` };
+    // Structural, not a prompt rule: a fact from elsewhere in the world never reaches a player's What you know.
+    if (!inScene(f.id)) return { ok: false, text: `f${f.id} is not part of this scene: note what the adventurer meets here.` };
     factId = f.id;
     words = f.text;
   } else {

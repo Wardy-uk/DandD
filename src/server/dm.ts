@@ -29,7 +29,7 @@ import { directionTarget } from '../world/direction.ts';
 import { TERRAIN_WORDS, regionOfTile } from '../world/tiles.ts';
 import { CANON_OFF_NOTE, CANON_TOOLS, noteKnowledge, recordFact } from './canon.ts';
 import type { CanonTurn } from './canon.ts';
-import { buildPublicScene, buildScene } from './context.ts';
+import { buildPublicScene, buildScene, here, subjectsOf } from './context.ts';
 import type { Pace } from './context.ts';
 import { placeOfPlane } from './dungeons.ts';
 import type { Adv, Game } from './game.ts';
@@ -514,7 +514,7 @@ export class DungeonMaster {
       case 'record_fact':
         return recordFact(this.game, st, i);
       case 'note_knowledge':
-        return noteKnowledge(this.game, st, i);
+        return noteKnowledge(this.game, st, i, (id) => this.sceneFact(st, id));
       case 'arc_beat':
         return this.game.arcs.dmBeat(st.speaker, i.arc_id, i.npc_id, i.choice);
       case 'rest':
@@ -530,6 +530,21 @@ export class DungeonMaster {
   }
 
   /** An NPC present and alive: of the speaker's settlement, hamlet or site, or road folk standing beside them (3b). The dead are never present. */
+  /**
+   * May note_knowledge hand this fact to someone at the table? Only a fact the
+   * scene could show the DM: current canon about a subject here, a secret
+   * every member's scene holds, or one somebody here already believes. Never
+   * a fact from elsewhere in the world, whatever id the model names.
+   */
+  sceneFact(st: TurnState, factId: number): boolean {
+    const g = this.game;
+    const ids = st.members.map((m) => m.id);
+    if (g.knowledge.holding(ids, factId).length) return true;
+    const subjects = subjectsOf(here(g, st.speaker), st.members);
+    if (g.knowledge.current(subjects, false).some((f) => f.id === factId)) return true;
+    return st.members.every((m) => g.knowledge.secretsFor(m, subjects).some((f) => f.id === factId));
+  }
+
   presentNpc(st: { speaker: Adv; placeId: string | null }, raw: unknown): Npc | null {
     if (typeof raw !== 'number' || !Number.isInteger(raw)) return null;
     const n = this.game.npcs.get(raw);
