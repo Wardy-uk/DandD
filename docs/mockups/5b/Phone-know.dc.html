@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<title>Quest phone: What you know</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#111318}
+.b{min-height:44px;padding:0 14px;font:600 14px/1 Inter,system-ui,sans-serif;border-radius:6px;cursor:pointer;color:#e9e6df;background:transparent;border:1px solid #2a2f3a}
+.gh{margin:10px 0 2px;display:flex;align-items:baseline;gap:8px;font:600 18px/1.2 'Cormorant Garamond',serif;color:#efe9dc}
+.gh span{font:500 12px Inter,sans-serif;color:#a7a39a}
+.e{padding:5px 0;border-top:1px solid #2a2f3a}
+.t{margin:0;font-size:15px;line-height:1.4;color:#e9e6df}
+.m{margin:2px 0 0;font-size:13px;line-height:1.35;color:#a7a39a}
+</style>
+</helmet>
+<div style="width:390px;height:844px;display:flex;flex-direction:column;background:#111318;color:#e9e6df;font:15px/1.5 Inter,system-ui,sans-serif;overflow:hidden">
+<header style="height:52px;flex:none;display:flex;align-items:center;gap:8px;padding:0 10px;border-bottom:1px solid #2a2f3a;background:#1a1d24">
+<span style="font:700 20px/1 'Cormorant Garamond',serif;letter-spacing:0.14em">QUEST</span>
+<span style="display:inline-flex;border:1px solid #2a2f3a;border-radius:6px;overflow:hidden;margin-left:auto">
+<button style="min-height:40px;padding:0 12px;font:600 14px Inter,sans-serif;border:0;background:#e0a44a;color:#1a1408">Map</button>
+<button style="min-height:40px;padding:0 12px;font:600 14px Inter,sans-serif;border:0;background:transparent;color:#a7a39a">Chart</button>
+</span>
+</header>
+<aside style="flex:1;min-height:0;display:flex;flex-direction:column;background:#1a1d24">
+<div style="flex:none;padding:10px 16px 10px;border-bottom:1px solid #2a2f3a">
+<div style="display:flex;align-items:center;gap:12px">
+<button class="b">Back</button>
+<h2 style="margin:0;font:600 23px/1.1 'Cormorant Garamond',serif">What you know</h2>
+</div>
+<p class="m" style="margin-top:8px">What Wardy has seen, heard or come to believe. Some of it may be wrong.</p>
+</div>
+<section aria-label="What you know" style="flex:1;min-height:0;overflow:hidden;padding:0 16px 12px">
+<h3 class="gh">Known <span>you saw it yourself</span></h3>
+<div class="e"><p class="t">The bell in Marshby's tower rang at dusk, and the tower was empty.</p><p class="m">Seen, Marshby · today 17:52</p></div>
+<div class="e"><p class="t">Rowan Hale stood at the edge of the reeds and called your name, then was gone.</p><p class="m">Seen, the reeds south of Marshby · today 18:40</p></div>
+<h3 class="gh">Suspected <span>your own hunch</span></h3>
+<div class="e"><p class="t">The ones who come back from the reeds are not quite who they were.</p><p class="m">After Tamsin's warning · today 18:10</p></div>
+<h3 class="gh">Rumours <span>heard, nobody stands behind it</span></h3>
+<div class="e"><p class="t">Shepherds swear they hear their dead children calling from the Whispering Oak after dark, and nobody will go and look.</p><p class="m">Heard on the road · The Whispering Oak · 11 Dec 16:45</p></div>
+<h3 class="gh">Claims <span>someone told you</span></h3>
+<div class="e"><p class="t">People vanish from Marshby. Some of them come back.</p><p class="m">Tamsin Reed said it, wounded, at the inn door · today 18:05</p></div>
+<h3 class="gh">Contradicted <span>something since says otherwise</span></h3>
+<div class="e"><p class="t" style="color:#a7a39a;text-decoration:line-through;text-decoration-color:#6b6760">The sexton rings the bell every dusk.</p><p class="m">Rumour, heard in Marshby · today 17:30<br>Contradicted: you saw the tower empty when it rang · today 17:52</p></div>
+</section>
+</aside>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

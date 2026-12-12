@@ -189,8 +189,8 @@ function referencedBy(db: DatabaseSync, tbl: string, key: Key): { what: string; 
     if (job) return { what: 'a job on it was taken', at: job.taken_at };
   }
   if (tbl === 'leads') {
-    const h = db.prepare('SELECT heard_at FROM leads_heard WHERE lead_id = ? ORDER BY heard_at LIMIT 1').get(Number(key.id)) as { heard_at: string } | undefined;
-    if (h) return { what: 'someone has heard this lead', at: h.heard_at };
+    const h = db.prepare('SELECT learned_at FROM knowledge WHERE lead_id = ? ORDER BY learned_at LIMIT 1').get(Number(key.id)) as { learned_at: string } | undefined;
+    if (h) return { what: 'someone has heard this lead', at: h.learned_at };
   }
   return null;
 }

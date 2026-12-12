@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<title>Quest phone: the What you know button</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#111318}
+.b{min-height:44px;padding:0 14px;font:600 14px/1 Inter,system-ui,sans-serif;border-radius:6px;cursor:pointer;color:#1a1408;background:#e0a44a;border:1px solid #e0a44a}
+.q{color:#e9e6df;background:transparent;border:1px solid #2a2f3a}
+.c{flex:none;min-height:44px;padding:0 14px;font:600 14px/1.2 Inter,sans-serif;border-radius:999px;color:#e9e6df;background:#1a1d24;border:1px solid #2a2f3a;white-space:nowrap}
+.c span{font-weight:400;color:#a7a39a}
+.dm{margin:0;font:500 17px/1.45 'Cormorant Garamond',Georgia,serif;color:#efe9dc}
+</style>
+</helmet>
+<div style="width:390px;height:844px;position:relative;display:flex;flex-direction:column;background:#111318;color:#e9e6df;font:15px/1.5 Inter,system-ui,sans-serif;overflow:hidden">
+<header style="height:52px;flex:none;display:flex;align-items:center;gap:8px;padding:0 10px;border-bottom:1px solid #2a2f3a;background:#1a1d24">
+<span style="font:700 20px/1 'Cormorant Garamond',serif;letter-spacing:0.14em">QUEST</span>
+<span style="display:inline-flex;border:1px solid #2a2f3a;border-radius:6px;overflow:hidden;margin-left:auto">
+<button style="min-height:40px;padding:0 12px;font:600 14px Inter,sans-serif;border:0;background:#e0a44a;color:#1a1408">Map</button>
+<button style="min-height:40px;padding:0 12px;font:600 14px Inter,sans-serif;border:0;background:transparent;color:#a7a39a">Chart</button>
+</span>
+</header>
+<div style="flex:1;position:relative;background:#0b0d11">
+<svg width="390" height="792" viewBox="0 0 390 792" aria-hidden="true" style="display:block">
+<defs><pattern id="g3" width="32" height="32" patternUnits="userSpaceOnUse"><rect width="32" height="32" fill="#33492d"></rect><path d="M32 0H0V32" fill="none" stroke="#2d4128"></path></pattern></defs>
+<rect width="390" height="792" fill="url(#g3)"></rect>
+<path d="M0 230 C120 210 200 260 390 250" fill="none" stroke="#2c5a72" stroke-width="18"></path>
+<g fill="#6b5a44" stroke="#1a1408" stroke-width="2"><rect x="150" y="90" width="28" height="22"></rect><rect x="190" y="84" width="26" height="28"></rect></g>
+<g fill="#8a7f6c" stroke="#1a1408" stroke-width="2"><rect x="230" y="56" width="14" height="56"></rect><path d="M226 56 L237 38 L248 56 Z"></path></g>
+<text x="140" y="74" fill="#efe9dc" font-family="Cormorant Garamond, serif" font-size="18" font-weight="700">Marshby</text>
+<circle cx="194" cy="136" r="10" fill="#e0a44a" stroke="#1a1408" stroke-width="3"></circle>
+</svg>
+</div>
+<aside style="position:absolute;left:0;right:0;bottom:0;height:612px;display:flex;flex-direction:column;background:#1a1d24;border-top:1px solid #2a2f3a;border-radius:14px 14px 0 0;box-shadow:0 -8px 24px rgba(0,0,0,.4)">
+<button style="flex:none;display:flex;flex-direction:column;gap:6px;padding:8px 16px 10px;font:inherit;color:inherit;background:transparent;border:0;text-align:left">
+<span style="align-self:center;width:40px;height:4px;border-radius:2px;background:#2a2f3a"></span>
+<span style="font:600 20px/1.1 'Cormorant Garamond',serif">Wardy <span style="font:500 13px Inter,sans-serif;color:#a7a39a">Level 3 Ranger · Marshby</span></span>
+<span style="height:6px;border-radius:3px;background:#2a2f3a"><span style="display:block;width:64%;height:6px;border-radius:3px;background:#5f9c55"></span></span>
+</button>
+<div style="flex:none;display:flex;flex-wrap:wrap;gap:8px;padding:2px 16px 12px">
+<button class="b q">Sheet</button>
+<button class="b q">Arcs</button>
+<button class="b q" style="border-color:#e0a44a">What you know <span style="margin-left:6px;padding:2px 7px;border-radius:999px;font:700 12px/1 Inter,sans-serif;color:#1a1408;background:#e0a44a">2 new</span></button>
+<button class="b q">Rest</button>
+<button class="b q">Meditate</button>
+</div>
+<div style="flex:1;min-height:0;overflow:hidden;padding:8px 16px;display:flex;flex-direction:column;gap:8px;justify-content:flex-end;background:#15181e;border-top:1px solid #2a2f3a">
+<p class="dm"><span style="font:700 15px Inter,sans-serif;color:#e0a44a">DM</span> The bell swings on and on above you. You climb the last rungs and the tower room is empty: rope still, dust unbroken, the bronze moving on its own.</p>
+<p style="margin:0;font-size:13px;color:#a7a39a;font-style:italic">Noted in What you know: the bell rang with no one in the tower.</p>
+<p class="dm"><span style="font:700 15px Inter,sans-serif;color:#e0a44a">DM</span> Below, the street has emptied. One shutter is open a crack, and someone behind it is watching you, not the tower.</p>
+</div>
+<div aria-label="What now" style="flex:none;display:flex;gap:8px;align-items:center;padding:8px 0 8px 12px;overflow:hidden;background:#15181e;border-top:1px solid #2a2f3a">
+<span style="flex:none;font:600 13px Inter,sans-serif;color:#a7a39a">What now</span>
+<button class="c">The open shutter <span>here</span></button>
+<button class="c">The reeds <span>6 S</span></button>
+</div>
+<form style="flex:none;padding:8px 12px 10px;border-top:1px solid #2a2f3a;display:flex;gap:8px;background:#15181e">
+<label for="say3" style="position:absolute;left:-9999px">Say or do</label>
+<input id="say3" placeholder="Say or do anything" style="flex:1;min-width:0;min-height:44px;padding:0 12px;font:16px Inter,sans-serif;color:#e9e6df;background:#111318;border:1px solid #2a2f3a;border-radius:8px">
+<button class="b" style="min-width:72px">Send</button>
+</form>
+</aside>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

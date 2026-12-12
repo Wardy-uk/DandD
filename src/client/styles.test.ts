@@ -20,3 +20,18 @@ test('styles.css: braces balance and @media blocks never nest', () => {
   });
   assert.equal(depth, 0, 'a block is never closed');
 });
+
+test('styles.css: the phase 5b What you know rules sit at the top level, and its button keeps a 44px target on phones', () => {
+  const css = readFileSync(new URL('./styles.css', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  const depthAt = (selector: string): number => {
+    const i = css.indexOf(`${selector} {`);
+    assert.ok(i >= 0, `${selector} is styled`);
+    let depth = 0;
+    for (const ch of css.slice(0, i)) depth += ch === '{' ? 1 : ch === '}' ? -1 : 0;
+    return depth;
+  };
+  for (const sel of ['.know', '.know-line', '.know-line.is-contradicted .know-text', '.fresh-badge', '.actions .action-grid .button.know-button']) assert.equal(depthAt(sel), 0, `${sel} is not inside an @media block`);
+  const rule = css.slice(css.indexOf('.actions .action-grid .button.know-button {'));
+  assert.match(rule.slice(0, rule.indexOf('}')), /min-height: 44px/);
+  assert.match(css.slice(css.indexOf('.know-line.is-contradicted .know-text {')).split('}')[0], /line-through/);
+});

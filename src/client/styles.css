@@ -2083,3 +2083,74 @@ input[aria-invalid='true'] {
     min-height: 40%;
   }
 }
+
+/* Phase 5b: What you know. Grouped by how sure, each line with its source and
+   time; contradicted lines stay, crossed through. The button carries "N new". */
+.know {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+.know > p {
+  margin: 0;
+}
+.know-group {
+  display: flex;
+  flex-direction: column;
+}
+.know .know-head {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin: 0.6rem 0 0.15rem;
+  font-family: var(--display);
+  font-size: 1.2rem;
+  font-weight: 600;
+  line-height: 1.2;
+  color: #efe9dc;
+}
+.know .know-head span {
+  font-family: var(--body);
+  font-size: 0.8rem;
+  font-weight: 500;
+  color: var(--muted);
+}
+.know-line {
+  padding: 0.5rem 0;
+  border-top: 1px solid var(--border);
+  min-width: 0;
+}
+.know-text {
+  margin: 0;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.know-meta {
+  margin: 0.15rem 0 0;
+  font-size: 0.82rem;
+  line-height: 1.35;
+  color: var(--muted);
+}
+.know-line.is-contradicted .know-text {
+  color: var(--muted);
+  text-decoration: line-through;
+  text-decoration-color: #6b6760;
+}
+.button.has-fresh {
+  border-color: var(--accent);
+}
+.fresh-badge {
+  margin-left: 0.4rem;
+  padding: 0.15rem 0.45rem;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--accent-ink);
+  background: var(--accent);
+}
+/* A full 44px target on phones too (the 5a action grid is 40px there). */
+.actions .action-grid .button.know-button {
+  min-height: 44px;
+}

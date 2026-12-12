@@ -214,7 +214,7 @@ test('phase 5a: schema 9 migrates a schema 8 database additively (offers waiting
     const count = (t: string): number => Number((db.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get() as { n: number }).n);
     const before = Object.fromEntries(tables.map((t) => [t, count(t)]));
     assert.ok(before.arcs === 2 && before.story_lines === 1, 'the fixture has rows to keep');
-    assert.equal(migrate(db, clock), MIGRATIONS[MIGRATIONS.length - 1].version);
+    assert.equal(migrate(db, clock, MIGRATIONS.filter((m) => m.version <= 9)), 9);
     assert.equal(schemaVersion(db), 9);
     for (const t of tables) assert.equal(count(t), before[t] + (t === 'schema_version' ? 1 : 0), `${t} kept`);
     const arcs = db.prepare('SELECT status, parked_at, reminded_at, dm_left FROM arcs ORDER BY id').all() as Array<{ status: string; parked_at: string | null; reminded_at: string | null; dm_left: number }>;
@@ -222,7 +222,98 @@ test('phase 5a: schema 9 migrates a schema 8 database additively (offers waiting
     const line = db.prepare('SELECT text, card, arc_id FROM story_lines').get() as { text: string; card: string | null; arc_id: number | null };
     assert.deepEqual([line.text, line.card, line.arc_id], ['Something to take on.', null, null]);
     assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
-    assert.equal(migrate(db, clock), 9, 'idempotent');
+    assert.equal(migrate(db, clock, MIGRATIONS.filter((m) => m.version <= 9)), 9, 'idempotent');
+  } finally {
+    db.close();
+  }
+});
+
+test('phase 5b: schema 10 migrates a schema 9 database additively (heard leads become rumours, NPC notes become memory facts in order, approximate, at last_met)', () => {
+  const db = openDb(join(dir, 'from9.db'));
+  try {
+    const clock = pinnedClock();
+    assert.equal(migrate(db, clock, MIGRATIONS.filter((m) => m.version <= 9)), 9);
+    const now = clock().toISOString();
+    db.prepare("INSERT INTO players (username, password_hash, created_at) VALUES ('wren', 'x', ?)").run(now);
+    db.prepare("INSERT INTO adventurers (player_id, name, x, y, created_at, last_seen_at) VALUES (1, 'Ada', 0, 0, ?, ?)").run(now, now);
+    db.prepare("INSERT INTO adventurers (player_id, name, x, y, created_at, last_seen_at) VALUES (1, 'Bo', 0, 0, ?, ?)").run(now, now);
+    db.prepare("INSERT INTO regions (rx, ry, name, theme, danger, named_by, created_at) VALUES (0, 0, 'Ashford', 'meadow', 1, 'template', ?)").run(now);
+    db.prepare("INSERT INTO places (id, rx, ry, kind, name, named_by, x, y, created_at) VALUES ('0_0_p0', 0, 0, 'settlement', 'Brackwell', 'template', 0, 0, ?)").run(now);
+    db.prepare("INSERT INTO places (id, rx, ry, kind, name, named_by, x, y, created_at) VALUES ('0_0_p1', 0, 0, 'ruin', 'Old Keep', 'template', 9, 9, ?)").run(now);
+    db.prepare("INSERT INTO leads (rx, ry, place_id, text, source, created_at) VALUES (0, 0, '0_0_p1', 'Stones to the north.', 'template', ?)").run(now);
+    db.prepare("INSERT INTO leads (rx, ry, place_id, text, source, created_at) VALUES (0, 0, '0_0_p0', 'Bread in Brackwell.', 'template', ?)").run(now);
+    db.prepare("INSERT INTO npcs (place_id, slot, role, name, named_by, x, y, created_at) VALUES ('0_0_p0', 0, 'smith', 'Hild Wick', 'template', 0, 0, ?)").run(now);
+    db.prepare("INSERT INTO npcs (place_id, slot, role, name, named_by, x, y, created_at) VALUES ('0_0_p0', 1, 'healer', 'Marrick', 'template', 1, 0, ?)").run(now);
+    db.prepare('INSERT INTO leads_heard (adventurer_id, lead_id, heard_at, from_npc) VALUES (1, 1, ?, 2)').run('2026-12-05T10:00:00.000Z');
+    db.prepare('INSERT INTO leads_heard (adventurer_id, lead_id, heard_at, from_npc) VALUES (2, 2, ?, NULL)').run('2026-12-04T09:00:00.000Z');
+    db.prepare('INSERT INTO leads_heard (adventurer_id, lead_id, heard_at, from_npc) VALUES (1, 2, ?, NULL)').run('2026-12-06T08:00:00.000Z');
+    db.prepare('INSERT INTO npc_relations (npc_id, adventurer_id, disposition, notes, last_met) VALUES (1, 1, 2, ?, ?)').run(JSON.stringify(['Bought a sword.', 'Haggled hard.', 'Came back hurt.']), '2026-12-05T12:00:00.000Z');
+    db.prepare("INSERT INTO npc_relations (npc_id, adventurer_id, disposition, notes, last_met) VALUES (2, 1, 0, '[]', NULL)").run();
+    db.prepare('INSERT INTO npc_relations (npc_id, adventurer_id, disposition, notes, last_met) VALUES (1, 2, -1, ?, NULL)').run(JSON.stringify(['Owes me.']));
+    const tables = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all() as Array<{ name: string }>).map((r) => r.name);
+    const count = (t: string): number => Number((db.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get() as { n: number }).n);
+    const before = Object.fromEntries(tables.map((t) => [t, count(t)]));
+    assert.equal(migrate(db, clock), MIGRATIONS[MIGRATIONS.length - 1].version);
+    assert.equal(schemaVersion(db), 10);
+    for (const t of tables) assert.equal(count(t), before[t] + (t === 'schema_version' ? 1 : 0), `${t} kept (nothing dropped or emptied)`);
+    // Heard leads: rumours that point at the lead (no copied words), in the order they were heard, times and sources kept.
+    const k = db.prepare('SELECT adventurer_id, status, lead_id, fact_id, text, source_kind, source_npc_id, learned_at, approx_time FROM knowledge ORDER BY id').all() as Array<Record<string, unknown>>;
+    assert.deepEqual(
+      k.map((r) => [r.adventurer_id, r.status, r.lead_id, r.fact_id, r.text, r.source_kind, r.source_npc_id, r.learned_at, r.approx_time]),
+      [
+        [2, 'rumour', 2, null, null, 'heard', null, '2026-12-04T09:00:00.000Z', 0],
+        [1, 'rumour', 1, null, null, 'npc', 2, '2026-12-05T10:00:00.000Z', 0],
+        [1, 'rumour', 2, null, null, 'heard', null, '2026-12-06T08:00:00.000Z', 0],
+      ],
+    );
+    // Notes: memory facts about the adventurer, in list order (ids follow it), at last_met (else the migration's time), marked approximate.
+    const f = db.prepare('SELECT id, kind, subject_kind, subject_ref, about_adv, text, source, created_at, approx_time, hidden, supersedes FROM facts ORDER BY id').all() as Array<Record<string, unknown>>;
+    assert.deepEqual(
+      f.map((r) => [r.kind, r.subject_kind, r.subject_ref, r.about_adv, r.text, r.source, r.approx_time, r.hidden, r.supersedes]),
+      [
+        ['memory', 'npc', '1', 1, 'Bought a sword.', 'migration', 1, 0, null],
+        ['memory', 'npc', '1', 1, 'Haggled hard.', 'migration', 1, 0, null],
+        ['memory', 'npc', '1', 1, 'Came back hurt.', 'migration', 1, 0, null],
+        ['memory', 'npc', '1', 2, 'Owes me.', 'migration', 1, 0, null],
+      ],
+    );
+    assert.deepEqual(f.slice(0, 3).map((r) => r.created_at), ['2026-12-05T12:00:00.000Z', '2026-12-05T12:00:00.000Z', '2026-12-05T12:00:00.000Z']);
+    assert.match(String(f[3].created_at), /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/, 'no last_met: a real time, still marked approximate');
+    assert.equal((db.prepare('SELECT disposition FROM npc_relations WHERE npc_id = 1 AND adventurer_id = 1').get() as { disposition: number }).disposition, 2, 'disposition stays a structured field');
+    assert.deepEqual((db.prepare('SELECT knowledge_seen_at FROM adventurers ORDER BY id').all() as Array<{ knowledge_seen_at: string | null }>).map((r) => r.knowledge_seen_at), [null, null]);
+    assert.equal(count('canon_refusals'), 0);
+    assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+    assert.equal(migrate(db, clock), 10, 'idempotent');
+  } finally {
+    db.close();
+  }
+});
+
+test('phase 5b: a belief can never carry truth, and facts are append-only', () => {
+  const db = openDb(join(dir, 'truth.db'));
+  try {
+    const clock = pinnedClock();
+    migrate(db, clock);
+    const now = clock().toISOString();
+    // Truth lives only in facts and the engine's tables: no knowledge column may even be named for it.
+    const cols = (db.prepare('PRAGMA table_info(knowledge)').all() as Array<{ name: string }>).map((c) => c.name);
+    assert.ok(cols.length > 10);
+    for (const c of cols) assert.doesNotMatch(c, /true|truth|false|correct|real/i, `knowledge.${c}`);
+    db.prepare("INSERT INTO players (username, password_hash, created_at) VALUES ('wren', 'x', ?)").run(now);
+    db.prepare("INSERT INTO adventurers (player_id, name, x, y, created_at, last_seen_at) VALUES (1, 'Ada', 0, 0, ?, ?)").run(now, now);
+    const add = db.prepare("INSERT INTO facts (kind, subject_kind, subject_ref, text, source, created_at, supersedes, reason) VALUES ('canon', 'npc', '7', ?, 'dm', ?, ?, ?)");
+    add.run('The bell rings unrung.', now, null, null);
+    for (const sql of ["UPDATE facts SET text = 'x' WHERE id = 1", "UPDATE facts SET subject_ref = '8' WHERE id = 1", 'UPDATE facts SET supersedes = 1 WHERE id = 1', 'DELETE FROM facts WHERE id = 1']) {
+      assert.throws(() => db.exec(sql), /append-only/, sql);
+    }
+    assert.throws(() => add.run('The bell is silent.', now, 1, null), /CHECK/, 'superseding needs a reason');
+    add.run('The bell is silent.', now, 1, 'The rope was cut.');
+    assert.throws(() => add.run('The bell rings again.', now, 1, 'A fork.'), /UNIQUE/, 'a fact is superseded at most once');
+    const learn = db.prepare("INSERT INTO knowledge (adventurer_id, status, fact_id, text, relation, rel_fact_id, rel_field, source_kind, learned_at) VALUES (1, 'known', ?, ?, ?, ?, ?, 'seen', ?)");
+    assert.throws(() => learn.run(1, 'and words', null, null, null, now), /CHECK/, 'one of fact, lead or own words');
+    assert.throws(() => learn.run(null, 'Rowan is at the reeds.', 'contradicts', null, null, now), /CHECK/, 'a relation names its link');
+    assert.throws(() => learn.run(null, 'Rowan is at the reeds.', 'contradicts', 1, 'npc:7:alive=dead', now), /CHECK/, 'one link, not two');
+    learn.run(null, 'Rowan is at the reeds.', 'contradicts', 2, null, now);
   } finally {
     db.close();
   }

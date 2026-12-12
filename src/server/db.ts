@@ -779,6 +779,111 @@ export const MIGRATIONS: Migration[] = [
       ALTER TABLE story_lines ADD COLUMN arc_id INTEGER;
     `,
   },
+  {
+    // Phase 5b: world truth and per-adventurer belief. Additive only: new
+    // tables, one nullable column, no table rebuilt; leads_heard and
+    // npc_relations.notes stay where they are, unused from now on.
+    //
+    // facts: WORLD TRUTH, append-only (the triggers refuse any edit of what a
+    // fact says or what it is about, and any delete). A fact is current when
+    // no other fact supersedes it; superseding is a world change with a
+    // reason. subject_kind already allows 'thread' and 'item' for 5c; the
+    // engine accepts only npc, place, faction and arc in 5b. stage and
+    // mystery_id are reserved for 5c's gating.
+    //
+    // knowledge: what ONE adventurer believes, with how sure they are and
+    // where it came from. It holds a world fact as worded (fact_id), a heard
+    // lead (lead_id, its text read from leads) or their own wording (text).
+    // There is no truth column on it, ever: a belief's relation to the world
+    // is only an explicit link (rel_fact_id or rel_field).
+    //
+    // The data: every heard lead becomes a rumour; every NPC note becomes a
+    // memory fact, in its list order, timed at the relation's last_met
+    // (approximate). source_npc_id has no foreign key, like from_npc before
+    // it: an old one may name a road-folk row that was pruned.
+    version: 10,
+    sql: `
+      CREATE TABLE facts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        kind TEXT NOT NULL CHECK (kind IN ('canon', 'memory')),
+        subject_kind TEXT NOT NULL CHECK (subject_kind IN ('npc', 'place', 'faction', 'arc', 'thread', 'item')),
+        subject_ref TEXT NOT NULL,
+        about_adv INTEGER REFERENCES adventurers(id),
+        text TEXT NOT NULL,
+        source TEXT NOT NULL CHECK (source IN ('dm', 'engine', 'migration')),
+        created_at TEXT NOT NULL,
+        approx_time INTEGER NOT NULL DEFAULT 0 CHECK (approx_time IN (0, 1)),
+        adv_id INTEGER REFERENCES adventurers(id),
+        supersedes INTEGER REFERENCES facts(id),
+        reason TEXT,
+        hidden INTEGER NOT NULL DEFAULT 0 CHECK (hidden IN (0, 1)),
+        stage INTEGER,
+        mystery_id INTEGER,
+        CHECK (supersedes IS NULL OR (reason IS NOT NULL AND length(trim(reason)) > 0))
+      );
+      CREATE INDEX facts_subject ON facts(subject_kind, subject_ref, id);
+      CREATE INDEX facts_about ON facts(about_adv, subject_ref) WHERE about_adv IS NOT NULL;
+      -- One fact supersedes another at most once: the history is a line, never a fork.
+      CREATE UNIQUE INDEX facts_supersedes ON facts(supersedes) WHERE supersedes IS NOT NULL;
+      CREATE TRIGGER facts_no_edit BEFORE UPDATE OF kind, subject_kind, subject_ref, about_adv, text, supersedes, reason, created_at ON facts
+        BEGIN SELECT RAISE(ABORT, 'facts are append-only'); END;
+      CREATE TRIGGER facts_no_delete BEFORE DELETE ON facts
+        BEGIN SELECT RAISE(ABORT, 'facts are append-only'); END;
+
+      CREATE TABLE knowledge (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        adventurer_id INTEGER NOT NULL REFERENCES adventurers(id),
+        status TEXT NOT NULL CHECK (status IN ('known', 'suspected', 'rumour', 'claim', 'contradicted')),
+        fact_id INTEGER REFERENCES facts(id),
+        lead_id INTEGER REFERENCES leads(id),
+        text TEXT,
+        relation TEXT CHECK (relation IN ('affirms', 'contradicts')),
+        rel_fact_id INTEGER REFERENCES facts(id),
+        rel_field TEXT,
+        source_kind TEXT NOT NULL CHECK (source_kind IN ('seen', 'npc', 'adventurer', 'heard', 'hunch', 'migration')),
+        source_npc_id INTEGER,
+        source_adv_id INTEGER REFERENCES adventurers(id),
+        place_id TEXT REFERENCES places(id),
+        learned_at TEXT NOT NULL,
+        changed_at TEXT,
+        approx_time INTEGER NOT NULL DEFAULT 0 CHECK (approx_time IN (0, 1)),
+        prior_status TEXT CHECK (prior_status IN ('known', 'suspected', 'rumour', 'claim')),
+        contradicted_by_text TEXT,
+        contradicted_at TEXT,
+        CHECK ((fact_id IS NOT NULL) + (lead_id IS NOT NULL) + (text IS NOT NULL) = 1),
+        CHECK ((relation IS NULL AND rel_fact_id IS NULL AND rel_field IS NULL) OR (relation IS NOT NULL AND (rel_fact_id IS NOT NULL) + (rel_field IS NOT NULL) = 1))
+      );
+      CREATE INDEX knowledge_adv ON knowledge(adventurer_id, id);
+      CREATE UNIQUE INDEX knowledge_lead ON knowledge(adventurer_id, lead_id) WHERE lead_id IS NOT NULL;
+      CREATE INDEX knowledge_lead_heard ON knowledge(lead_id) WHERE lead_id IS NOT NULL;
+
+      ALTER TABLE adventurers ADD COLUMN knowledge_seen_at TEXT;
+
+      -- Refs and counts only: no prose (the admin never reads the story).
+      CREATE TABLE canon_refusals (
+        id INTEGER PRIMARY KEY,
+        ts TEXT NOT NULL,
+        adventurer_id INTEGER REFERENCES adventurers(id),
+        tool TEXT NOT NULL,
+        subject_kind TEXT,
+        subject_ref TEXT,
+        field TEXT,
+        conflict_fact_id INTEGER REFERENCES facts(id)
+      );
+      CREATE INDEX canon_refusals_ts ON canon_refusals(ts);
+
+      INSERT INTO knowledge (adventurer_id, status, lead_id, source_kind, source_npc_id, learned_at, approx_time)
+        SELECT adventurer_id, 'rumour', lead_id, CASE WHEN from_npc IS NOT NULL THEN 'npc' ELSE 'heard' END, from_npc, heard_at, 0
+        FROM leads_heard ORDER BY heard_at, adventurer_id, lead_id;
+
+      INSERT INTO facts (kind, subject_kind, subject_ref, about_adv, text, source, created_at, approx_time, adv_id, hidden)
+        SELECT 'memory', 'npc', CAST(r.npc_id AS TEXT), r.adventurer_id, j.value, 'migration',
+          COALESCE(r.last_met, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')), 1, NULL, 0
+        FROM npc_relations r, json_each(CASE WHEN json_valid(r.notes) THEN r.notes ELSE '[]' END) j
+        WHERE j.type = 'text' AND length(trim(j.value)) > 0
+        ORDER BY r.npc_id, r.adventurer_id, j.key;
+    `,
+  },
 ];
 
 export function openDb(path: string): DatabaseSync {

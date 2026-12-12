@@ -277,6 +277,19 @@ export function createAdminApp(ctx: Ctx, game?: Game): express.Express {
     res.json({ at: ctx.clock().toISOString(), factions: game.factions.admin(), arcs: game.arcs.counts(), chronicle: game.chronicle.counts() });
   });
 
+  /**
+   * Phase 5b, read only: canon refusals counted by day, tool and field, and the
+   * latest as refs (adventurer, subject, field, the fact it clashed with). No
+   * prose: the admin never reads the story.
+   */
+  app.get('/admin/canon-refusals', (_req, res) => {
+    if (!game) {
+      res.status(404).json({ error: 'not_found' });
+      return;
+    }
+    res.json({ at: ctx.clock().toISOString(), ...game.knowledge.refusals() });
+  });
+
   // -------------------------------------------------------------------------
   // Phase 4b: the world turns (for NEURO's World tab). Contract in the README.
 

@@ -301,6 +301,16 @@ export function gameRouter(ctx: Ctx, game: Game): express.Router {
     res.json({ items: a ? game.whatNow.items(a) : [] });
   }));
 
+  // Phase 5b: What you know. This adventurer's own beliefs as words and times (no fact ids, no links, no truth),
+  // and opening the panel marks them seen (the "N new" badge). Pushed as a 'knowledge' nudge; the client refetches.
+  router.get('/adventurers/:id/knowledge', auth, mine([], (id, _b, res) => {
+    res.json(game.knowledge.panel(id));
+  }));
+  router.post('/adventurers/:id/knowledge/seen', auth, mine([], (id, _b, res) => {
+    game.knowledge.markSeen(id);
+    res.json({ ok: true, fresh: 0 });
+  }));
+
   const arcStatus = (error: string): number => (error === 'no_such_offer' || error === 'no_such_arc' ? 404 : error === 'too_many_arcs' || error === 'not_enough' || error === 'same_target' ? 409 : 400);
   router.post('/adventurers/:id/arcs/:aid/:what', auth, (req: Authed, res) => {
     const aid = parseId(req.params.aid);

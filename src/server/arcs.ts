@@ -1401,7 +1401,7 @@ export class Arcs {
         const nowIso = new Date(this.now()).toISOString();
         const lead = Number(db.prepare("INSERT INTO leads (rx, ry, place_id, text, source, created_at) VALUES (?, ?, ?, ?, 'template', ?)").run(regionOfTile(p.x), regionOfTile(p.y), p.id, `Word from the end of ${this.label(arc)}: there is more to be found at {place:${p.id}}.`, nowIso).lastInsertRowid);
         for (const m of members) {
-          db.prepare('INSERT OR IGNORE INTO leads_heard (adventurer_id, lead_id, heard_at, from_npc) VALUES (?, ?, ?, NULL)').run(m.id, lead, nowIso);
+          this.game.knowledge.hearLead(m.id, lead, null);
           this.game.emit({ to: 'player', playerId: m.playerId, msg: { t: 'leads', advId: m.id, leads: this.game.dm.leadsOf(m.id) } });
         }
       }
@@ -1451,6 +1451,8 @@ export class Arcs {
     const names = members.map((m) => m.name).join(' and ') || 'Someone';
     this.game.chronicle.write('arc_done', at.x, at.y, at.placeId, `${names} saw ${this.label(arc)} through.`, this.tagsOf(arc));
     if (members.length) this.game.dm.addLine(members, 'system', null, `It is done: ${this.game.living.render(this.label(arc), members[0])}.`, at.placeId);
+    // Phase 5b: the DM's next word to them is a big moment and a hook turn.
+    this.game.dm.justFinished(members.map((m) => m.id), true);
     this.pushAll(arc.id);
   }
 
@@ -1466,6 +1468,7 @@ export class Arcs {
     const members = this.joined(arc.id);
     this.game.chronicle.write('arc_failed', at.x, at.y, at.placeId, `${cap(this.label(arc))} failed: ${why}`, this.tagsOf(arc));
     if (members.length) this.game.dm.addLine(members, 'system', null, `Too late. ${why} (${this.game.living.render(this.label(arc), members[0])})`, at.placeId);
+    this.game.dm.justFinished(members.map((m) => m.id), true);
     this.pushAll(arc.id);
   }
 

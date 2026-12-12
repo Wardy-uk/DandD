@@ -14,6 +14,8 @@ import { combatantAt, fightView } from './overlays.ts';
 import { chebyshev } from '../../rules/battlemap.ts';
 import { LeadsList, StoryPanel } from './story.tsx';
 import { ArcsView } from './arcs.tsx';
+import { freshText } from './know.ts';
+import { KnowledgeView } from './knowledge.tsx';
 import { WhatNowBlock } from './whatnow.tsx';
 import type { ShopTab } from './panels.tsx';
 
@@ -61,7 +63,7 @@ export function GameScreen({ player, onSignedOut }: { player: Player; onSignedOu
   const [storyH, setStoryH] = useState<number | null>(readStoryHeight);
   const [sideW, setSideW] = useState<number | null>(() => readSize(SIDE_KEY, SIDE_MIN));
   const [busy, setBusy] = useState(false);
-  const [panel, setPanel] = useState<'main' | 'sheet' | 'shop' | 'arcs'>('main');
+  const [panel, setPanel] = useState<'main' | 'sheet' | 'shop' | 'arcs' | 'know'>('main');
   const [shopTab, setShopTab] = useState<ShopTab>('buy');
 
   const signedOutRef = useRef(onSignedOut);
@@ -91,11 +93,15 @@ export function GameScreen({ player, onSignedOut }: { player: Player; onSignedOu
     store.recapFor = null;
     store.whatNow = [];
     store.whatNowFor = null;
+    store.knowledge = [];
+    store.knowledgeFresh = 0;
+    store.knowledgeFor = null;
     void store.loadSheet();
     void store.loadStory();
     void store.loadLeads();
     void store.loadArcs();
     void store.loadWhatNow();
+    void store.loadKnowledge();
     store.changed();
   };
 
@@ -114,6 +120,8 @@ export function GameScreen({ player, onSignedOut }: { player: Player; onSignedOu
     if (store.myAdvId !== null && store.recapFor !== store.myAdvId) void store.loadRecap();
     // Phase 5a: so does "What now?" (pushed live after this first load).
     if (store.myAdvId !== null && store.whatNowFor !== store.myAdvId) void store.loadWhatNow();
+    // Phase 5b: and What you know (for the "N new" badge; nudged live after this).
+    if (store.myAdvId !== null && store.knowledgeFor !== store.myAdvId) void store.loadKnowledge();
   }, [version]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // The DM opened a service: show the town panel on that tab.
@@ -318,6 +326,8 @@ export function GameScreen({ player, onSignedOut }: { player: Player; onSignedOu
                   store.changed();
                 }}
               />
+            ) : panel === 'know' ? (
+              <KnowledgeView store={store} onClose={() => setPanel('main')} />
             ) : panel === 'shop' ? (
               <ShopView
                 key={shopTab}
@@ -677,7 +687,7 @@ function Adventurers({ store, me, onPlay }: { store: WorldStore; me: Adventurer 
 }
 
 /** What you can do where you stand: rest, the town, dungeons, loot, trade, join a fight. */
-function Actions({ store, me, send, onPanel }: { store: WorldStore; me: Adventurer; send: (m: Record<string, unknown>) => void; onPanel: (p: 'sheet' | 'shop' | 'arcs') => void }) {
+function Actions({ store, me, send, onPanel }: { store: WorldStore; me: Adventurer; send: (m: Record<string, unknown>) => void; onPanel: (p: 'sheet' | 'shop' | 'arcs' | 'know') => void }) {
   const sheet = store.sheet && store.sheet.id === me.id ? store.sheet : null;
   const near = (x: number, y: number, plane: string) => plane === me.plane && chebyshev(x, y, me.x, me.y) <= 1;
   const dungeonHere = me.plane === WORLD ? [...store.places.values()].find((p) => p.kind === 'dungeon' && near(p.x, p.y, WORLD)) : undefined;
@@ -713,6 +723,10 @@ function Actions({ store, me, send, onPanel }: { store: WorldStore; me: Adventur
         </button>
         <button type="button" className="button button-quiet" onClick={() => onPanel('arcs')}>
           Arcs
+        </button>
+        <button type="button" className={`button button-quiet know-button${store.knowledgeFresh > 0 ? ' has-fresh' : ''}`} onClick={() => onPanel('know')}>
+          What you know
+          {freshText(store.knowledgeFresh) ? <span className="fresh-badge">{freshText(store.knowledgeFresh)}</span> : null}
         </button>
         {town ? (
           <button type="button" className="button button-quiet" onClick={() => onPanel('shop')}>

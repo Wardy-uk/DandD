@@ -361,7 +361,7 @@ export class WhatNow {
     const items = this.items(a);
     if (!items.length) return [];
     return [
-      'WHAT NOW (engine ideas for this adventurer, most immediate first; bearings and distances are the engine\'s). IDEAS, NOT A MENU: the player may say or do anything else and it works as usual; never steer them back to this list or refuse something because it is not on it. End your reply on ONE of these as a concrete next step, in the world\'s words, with its direction and distance as given:',
+      'WHAT NOW (engine ideas for this adventurer, most immediate first; bearings and distances are the engine\'s). IDEAS, NOT A MENU: the player may say or do anything else and it works as usual; never steer them back to this list or refuse something because it is not on it. Only on a HOOK TURN (the scene\'s rules say so), end on ONE of these, in the world\'s words, with its direction and distance as given:',
       ...items.map((i) => `- ${i.headline}${i.where ? ` | ${i.where}` : ''} | ${i.detail.replace(/^[^·]*· /, '')}`),
     ];
   }

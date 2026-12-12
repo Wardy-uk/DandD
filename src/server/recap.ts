@@ -5,7 +5,7 @@
 // read); the DM tells it in a few sentences when the budget is full and there
 // is something worth telling. Shown once per return, until dismissed.
 import { textOf } from '../ai/ai.ts';
-import { DM_SYSTEM, RECAP_NOTE } from '../ai/prompts.ts';
+import { BIG_MOMENT, DM_SYSTEM, RECAP_NOTE } from '../ai/prompts.ts';
 import { cleanProse } from '../ai/validate.ts';
 import { NEWS_KINDS, PRIVATE_KINDS } from '../rules/chronicle.ts';
 import { RECAP_GAP_MS, RECAP_LINES_MAX } from '../rules/worldtick.ts';
@@ -178,12 +178,13 @@ export class Recaps {
         messages: [
           {
             role: 'user',
-            content: `Adventurer: ${quoteInput(a.name)}. Flavour band ${flavourBand(regionOfTile(pos.x), regionOfTile(pos.y))}.\nWhat changed while they were away, oldest first:\n${recap.lines.map((l) => `- ${quoteInput(l)}`).join('\n')}`,
+            content: `Adventurer: ${quoteInput(a.name)}. Flavour band ${flavourBand(regionOfTile(pos.x), regionOfTile(pos.y))}.\nWhat changed while they were away, oldest first:\n${recap.lines.map((l) => `- ${quoteInput(l)}`).join('\n')}\n${BIG_MOMENT}`,
           },
         ],
-        maxTokens: 600,
+        maxTokens: 900,
       });
-      if (res.ok) narration = cleanProse(textOf(res.message), 900);
+      // Phase 5b: the recap is a big moment; the cap is a safety rail that never cuts its 8 sentences.
+      if (res.ok) narration = cleanProse(textOf(res.message), 1600);
     } catch (err) {
       console.error('[quest] recap narration failed:', err instanceof Error ? err.message : err);
     }
