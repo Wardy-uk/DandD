@@ -21,6 +21,8 @@ export type HarmKind = (typeof HARM_KINDS)[number];
 export const RESOLVE_KINDS = ['check_at', 'defeat_at', 'npc_returned'] as const;
 export type ResolveKind = (typeof RESOLVE_KINDS)[number];
 export const FACT_KINDS = ['truth', 'secret', 'clue', 'link'] as const;
+/** Where people live: a mystery centres on one, and no foe is put in one (a hamlet counts, as it does for arcs). */
+export const SETTLED_KINDS: ReadonlySet<string> = new Set(['settlement', 'hamlet']);
 export type SeedFactKind = (typeof FACT_KINDS)[number];
 
 /** Sanity bounds (generation guidance is in the prompt; these only stop a runaway seed). */
@@ -78,7 +80,7 @@ export const SEED_SCHEMA = obj({
 // What the validator checks against: engine facts about the region.
 
 export interface SeedCands {
-  /** The region's settlements, the start town included (so choosing it gets its own code). */
+  /** The region's settlements and hamlets, the start town included (so choosing it gets its own code). */
   settlements: ReadonlyMap<string, { id: string; start: boolean }>;
   /** Every place of the region (id to kind). */
   places: ReadonlyMap<string, { id: string; kind: string; start: boolean }>;
@@ -334,9 +336,9 @@ export function validateSeed(raw: unknown, c: SeedCands, clean: (s: unknown, max
       }
       case 'danger_near': {
         const p = placeRef(x.place, at);
-        if (p && c.places.get(p)?.kind === 'settlement') bad('danger_in_settlement', at);
+        if (p && SETTLED_KINDS.has(c.places.get(p)?.kind ?? '')) bad('danger_in_settlement', at);
         if (!c.species.has(s(x.species))) bad('unknown_species', at);
-        if (p && c.places.get(p)?.kind !== 'settlement' && c.species.has(s(x.species))) harm = { k: 'danger_near', placeId: p, species: s(x.species) };
+        if (p && !SETTLED_KINDS.has(c.places.get(p)?.kind ?? '') && c.species.has(s(x.species))) harm = { k: 'danger_near', placeId: p, species: s(x.species) };
         break;
       }
       default:
@@ -422,9 +424,9 @@ export function validateSeed(raw: unknown, c: SeedCands, clean: (s: unknown, max
     }
     case 'defeat_at': {
       const p = placeRef(res.place, 'resolution');
-      if (p && c.places.get(p)?.kind === 'settlement') bad('danger_in_settlement', 'resolution');
+      if (p && SETTLED_KINDS.has(c.places.get(p)?.kind ?? '')) bad('danger_in_settlement', 'resolution');
       if (!c.species.has(s(res.species))) bad('unknown_species', 'resolution');
-      if (p && c.places.get(p)?.kind !== 'settlement' && c.species.has(s(res.species))) resolution = { k: 'defeat_at', placeId: p, species: s(res.species) };
+      if (p && !SETTLED_KINDS.has(c.places.get(p)?.kind ?? '') && c.species.has(s(res.species))) resolution = { k: 'defeat_at', placeId: p, species: s(res.species) };
       break;
     }
     case 'npc_returned': {

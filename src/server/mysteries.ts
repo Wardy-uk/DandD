@@ -19,7 +19,7 @@ import { gameDay, phaseOf, realAt } from '../rules/clock.ts';
 import type { FightState } from '../rules/fight.ts';
 import { SPECIES, groupsByKind, roamerFoes } from '../rules/life.ts';
 import type { EntityKind } from '../rules/life.ts';
-import { SEED_SCHEMA, condKey, nextStageReached, normalise, stepDueAt, validateSeed } from '../rules/mysteries.ts';
+import { SEED_SCHEMA, SETTLED_KINDS, condKey, nextStageReached, normalise, stepDueAt, validateSeed } from '../rules/mysteries.ts';
 import type { MysterySeed, NpcRef, SeedCands, SubjectRef, ValidSeed } from '../rules/mysteries.ts';
 import type { CheckResult } from '../rules/talk.ts';
 import { DIFFICULTY } from '../rules/tuning.ts';
@@ -278,16 +278,15 @@ export class Mysteries {
   }
 
   /**
-   * The nightly run: a region with no active mystery whose seed failed, or
-   * whose last mystery was resolved, tries again, at most once a real day
-   * (the start region too, if boot could not seed it). A region nobody has
-   * entered since 5c is seeded on entry, not here.
+   * The nightly run: a region with no active mystery whose seed failed (or
+   * was skipped at the cap), or whose last mystery was resolved, tries again,
+   * at most once a real day. A region nobody has entered since 5c is seeded
+   * on entry (the start region at boot), not here.
    */
   nightly(regions: ReadonlyArray<{ rx: number; ry: number }>): void {
     const db = this.game.ctx.db;
-    const start = db.prepare('SELECT rx, ry FROM places WHERE is_start = 1 LIMIT 1').get() as { rx: number; ry: number } | undefined;
     for (const r of regions) {
-      const known = this.everSeeded(r.rx, r.ry) || db.prepare('SELECT 1 FROM mystery_attempts WHERE rx = ? AND ry = ? LIMIT 1').get(r.rx, r.ry) !== undefined || (start !== undefined && Number(start.rx) === r.rx && Number(start.ry) === r.ry);
+      const known = this.everSeeded(r.rx, r.ry) || db.prepare('SELECT 1 FROM mystery_attempts WHERE rx = ? AND ry = ? LIMIT 1').get(r.rx, r.ry) !== undefined;
       if (known && !this.active(r.rx, r.ry) && !this.triedRecently(r.rx, r.ry)) this.seed(r.rx, r.ry);
     }
   }
@@ -303,7 +302,7 @@ export class Mysteries {
       start: Number(p.is_start) === 1,
     }));
     // An undiscovered settlement gets its people now, so the seed builds on them.
-    for (const p of places) if (p.kind === 'settlement' && !p.start) this.game.npcs.ensure(p.id);
+    for (const p of places) if (SETTLED_KINDS.has(p.kind) && !p.start) this.game.npcs.ensure(p.id);
     const npcs = (db
       .prepare('SELECT n.id, n.place_id, n.name, n.role, n.traits FROM npcs n JOIN places p ON p.id = n.place_id WHERE p.rx = ? AND p.ry = ? AND n.alive = 1 AND n.missing_since IS NULL ORDER BY n.id')
       .all(rx, ry) as Array<{ id: number; place_id: string; name: string; role: string; traits: string }>).map((n) => {
@@ -319,7 +318,7 @@ export class Mysteries {
     const species = [...groupsByKind(danger).keys()].filter((k) => SPECIES[k].hostile && k !== 'band') as string[];
     if (!species.includes('cultists')) species.push('cultists');
     const cands: SeedCands = {
-      settlements: new Map(places.filter((p) => p.kind === 'settlement').map((p) => [p.id, { id: p.id, start: p.start }])),
+      settlements: new Map(places.filter((p) => SETTLED_KINDS.has(p.kind)).map((p) => [p.id, { id: p.id, start: p.start }])),
       places: new Map(places.map((p) => [p.id, { id: p.id, kind: p.kind, start: p.start }])),
       npcs: new Map(npcs.map((n) => [n.id, { id: n.id, placeId: n.placeId, given: n.name.split(' ')[0], protected: n.protected }])),
       species: new Set(species),
@@ -333,7 +332,7 @@ export class Mysteries {
     const region = g.regions().find((r) => r.rx === rx && r.ry === ry);
     const band = bandBrief(rx, ry);
     const hist = g.naming.history(rx, ry);
-    const towns = c.places.filter((p) => p.kind === 'settlement' && !p.start);
+    const towns = c.places.filter((p) => SETTLED_KINDS.has(p.kind) && !p.start);
     const placeName = (p: { id: string; name: string; discovered: boolean }): string => (p.discovered ? p.name : `${p.name} (nobody has found it: never name it in any text)`);
     const factions = g.factions.inRegion(rx, ry);
     return [
@@ -368,7 +367,9 @@ export class Mysteries {
     const ai = this.game.ai;
     if (!ai.available()) return { ok: false, error: 'no_ai' };
     if (ai.band() === 'capped') {
+      // No call; the attempt row (cost 0) lets the nightly run try again a real day later.
       ai.skipped('mystery_seed', null, null);
+      this.attempt(rx, ry, 1, false, ['capped'], 0);
       return { ok: false, error: 'capped' };
     }
     const c = this.candidates(rx, ry);
