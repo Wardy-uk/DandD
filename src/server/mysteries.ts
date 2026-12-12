@@ -338,7 +338,7 @@ export class Mysteries {
     return [
       `Region: ${region?.name ?? 'unnamed'} (${region?.theme ?? '?'}, danger ${regionDanger(rx, ry)} of 10). Flavour band ${band.band}: ${band.name}.`,
       hist.length ? `What people say about it: ${hist.join(' ')}` : '',
-      'Settlements you may choose (id | name). The start town is not offered and is never touched:',
+      'Settlements you may choose (id | name; settlement_id takes the bare id, any other field takes place:<id>). The start town is not offered and is never touched:',
       ...towns.map((p) => `- ${p.id} | ${placeName(p)}`),
       ...towns.flatMap((t) => {
         const ppl = c.npcs.filter((n) => n.placeId === t.id);

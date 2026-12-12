@@ -112,6 +112,21 @@ test('each failure gives its code with where, never the seed text', () => {
   assert.deepEqual(codes(null), ['not_an_object']);
 });
 
+test('a bare place id is that place, as a subject and as the settlement', () => {
+  const s = base();
+  s.settlement_id = 'place:H';
+  s.hook.about = 'H';
+  s.facts[0].about = 'C';
+  const v = check(s);
+  assert.ok(v.ok, JSON.stringify(v));
+  assert.equal(v.seed.settlementId, 'H');
+  assert.deepEqual(v.seed.hook.about, { k: 'place', id: 'H' });
+  assert.deepEqual(v.seed.facts[0].about, { k: 'place', id: 'C' });
+  const bad = base();
+  bad.hook.about = 'Q';
+  assert.ok(codes(bad).includes('unknown_npc@hook'), 'an unknown bare id is still refused');
+});
+
 test('normalised: ids only, no prose; conditions, routes and steps keep their shape', () => {
   const v = check(base());
   assert.ok(v.ok);
