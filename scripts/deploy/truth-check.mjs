@@ -54,14 +54,15 @@ const waitForReply = async (from, ms = 90_000) => {
   }
   return false;
 };
-const say = async (text) => {
+const say = async (text, npc) => {
   const from = story.length;
-  const r = await fetch(`${PUB}/api/adventurers/${advId}/say`, { method: 'POST', headers: { 'content-type': 'application/json', cookie }, body: JSON.stringify({ text }) });
+  const r = await fetch(`${PUB}/api/adventurers/${advId}/say`, { method: 'POST', headers: { 'content-type': 'application/json', cookie }, body: JSON.stringify(npc ? { text, npc } : { text }) });
   log(`say "${text}":`, r.status, r.status === 202 ? '' : JSON.stringify(await r.json()));
   log((await waitForReply(from)) ? 'reply:' : 'no reply within 90 s; lines so far:');
   for (const l of story.slice(from)) {
     const words = l.text.split(/\s+/).length;
-    log(`  [${l.kind}] ${l.speaker ? `${l.speaker}: ` : ''}${l.text}${l.kind === 'dm' ? `  (${words} words)` : ''}`);
+    const sentences = (l.text.match(/[.!?](\s|$)/g) || []).length;
+    log(`  [${l.kind}] ${l.speaker ? `${l.speaker}: ` : ''}${l.text}${l.kind === 'dm' ? `  (${words} words, ${sentences} sentences)` : ''}`);
   }
   await sleep(3000);
 };
@@ -70,6 +71,11 @@ try {
   await readPanel('before');
   await say('I look around the square. What do I see, and who is here?');
   await say('I ask the nearest person what they have heard lately, anything strange.');
+  const w = await (await fetch(`${PUB}/api/world`, { headers: { cookie } })).json();
+  const me = (w.adventurers || []).find((a) => a.id === advId);
+  const keeper = (w.npcs || []).find((n) => n.role === 'innkeeper' && me && Math.max(Math.abs(n.x - me.x), Math.abs(n.y - me.y)) <= 8);
+  if (keeper) await say('Any trouble on the roads I should know about before I head out?', keeper.id);
+  else log('no innkeeper within earshot; skipped the direct question');
   await say('What should I do now?');
   const after = await readPanel('after');
   log(`knowledge nudges seen on the ws: ${nudges.length} (fresh counts: ${nudges.join(', ') || '-'})`);

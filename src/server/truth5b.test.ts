@@ -11,7 +11,7 @@ import { describe, test } from 'node:test';
 import type { AiParams } from '../ai/client.ts';
 import { fakeTransport } from '../ai/fake.ts';
 import type { FakeTransport } from '../ai/fake.ts';
-import { BIG_MOMENT, BREVITY, DM_SYSTEM_FULL, RECAP_NOTE } from '../ai/prompts.ts';
+import { BIG_MOMENT, BREVITY, DM_SYSTEM_FULL, NORMAL_PACE, RECAP_NOTE } from '../ai/prompts.ts';
 import { createSession } from './auth.ts';
 import { CANON_OFF_NOTE, MAX_CANON_CALLS } from './canon.ts';
 import {
@@ -131,7 +131,7 @@ describe('the context builder, one section at a time', () => {
       assert.deepEqual(threadLines(), ['OPEN THREADS touching this scene: none yet.']);
       assert.deepEqual(rulesLines('brief', false), ['RULES FOR THIS TURN', BREVITY, CANON_RULE]);
       assert.deepEqual(rulesLines('big', true), ['RULES FOR THIS TURN', BIG_MOMENT, HOOK_RULE, CANON_RULE]);
-      assert.deepEqual(rulesLines('normal', false), ['RULES FOR THIS TURN', 'Pace: normal.', CANON_RULE]);
+      assert.deepEqual(rulesLines('normal', false), ['RULES FOR THIS TURN', NORMAL_PACE, CANON_RULE]);
     } finally {
       await t.done();
     }
@@ -519,7 +519,7 @@ describe('pace and hook turns are the engine’s', () => {
     try {
       const plain = await turn(t, 'I look at the well.', [{ text: 'Moss.' }]);
       assert.ok(!sceneOf(plain[0]).includes(HOOK_RULE));
-      assert.match(sceneOf(plain[0]), /\nPace: normal\.\n/);
+      assert.ok(sceneOf(plain[0]).includes(`\n${NORMAL_PACE}\n`));
       for (const q of ['What now?', 'what should I do next', 'Where can I go from here?', 'What can we do here?']) {
         const r = await turn(t, q, [{ text: 'Rain.' }]);
         assert.ok(sceneOf(r[0]).includes(HOOK_RULE), q);

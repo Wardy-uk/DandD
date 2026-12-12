@@ -15,7 +15,7 @@
 // the world's truth (anyone here may meet it); secrets are only hidden facts
 // about the subjects in this scene, through Knowledge.secretsFor.
 import { bandBrief } from '../ai/bands.ts';
-import { BIG_MOMENT, BREVITY } from '../ai/prompts.ts';
+import { BIG_MOMENT, BREVITY, NORMAL_PACE } from '../ai/prompts.ts';
 import { maxHp } from '../rules/character.ts';
 import { FACTION_DEFS, standingTier } from '../rules/factions.ts';
 import { CALLING_DEFS } from '../rules/talents.ts';
@@ -412,11 +412,11 @@ export function bearingLines(h: Here): string[] {
 // 11. Rules for this turn: pace (set by the engine, never by the DM), hook turn or not, canon.
 
 export function paceLine(pace: Pace): string {
-  return pace === 'brief' ? BREVITY : pace === 'big' ? BIG_MOMENT : 'Pace: normal.';
+  return pace === 'brief' ? BREVITY : pace === 'big' ? BIG_MOMENT : NORMAL_PACE;
 }
 
 export const HOOK_RULE = "HOOK TURN: end on ONE hook from WHAT NOW, in the world's words, with its direction and distance as given.";
-export const CANON_RULE = 'Canon: record what you establish (record_fact) and what the adventurer comes to believe (note_knowledge); never contradict CANON; never say SECRET DM FACTS outright.';
+export const CANON_RULE = 'Canon: record what you establish (record_fact) and what the adventurer comes to believe (note_knowledge); if an NPC tells the adventurer a substantive fact, rumour, warning, claim or explanation this turn, note_knowledge it now (never greetings, chatter, bargaining filler or what they already believe); never contradict CANON; never say SECRET DM FACTS outright.';
 
 export function rulesLines(pace: Pace, hook: boolean): string[] {
   return ['RULES FOR THIS TURN', paceLine(pace), ...(hook ? [HOOK_RULE] : []), CANON_RULE];
