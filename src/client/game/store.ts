@@ -233,6 +233,19 @@ export interface WhatNowItem {
   arcId: number | null;
 }
 
+/** Phase 5b: one line of What you know (this adventurer's own belief, as words: never whether it is true). */
+export interface KnowledgeLine {
+  id: number;
+  status: 'known' | 'suspected' | 'rumour' | 'claim' | 'contradicted';
+  text: string;
+  source: string;
+  place: string | null;
+  at: string;
+  approx: boolean;
+  contradicted: { by: string; at: string } | null;
+  fresh: boolean;
+}
+
 export interface TradeSide {
   advId: number;
   name: string | null;
@@ -411,6 +424,10 @@ export class WorldStore {
   /** Phase 5a: "What now?" for my adventurer. */
   whatNow: WhatNowItem[] = [];
   whatNowFor: number | null = null;
+  /** Phase 5b: What you know for my adventurer, and how many lines are new since they last opened it. */
+  knowledge: KnowledgeLine[] = [];
+  knowledgeFresh = 0;
+  knowledgeFor: number | null = null;
   factions: FactionView[] = [];
   /** Phase 4b: what changed while my adventurer was away, until dismissed. */
   recap: RecapView | null = null;
@@ -566,6 +583,28 @@ export class WorldStore {
       this.whatNow = r.data.items;
       this.changed();
     }
+  }
+
+  /** Phase 5b: my adventurer's What you know (refetched on every 'knowledge' nudge). */
+  async loadKnowledge(): Promise<void> {
+    const id = this.myAdvId;
+    if (id === null) return;
+    this.knowledgeFor = id;
+    const r = await api<{ lines: KnowledgeLine[]; fresh: number }>('GET', `adventurers/${id}/knowledge`);
+    if (r.status === 200 && r.data && this.myAdvId === id) {
+      this.knowledge = r.data.lines;
+      this.knowledgeFresh = r.data.fresh;
+      this.changed();
+    }
+  }
+
+  /** Phase 5b: the panel was opened: clears the badge. */
+  async markKnowledgeSeen(): Promise<void> {
+    const id = this.myAdvId;
+    if (id === null) return;
+    this.knowledgeFresh = 0;
+    this.changed();
+    await api('POST', `adventurers/${id}/knowledge/seen`, {});
   }
 
   /** Phase 4b: my adventurer's recap, if one is waiting. */
@@ -915,6 +954,13 @@ export class WorldStore {
           this.whatNow = msg.items ?? [];
           this.whatNowFor = msg.advId;
           this.changed();
+        }
+        break;
+      // Phase 5b: my adventurer's What you know changed: the badge count now, the lines refetched.
+      case 'knowledge':
+        if (msg.advId === this.myAdvId) {
+          this.knowledgeFresh = Number(msg.fresh) || 0;
+          void this.loadKnowledge();
         }
         break;
       // Phase 4b: a recap for my adventurer (made on return, or the DM's telling arriving).
