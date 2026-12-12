@@ -93,6 +93,10 @@ test('each failure gives its code with where, never the seed text', () => {
     ['unknown_step@stage3.route1', (s) => (s.stages[1].routes[1].conditions = [{ ...s.stages[1].routes[1].conditions[0], kind: 'stage_event', step: 9 }])],
     ['name_taken@new_people0', (s) => (s.new_people[0].name = 'Wenna Moss')],
     ['no_threads', (s) => (s.threads = [])],
+    ['no_glimpse@fact2', (s) => (s.facts[2].glimpse = '')],
+    ['glimpse_restates@fact2', (s) => (s.facts[2].glimpse = 'something FROM the reeds rings the bell, to call people out!')],
+    ['glimpse_restates@fact3', (s) => (s.facts[3].glimpse = 'Rowan’s boots')],
+    ['glimpse_restates@fact4', (s) => (s.facts[4].glimpse = 'You see it: Rowan is held under the reeds past the old ford, and you shiver.')],
     ['no_stages', (s) => (s.stages = [])],
   ];
   const texts = proofTexts(base());
@@ -124,6 +128,8 @@ test('normalised: ids only, no prose; conditions, routes and steps keep their sh
   assert.deepEqual(m.resolution, { k: 'npc_returned', npc: 51 });
   assert.equal(m.factThreads['102'], 7, 'a fact files under its thread');
   assert.equal(m.factThreads['106'], undefined, 'a link with no thread files nowhere');
+  assert.deepEqual(Object.keys(m.glimpses ?? {}), ['102', '103', '104', '105', '106'], 'glimpse wording for every fact of stage 2 or later, kept outside facts');
+  assert.ok(!Object.keys(m.glimpses ?? {}).includes('100'), 'none at stage 1');
 });
 
 test('each condition kind holds only when the engine says so; any one route moves a stage', () => {

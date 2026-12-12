@@ -255,7 +255,7 @@ export class Knowledge {
    * stage after this adventurer's, never one they glimpsed before, for this
    * turn only. The other way a mystery fact reaches a DM call, and only here.
    */
-  glimpseFor(adv: Adv, mysteryId: number, prefer: (f: Fact) => boolean = () => false): Fact | null {
+  glimpseFor(adv: Adv, mysteryId: number, prefer: (f: Fact) => boolean = () => false, allowed: (f: Fact) => boolean = () => true): Fact | null {
     const next = this.game.mysteries.stageOf(adv.id, mysteryId) + 1;
     const rows = this.game.ctx.db
       .prepare(
@@ -263,7 +263,7 @@ export class Knowledge {
          AND NOT EXISTS (SELECT 1 FROM knowledge k WHERE k.adventurer_id = ? AND k.via = 'glimpse' AND k.rel_fact_id = f.id) ORDER BY f.id`,
       )
       .all(mysteryId, next, adv.id) as unknown as FactRow[];
-    const list = rows.map(fact);
+    const list = rows.map(fact).filter(allowed);
     return list.find(prefer) ?? list[0] ?? null;
   }
 

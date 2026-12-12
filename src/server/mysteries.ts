@@ -658,21 +658,33 @@ export class Mysteries {
     return { lines, big };
   }
 
+  /**
+   * A natural 20's glimpse: the seed's impression of one fact of the next
+   * stage (Nick's rule: never the fact's wording). A fact with no glimpse
+   * wording is never glimpsed. The row is their own suspicion in the
+   * glimpse's words, linked to the fact so it is not glimpsed twice.
+   */
   private glimpse(a: Adv, m: MysteryRow, here: string): string | null {
+    const words = m.seed.glimpses ?? {};
     const opened = new Set(this.openedThreads(a.id).filter((t) => t.mysteryId === m.id).map((t) => t.threadId));
     const threadOf = (factId: number, subjectKind: string, subjectRef: string): number | null => m.seed.factThreads[String(factId)] ?? (subjectKind === 'thread' ? Number(subjectRef) : null);
-    const f = this.game.knowledge.glimpseFor(a, m.id, (x) => {
-      const t = threadOf(x.id, x.subjectKind, x.subjectRef);
-      return t !== null && opened.has(t);
-    });
+    const f = this.game.knowledge.glimpseFor(
+      a,
+      m.id,
+      (x) => {
+        const t = threadOf(x.id, x.subjectKind, x.subjectRef);
+        return t !== null && opened.has(t);
+      },
+      (x) => typeof words[String(x.id)] === 'string' && words[String(x.id)] !== '',
+    );
     if (!f) return null;
+    const text = words[String(f.id)];
     const thread = threadOf(f.id, f.subjectKind, f.subjectRef) ?? [...opened][0] ?? null;
     if (thread !== null && !opened.has(thread)) {
       this.game.ctx.db.prepare('INSERT OR IGNORE INTO adventurer_threads (adventurer_id, thread_id, opened_at, origin_place_id) VALUES (?, ?, ?, ?)').run(a.id, thread, this.nowIso(), here);
     }
-    // Recorded as their own suspicion (possibly wrong in their eyes), linked to the fact it affirms: never a stage.
-    this.game.knowledge.learn(a.id, { status: 'suspected', text: f.text, sourceKind: 'hunch', placeId: here, relation: { kind: 'affirms', factId: f.id, field: null }, threadId: thread, via: 'glimpse' });
-    return `GLIMPSE (a natural 20 here: give it this turn as a vision or a sudden intuition, never as certain fact; it moves nothing on): ${f.text.replace(/[\u0000-\u001f\u007f]+/g, ' ')}`;
+    this.game.knowledge.learn(a.id, { status: 'suspected', text, sourceKind: 'hunch', placeId: here, relation: { kind: 'affirms', factId: f.id, field: null }, threadId: thread, via: 'glimpse' });
+    return `GLIMPSE (a natural 20 here: give exactly this as a fleeting vision or a sudden feeling, in your own words, never as fact and never explained; it moves nothing on): ${text.replace(/[\u0000-\u001f\u007f]+/g, ' ')}`;
   }
 
   // -------------------------------------------------------------------------

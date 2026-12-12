@@ -298,11 +298,26 @@ describe('stages and checks', () => {
       assert.equal(nat.big, true);
       assert.match(nat.lines.join('\n'), /^GLIMPSE/m);
       assert.equal(t.game.mysteries.stageOf(t.a.id, m.id), 1, 'a glimpse is never a stage');
-      const g = t.db.prepare("SELECT status, source_kind, via, thread_id FROM knowledge WHERE adventurer_id = ? AND via = 'glimpse'").get(t.a.id) as { status: string; source_kind: string; via: string; thread_id: number | null };
+      // Nick's rule: the glimpse's own words, never the fact's, to the DM and in their row.
+      const glimpsed = (t.fixture.facts as Array<{ stage: number; text: string; glimpse: string }>).filter((x) => x.stage === 2);
+      const line = nat.lines.find((l) => l.startsWith('GLIMPSE')) as string;
+      assert.ok(glimpsed.some((x) => line.endsWith(x.glimpse)), 'the DM gets the glimpse wording');
+      for (const x of t.fixture.facts as Array<{ text: string }>) assert.ok(!line.includes(x.text), 'never a fact');
+      const g = t.db.prepare("SELECT status, source_kind, via, thread_id, text, fact_id, rel_fact_id FROM knowledge WHERE adventurer_id = ? AND via = 'glimpse'").get(t.a.id) as { status: string; source_kind: string; via: string; thread_id: number | null; text: string; fact_id: number | null; rel_fact_id: number };
       assert.deepEqual([g.status, g.source_kind, g.via], ['suspected', 'hunch', 'glimpse']);
+      assert.equal(g.fact_id, null, 'the row holds no fact');
+      assert.ok(glimpsed.some((x) => x.glimpse === g.text), 'their row is the glimpse wording');
+      for (const x of t.fixture.facts as Array<{ text: string }>) assert.ok(!g.text.includes(x.text));
+      // A second natural 20 glimpses the other stage 2 fact, then nothing (each once); a fact with no wording never.
+      const again = t.game.mysteries.onCheck({ speaker: t.a, placeId: t.town.id }, roll({ stat: 'might', skill: 'athletics', kept: 20, total: 22 }), null);
+      assert.equal(again.big, true);
+      const third = t.game.mysteries.onCheck({ speaker: t.a, placeId: t.town.id }, roll({ stat: 'might', skill: 'athletics', kept: 20, total: 22 }), null);
+      assert.equal(third.big, false, 'nothing left to glimpse at this stage');
+      const seeds = t.db.prepare('SELECT seed FROM mysteries').get() as { seed: string };
+      for (const x of t.fixture.facts as Array<{ text: string }>) assert.ok(!seeds.seed.includes(x.text), 'the stored seed holds glimpse wording, never fact text');
       assert.ok(g.thread_id !== null, 'filed under a thread');
       const guesses = t.game.knowledge.panel(t.a.id).threads.flatMap((x) => x.guesses);
-      assert.deepEqual(guesses.map((x) => x.source), ['A glimpse']);
+      assert.deepEqual(guesses.map((x) => x.source), ['A glimpse', 'A glimpse'], 'both, under Your guesses');
     } finally {
       await t.done();
     }

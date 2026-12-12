@@ -33,7 +33,7 @@ export const MAX_THREADS = 8;
 export const MAX_STEPS = 6;
 export const MAX_AFTER = 30;
 /** Text caps (characters), after cleanProse. */
-export const CAP = { fact: 300, hook: 600, question: 160, ward: 200, name: 40, title: 30, manner: 20 } as const;
+export const CAP = { fact: 300, glimpse: 200, hook: 600, question: 160, ward: 200, name: 40, title: 30, manner: 20 } as const;
 
 // ---------------------------------------------------------------------------
 // The schema for the seed call (structured output). No unions and no optional
@@ -66,7 +66,7 @@ export const SEED_SCHEMA = obj({
   new_people: { type: 'array', items: obj({ key: str, name: str, role: { type: 'string', enum: ['local', 'guard'] }, title: str, manner: str }) },
   ward: str,
   hook: obj({ about: str, text: str }),
-  facts: { type: 'array', items: obj({ key: str, about: str, stage: int, kind: { type: 'string', enum: [...FACT_KINDS] }, thread: str, text: str }) },
+  facts: { type: 'array', items: obj({ key: str, about: str, stage: int, kind: { type: 'string', enum: [...FACT_KINDS] }, thread: str, text: str, glimpse: str }) },
   threads: { type: 'array', items: obj({ key: str, question: str, opens_at: int, answer: str, people: strs, places: strs }) },
   stages: { type: 'array', items: obj({ stage: int, routes: { type: 'array', items: obj({ conditions: { type: 'array', items: COND } }) } }) },
   escalation: {
@@ -126,7 +126,8 @@ export interface ValidSeed {
   newPeople: Array<{ key: string; name: string; role: 'local' | 'guard'; title: string; manner: string }>;
   ward: string | null;
   hook: { about: SubjectRef; text: string };
-  facts: Array<{ key: string; about: SubjectRef; stage: number; kind: SeedFactKind; thread: string | null; text: string }>;
+  /** `glimpse`: the natural 20's impression of a fact of stage 2 or later (never its wording); null at stage 1. */
+  facts: Array<{ key: string; about: SubjectRef; stage: number; kind: SeedFactKind; thread: string | null; text: string; glimpse: string | null }>;
   threads: Array<{ key: string; question: string; opensAt: number; answer: string; people: NpcRef[]; places: string[] }>;
   /** Stage 2..final, in order: each a list of routes, each route a list of conditions (all must hold). */
   stages: Array<Array<Array<Cond>>>;
@@ -146,6 +147,8 @@ export interface MysterySeed {
   resolution: Resolution<number>;
   /** Which thread each fact bears on (fact id to thread id), for filing a glimpse. */
   factThreads: Record<string, number>;
+  /** A natural 20's wording for a fact (fact id to text): an impression, never the fact. Not world truth, so never in facts. */
+  glimpses?: Record<string, string>;
 }
 
 export type Validated = { ok: true; seed: ValidSeed } | { ok: false; why: string[] };
@@ -264,8 +267,15 @@ export function validateSeed(raw: unknown, c: SeedCands, clean: (s: unknown, max
     if (kind === 'clue' && !thread) bad('clue_without_thread', at);
     const text = clean(f.text, CAP.fact);
     if (!text) bad('empty_text', at);
+    // A fact a natural 20 can glimpse (stage 2 or later) needs its own impression, never a restatement.
+    let glimpse: string | null = null;
+    if (inStage(stage) && stage >= 2) {
+      glimpse = clean(f.glimpse, CAP.glimpse);
+      if (!glimpse) bad('no_glimpse', at);
+      else if (text && restates(glimpse, text)) bad('glimpse_restates', at);
+    }
     factKeys.set(key, { stage, kind: kind ?? 'truth' });
-    if (kind && about && text && inStage(stage)) facts.push({ key, about, stage, kind, thread: thread || null, text });
+    if (kind && about && text && inStage(stage)) facts.push({ key, about, stage, kind, thread: thread || null, text, glimpse });
   });
 
   // The hook: what happens when someone first arrives (stage 1).
@@ -444,6 +454,18 @@ export function validateSeed(raw: unknown, c: SeedCands, clean: (s: unknown, max
   return { ok: true, seed: { settlementId, newPeople, ward: ward ?? null, hook: { about: hookAbout, text: hookText }, facts, threads, stages, final, steps, resolution } };
 }
 
+/** Letters and digits only, lower case: for the glimpse check (a plain string check, not a meaning comparison). */
+function bare(t: string): string {
+  return t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+}
+
+/** Whether a glimpse equals its fact, or either contains the other, ignoring case, spaces and punctuation. */
+export function restates(glimpse: string, fact: string): boolean {
+  const g = bare(glimpse);
+  const f = bare(fact);
+  return g === f || g.includes(f) || f.includes(g);
+}
+
 export function sameNpc(a: NpcRef, b: NpcRef): boolean {
   return a.k === b.k && (a.k === 'npc' ? a.id === (b as { id: number }).id : a.key === (b as { key: string }).key);
 }
@@ -475,6 +497,7 @@ export function normalise(v: ValidSeed, ids: { npc: (r: NpcRef) => number; fact:
       const t = f.thread ?? (f.about.k === 'thread' ? f.about.key : null);
       return t ? [[String(ids.fact(f.key)), ids.thread(t)]] : [];
     })),
+    glimpses: Object.fromEntries(v.facts.flatMap((f) => (f.glimpse ? [[String(ids.fact(f.key)), f.glimpse]] : []))),
   };
 }
 
