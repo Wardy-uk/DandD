@@ -424,9 +424,15 @@ describe('escalation and resolution (the proof scenario)', () => {
       set({ k: 'check_at', placeId: t.town.id, stat: 'wits', skill: null, dc: 'normal' });
       t.game.mysteries.onCheck({ speaker: t.a, placeId: t.town.id }, roll({ stat: 'wits', skill: 'lore' }), null);
       assert.equal(t.game.mysteries.get(m.id)?.status, 'active', 'not before the last stage');
+      // Kes rolls it at a table with Ada, who has reached the last stage: the table resolves it, in her name.
+      const kes = second(t, 'Kes');
+      arriveTown(t, kes);
       t.db.prepare('UPDATE mystery_progress SET stage = 3 WHERE adventurer_id = ?').run(t.a.id);
-      t.game.mysteries.onCheck({ speaker: t.a, placeId: t.town.id }, roll({ stat: 'wits', skill: 'lore' }), null);
+      t.game.mysteries.onCheck({ speaker: kes, placeId: t.town.id, members: [kes] }, roll({ stat: 'wits', skill: 'lore' }), null);
+      assert.equal(t.game.mysteries.get(m.id)?.status, 'active', 'alone, Kes is not at the last stage');
+      t.game.mysteries.onCheck({ speaker: kes, placeId: t.town.id, members: [kes, t.a] }, roll({ stat: 'wits', skill: 'lore' }), null);
       assert.equal(t.game.mysteries.get(m.id)?.status, 'resolved');
+      assert.equal(t.game.mysteries.get(m.id)?.resolvedBy, t.a.id);
     } finally {
       await t.done();
     }

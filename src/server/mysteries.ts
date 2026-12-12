@@ -621,7 +621,7 @@ export class Mysteries {
    * a natural 20 at a mystery's settlement grants a glimpse. Returns lines for
    * the tool result and whether the turn becomes a big moment.
    */
-  onCheck(st: { speaker: Adv; placeId: string | null }, r: CheckResult, npcId: number | null): { lines: string[]; big: boolean } {
+  onCheck(st: { speaker: Adv; placeId: string | null; members?: readonly Adv[] }, r: CheckResult, npcId: number | null): { lines: string[]; big: boolean } {
     const a = st.speaker;
     const here = st.placeId;
     const lines: string[] = [];
@@ -641,8 +641,10 @@ export class Mysteries {
         );
         if (failed && !r.passed && !lines.includes(FAILED_CHECK_NOTE)) lines.push(FAILED_CHECK_NOTE);
       }
+      // The resolving check: theirs, or their table's when someone at it has reached the last stage.
       const res = m.seed.resolution;
-      if (m.status === 'active' && p.stage >= m.seed.final && res.k === 'check_at' && r.passed && r.dc >= DIFFICULTY[res.dc] && this.checkMatches({ ...res, npc: null }, r, here, npcId)) this.resolve(m, a);
+      const resolver = p.stage >= m.seed.final ? a : (st.members ?? []).find((x) => this.stageOf(x.id, m.id) >= m.seed.final);
+      if (m.status === 'active' && resolver && res.k === 'check_at' && r.passed && r.dc >= DIFFICULTY[res.dc] && this.checkMatches({ ...res, npc: null }, r, here, npcId)) this.resolve(m, resolver);
       // A natural 20 at the settlement: one fact of the next stage, as a vision, never a stage.
       if (r.kept === 20 && here === m.placeId && p.stage >= 1 && p.stage < m.seed.final) {
         const g = this.glimpse(a, m, here);
