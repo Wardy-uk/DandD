@@ -571,7 +571,7 @@ export class Arcs {
       y: p.y,
     }));
     const npcs = (db
-      .prepare('SELECT n.id, n.place_id, n.name, n.role FROM npcs n JOIN places p ON p.id = n.place_id WHERE n.alive = 1 AND p.rx BETWEEN ? AND ? AND p.ry BETWEEN ? AND ? ORDER BY n.id')
+      .prepare('SELECT n.id, n.place_id, n.name, n.role FROM npcs n JOIN places p ON p.id = n.place_id WHERE n.alive = 1 AND n.missing_since IS NULL AND p.rx BETWEEN ? AND ? AND p.ry BETWEEN ? AND ? ORDER BY n.id')
       .all(rx - 1, rx + 1, ry - 1, ry + 1) as Array<{ id: number; place_id: string; name: string; role: string }>).map((n) => ({ id: Number(n.id), placeId: n.place_id, name: n.name, role: n.role }));
     const factions = this.game.factions.inRegion(rx, ry).map((f) => ({ id: f.id, kind: f.kind, name: f.name, seat: f.seat, holdings: this.game.factions.holdings(f.id), standing: this.game.factions.standing(a.id, f.id) }));
     const danger = regionDanger(rx, ry);
@@ -1199,7 +1199,7 @@ export class Arcs {
   npcHere(a: Adv, npcId: number): boolean {
     const n = this.game.npcs.get(npcId);
     const here = this.game.localPlace(a);
-    return !!n && n.alive && n.placeId !== null && here !== null && n.placeId === here.id;
+    return !!n && n.alive && !n.missing && n.placeId !== null && here !== null && n.placeId === here.id;
   }
 
   /**

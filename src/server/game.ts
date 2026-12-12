@@ -84,6 +84,7 @@ import { Recaps } from './recap.ts';
 import { Walks } from './walks.ts';
 import { WhatNow } from './whatnow.ts';
 import { Knowledge } from './knowledge.ts';
+import { Mysteries } from './mysteries.ts';
 import { standingTier } from '../rules/factions.ts';
 
 export const MAX_ADVENTURERS = 3;
@@ -321,6 +322,8 @@ export class Game {
   whatNow: WhatNow;
   /** Phase 5b: world truth (facts) and what each adventurer believes (knowledge). */
   knowledge: Knowledge;
+  /** Phase 5c: regional mysteries (seeded, gated by stage, escalating on the world clock). */
+  mysteries: Mysteries;
   hooks: GameHooks = { enterRegion: [], arrive: [], fightEnd: [] };
   private generated = new Set<string>();
   private chunks = new Map<string, ChunkState>();
@@ -387,6 +390,7 @@ export class Game {
     this.walks = new Walks(this);
     this.whatNow = new WhatNow(this);
     this.knowledge = new Knowledge(this);
+    this.mysteries = new Mysteries(this);
     this.ai = new Ai(ctx, options.aiTransport ?? null);
     this.chronicle = new Chronicle(this);
     this.factions = new Factions(this);
@@ -1125,6 +1129,8 @@ export class Game {
     this.living.tick(now);
     this.worldTick.tick(now);
     this.whatNow.tick(now);
+    // Phase 5c: escalation and the stage routes, at most once a real minute (never in the What now tick).
+    this.mysteries.tick(now);
   }
 
   /**
@@ -1286,7 +1292,7 @@ export class Game {
     // Wanted here: the guards come for you, and nobody will deal with you.
     const wanted = a.char ? this.npcs.wantedAt(a.id, placeId) : null;
     if (wanted && a.fightId === null) {
-      const guards = npcs.filter((n) => n.role === 'guard' && n.alive);
+      const guards = npcs.filter((n) => n.role === 'guard' && n.alive && !n.missing);
       this.notice(a.playerId, `You are wanted in ${wanted.placeName ?? 'this place'} (${wanted.bounty} gold).${guards.length ? ' The guards have seen you.' : ''}`);
       const danger = regionDanger(regionOfTile(a.x), regionOfTile(a.y));
       if (guards.length) this.fights.startNpcFight(a, placeId, guards, danger, 'hero');
@@ -1296,7 +1302,7 @@ export class Game {
     if (holder && a.char) {
       this.factions.meet(a.id, holder.id);
       if (!wanted && a.fightId === null && this.factions.hunted(a.id, placeId)) {
-        const guards = npcs.filter((n) => n.role === 'guard' && n.alive);
+        const guards = npcs.filter((n) => n.role === 'guard' && n.alive && !n.missing);
         this.notice(a.playerId, `${holder.name} hold ${town.name}, and they are hunting you.${guards.length ? ' The guards have seen you.' : ''}`);
         if (guards.length) this.fights.startNpcFight(a, placeId, guards, regionDanger(regionOfTile(a.x), regionOfTile(a.y)), 'hero');
       }

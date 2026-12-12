@@ -11,6 +11,7 @@ import type { PlacePlan, SiteKind } from '../world/regions.ts';
 import { INHABITED, SITE_RADIUS, regionSites } from '../world/sites.ts';
 import { isWalkable, regionOfTile } from '../world/tiles.ts';
 import type { Entity } from '../rules/life.ts';
+import type { DatabaseSync } from 'node:sqlite';
 import { tx } from './db.ts';
 import type { Adv, Game } from './game.ts';
 
@@ -20,6 +21,25 @@ export type ServiceName = 'shop' | 'healer' | 'forge' | 'board' | 'courier';
 /** Which NPC runs each service. The courier has no counter of its own. */
 export const SERVICE_ROLE: Record<Exclude<ServiceName, 'courier'>, Role> = { shop: 'shopkeeper', healer: 'healer', forge: 'smith', board: 'board_keeper' };
 export const ROLE_LABEL: Record<Role, string> = { smith: 'smith', healer: 'healer', shopkeeper: 'shopkeeper', board_keeper: 'board-keeper', innkeeper: 'innkeeper', local: 'local', guard: 'guard' };
+
+/** Whether an offered or active arc still has a step with this NPC. */
+export function arcNeedsNpc(db: DatabaseSync, npcId: number): boolean {
+  return !!db
+    .prepare("SELECT 1 FROM arc_beats b JOIN arcs a ON a.id = b.arc_id WHERE a.status IN ('offered', 'active') AND b.done_at IS NULL AND json_extract(b.spec, '$.npcId') = ? LIMIT 1")
+    .get(npcId);
+}
+
+/**
+ * The ABSOLUTE guardrails (phase 4b's world tick, phase 5c's mysteries):
+ * never the start town's people, never a smith, healer, shopkeeper or board
+ * keeper anywhere, never an NPC an open arc still needs. One function, used
+ * by the world tick and by mysteries (their validator and at apply time).
+ */
+export function npcProtected(db: DatabaseSync, npcId: number): boolean {
+  const n = db.prepare('SELECT n.role, p.is_start FROM npcs n LEFT JOIN places p ON p.id = n.place_id WHERE n.id = ?').get(npcId) as { role: Role; is_start: number | null } | undefined;
+  if (!n) return true;
+  return Number(n.is_start) === 1 || KEY_ROLES.includes(n.role) || arcNeedsNpc(db, npcId);
+}
 
 const MANNERS = ['gruff', 'nervous', 'cheerful', 'pious', 'greedy', 'weary', 'sly', 'kind', 'bitter', 'nosy', 'proud', 'drunk'];
 const WANTS = ['coin', 'news from the road', 'a quiet life', 'revenge on a neighbour', 'a cure for a sick child', 'to leave this place', 'respect', 'a good knife', 'someone to blame', 'a drink'];
@@ -40,6 +60,8 @@ export interface Npc {
   diedAt: string | null;
   killedBy: number | null;
   replacedBy: number | null;
+  /** Phase 5c: gone missing (a mystery's harm): never present, never in a payload as present. */
+  missing: boolean;
 }
 
 export interface Relation {
@@ -75,6 +97,7 @@ interface NpcRow {
   died_at: string | null;
   killed_by: number | null;
   replaced_by: number | null;
+  missing_since?: string | null;
 }
 
 function fromRow(r: NpcRow): Npc {
@@ -84,7 +107,7 @@ function fromRow(r: NpcRow): Npc {
   } catch {
     traits = {};
   }
-  return { id: Number(r.id), placeId: r.place_id, slot: r.slot, role: r.role, name: r.name, namedBy: r.named_by, traits, x: r.x, y: r.y, alive: r.alive === 1, diedAt: r.died_at, killedBy: r.killed_by, replacedBy: r.replaced_by };
+  return { id: Number(r.id), placeId: r.place_id, slot: r.slot, role: r.role, name: r.name, namedBy: r.named_by, traits, x: r.x, y: r.y, alive: r.alive === 1, diedAt: r.died_at, killedBy: r.killed_by, replacedBy: r.replaced_by, missing: r.missing_since !== null && r.missing_since !== undefined };
 }
 
 /** FNV-1a: a stable hash of a string. */
@@ -353,16 +376,16 @@ export class NpcManager {
     return { id: Number(r.id), placeId: r.place_id, name: r.name, role: r.role, title: fromRow(r).traits.title ?? null, x: r.x, y: r.y };
   }
 
-  /** Living NPCs of a settlement or site for the map: what anyone can see. */
+  /** Living NPCs of a settlement or site for the map: what anyone can see (the missing are not there). */
   publicAt(placeId: string): Array<{ id: number; placeId: string | null; name: string; role: Role; title: string | null; x: number; y: number }> {
     return this.rows(placeId)
-      .filter((r) => r.alive === 1)
+      .filter((r) => r.alive === 1 && (r.missing_since ?? null) === null)
       .map((r) => this.publicRow(r));
   }
 
   /** Every living NPC in every settlement and site that has been entered (road folk are drawn as roamers, not here). */
   publicAll(): Array<{ id: number; placeId: string | null; name: string; role: Role; title: string | null; x: number; y: number }> {
-    return (this.game.ctx.db.prepare('SELECT * FROM npcs WHERE alive = 1 AND place_id IS NOT NULL ORDER BY place_id, slot').all() as unknown as NpcRow[]).map((r) => this.publicRow(r));
+    return (this.game.ctx.db.prepare('SELECT * FROM npcs WHERE alive = 1 AND missing_since IS NULL AND place_id IS NOT NULL ORDER BY place_id, slot').all() as unknown as NpcRow[]).map((r) => this.publicRow(r));
   }
 
   /** The living NPC who runs a service here, or why it is shut. */

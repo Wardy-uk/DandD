@@ -31,6 +31,8 @@ const aiTransport = anthropicTransport();
 const game = new Game(ctx, { aiTransport });
 const s0 = game.ai.settings();
 console.log(`[quest] AI ${aiTransport ? 'on' : 'off (no ANTHROPIC_API_KEY): templates only'}; DM ${s0.dmModel}, fast ${s0.fastModel}, cap £${s0.capGbp}`);
+// Phase 5c: the start region gets its mystery at boot (entering a region seeds the others).
+game.mysteries.boot();
 const TICK_MS = 100;
 const ticker = setInterval(() => {
   try {

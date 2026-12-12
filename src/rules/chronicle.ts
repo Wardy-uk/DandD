@@ -55,6 +55,8 @@ export const FACT_WEIGHT: Record<string, number> = {
   prices: 1,
   cleared: 2,
   world: 2,
+  // Phase 5c: a mystery's harm, a missing person found, a mystery's end (the world changed).
+  mystery: 3,
 };
 
 export function factWeight(kind: string): number {

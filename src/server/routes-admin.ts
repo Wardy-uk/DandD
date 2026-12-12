@@ -291,6 +291,61 @@ export function createAdminApp(ctx: Ctx, game?: Game): express.Express {
   });
 
   // -------------------------------------------------------------------------
+  // Phase 5c: mysteries. Counts, ids, kinds, stages, times and costs only: no
+  // story prose (the admin never reads the story; SPOILER RULE).
+
+  app.get('/admin/mysteries', (_req, res) => {
+    if (!game) {
+      res.status(404).json({ error: 'not_found' });
+      return;
+    }
+    res.json({ at: ctx.clock().toISOString(), clock: game.clockView(), regions: game.mysteries.adminView() });
+  });
+
+  /** One seed now for a region with no active mystery (it counts against the AI cap like any other call). */
+  app.post('/admin/mysteries/seed', (req, res) => {
+    if (!game) {
+      res.status(404).json({ error: 'not_found' });
+      return;
+    }
+    const check = checkBody(req.body, ['rx', 'ry'], false);
+    if (!check.ok) {
+      sendBodyError(res, check);
+      return;
+    }
+    const { rx, ry } = check.body as { rx: unknown; ry: unknown };
+    if (typeof rx !== 'number' || typeof ry !== 'number' || !Number.isInteger(rx) || !Number.isInteger(ry)) {
+      res.status(400).json({ error: 'invalid_region', message: 'rx and ry must be integers.' });
+      return;
+    }
+    const r = game.mysteries.seed(rx, ry);
+    if (!r.ok) {
+      res.status(409).json({ error: r.error });
+      return;
+    }
+    res.status(202).json({ ok: true, rx, ry });
+  });
+
+  /** Live acceptance 8: after check players are removed, a mystery's first contact is recounted from the adventurers still playing. */
+  app.post('/admin/mysteries/:id/recount-contact', noBody, (req, res) => {
+    if (!game) {
+      res.status(404).json({ error: 'not_found' });
+      return;
+    }
+    const id = parseId(req.params.id);
+    if (id === null) {
+      res.status(400).json({ error: 'invalid_id' });
+      return;
+    }
+    const r = game.mysteries.recountContact(id);
+    if (!r.ok) {
+      res.status(r.error === 'no_mystery' ? 404 : 409).json({ error: r.error });
+      return;
+    }
+    res.json(r);
+  });
+
+  // -------------------------------------------------------------------------
   // Phase 4b: the world turns (for NEURO's World tab). Contract in the README.
 
   /** The whole world's chart, explored ground in ink, with the region grid, active regions, adventurers and bands. */

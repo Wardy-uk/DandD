@@ -312,7 +312,7 @@ export class Living {
    */
   private raid(b: BandRow): void {
     const db = this.game.ctx.db;
-    const npcs = this.game.npcs.ensure(b.targetPlace).filter((n) => n.alive);
+    const npcs = this.game.npcs.ensure(b.targetPlace).filter((n) => n.alive && !n.missing);
     const pickRng = makeRng(strHash(`${this.game.seed}:raid:${b.id}`));
     const dead = raidDead(npcs.map((n) => n.id), () => pickRng.next());
     const target = this.game.placeInfo(b.targetPlace);
@@ -430,14 +430,14 @@ export class Living {
     }));
   }
 
-  /** Why a place's services are shut (burnt in a raid), or null. */
+  /** Why a place's services are shut (burnt in a raid, or phase 5c: shut by a mystery's harm), or null. */
   shutReason(placeId: string, realNow: number = this.now()): string | null {
     const now = this.at(realNow);
     this.resolveDue(now);
     const r = this.game.ctx.db.prepare('SELECT at, recovers_at FROM raids WHERE place_id = ? AND recovers_at > ? ORDER BY recovers_at DESC LIMIT 1').get(placeId, new Date(now).toISOString()) as
       | { at: string; recovers_at: string }
       | undefined;
-    if (!r) return null;
+    if (!r) return this.game.mysteries.shutReason(placeId);
     const days = Math.max(1, Math.ceil((Date.parse(r.recovers_at) - now) / DAY_MS));
     return `Burnt out in a raid. Nobody is trading or posting work until they have rebuilt (about ${days} day${days === 1 ? '' : 's'}).`;
   }
@@ -563,7 +563,7 @@ export class Living {
       .filter((r) => r.p && Math.abs(regionOfTile(r.p.x) - rx) <= 1 && Math.abs(regionOfTile(r.p.y) - ry) <= 1)
       .map((r) => ({ placeName: this.placeWords((r.p as { id: string }).id, p), at: r.at, recoversAt: r.recoversAt }));
     const events = this.eventsNear(rx, ry, now, p).filter((e) => e.kind !== 'band' || !bands.length);
-    const people = this.game.npcs.ensure(placeId).filter((n) => n.alive).map((n) => `${n.name.split(' ')[0]} the ${npcLabel(n)}`);
+    const people = this.game.npcs.ensure(placeId).filter((n) => n.alive && !n.missing).map((n) => `${n.name.split(' ')[0]} the ${npcLabel(n)}`);
     const unfoundRow = this.game.ctx.db.prepare('SELECT kind, x, y FROM places WHERE rx = ? AND ry = ? AND discovered_at IS NULL ORDER BY (x - ?) * (x - ?) + (y - ?) * (y - ?) LIMIT 1').get(rx, ry, p.x, p.x, p.y, p.y) as
       | { kind: string; x: number; y: number }
       | undefined;

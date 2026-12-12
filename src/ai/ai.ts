@@ -31,6 +31,8 @@ export interface CallOptions {
   maxTokens: number;
   /** A JSON schema for structured output (naming). */
   schema?: Record<string, unknown>;
+  /** Phase 5c: a longer request timeout for a long call (the client's default is 90 s). */
+  timeoutMs?: number;
 }
 
 export type CallResult =
@@ -126,7 +128,7 @@ export class Ai {
     }
     let res: AiMessage;
     try {
-      res = await this.transport.create(params);
+      res = o.timeoutMs ? await this.transport.create(params, { timeoutMs: o.timeoutMs }) : await this.transport.create(params);
     } catch (err) {
       console.error(`[quest] ai ${o.feature} failed: ${describeError(err)}`);
       record(this.ctx.db, this.ctx.clock(), { feature: o.feature, playerId: o.playerId, adventurerId: o.adventurerId, model, tokens: tokensOf(null), costUsd: 0, outcome: 'error', fallback: false });

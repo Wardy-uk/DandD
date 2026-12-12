@@ -129,7 +129,9 @@ export interface FightState {
     // Phase 3b: a happening's fight (its reward is paid to the winners when it ends).
     | { kind: 'happening'; happening: number }
     // Phase 4a: the foe an arc's beat put at a place (the beat is done when it is won).
-    | { kind: 'arc'; arcId: number; beat: number };
+    | { kind: 'arc'; arcId: number; beat: number }
+    // Phase 5c: a mystery's foe at a place (an escalation step's danger, or step -1: the resolving foe).
+    | { kind: 'mystery'; mysteryId: number; step: number };
 }
 
 export interface HeroSpec {

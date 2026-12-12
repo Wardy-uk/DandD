@@ -14,7 +14,8 @@
 // no links and no hidden facts they never learnt.
 import type { Adv, Game } from './game.ts';
 
-export const SUBJECT_KINDS = ['npc', 'place', 'faction', 'arc'] as const;
+// Phase 5c: 'thread' (a mystery's open question); the facts table also has room for 'item'.
+export const SUBJECT_KINDS = ['npc', 'place', 'faction', 'arc', 'thread'] as const;
 export type SubjectKind = (typeof SUBJECT_KINDS)[number];
 export const STATUSES = ['known', 'suspected', 'rumour', 'claim', 'contradicted'] as const;
 export type Status = (typeof STATUSES)[number];
@@ -38,6 +39,9 @@ export interface Fact {
   supersedes: number | null;
   reason: string | null;
   hidden: boolean;
+  /** Phase 5c: a mystery's fact, available from this stage of it. */
+  mysteryId: number | null;
+  stage: number | null;
 }
 
 /** One belief of one adventurer, with its words resolved (own text, the fact as worded, or the lead). */
@@ -60,6 +64,10 @@ export interface Belief {
   priorStatus: Status | null;
   contradictedBy: string | null;
   contradictedAt: string | null;
+  /** Phase 5c: the open question it is filed under, and 'glimpse' for a natural 20's vision. */
+  threadId: number | null;
+  via: 'glimpse' | null;
+  relFactId: number | null;
 }
 
 /** What the What you know panel gets: words and times only. */
@@ -76,6 +84,21 @@ export interface KnowledgeLine {
   fresh: boolean;
 }
 
+/** Phase 5c: one open question in the panel, from this adventurer's own rows only. */
+export interface ThreadLine {
+  id: number;
+  question: string;
+  /** Where it began for them (a place nobody has found is never named). */
+  origin: string | null;
+  at: string;
+  /** Their own words for the answer, once they learned it; never the hidden truth. */
+  answered: { at: string; text: string } | null;
+  found: Array<{ id: number; text: string; source: string; at: string }>;
+  /** Only what they ruled out through something they learned. */
+  nowhere: Array<{ id: number; text: string; by: string; at: string }>;
+  guesses: Array<{ id: number; text: string; source: string; at: string }>;
+}
+
 interface FactRow {
   id: number;
   kind: 'canon' | 'memory';
@@ -90,6 +113,8 @@ interface FactRow {
   supersedes: number | null;
   reason: string | null;
   hidden: number;
+  mystery_id: number | null;
+  stage: number | null;
 }
 
 function fact(r: FactRow): Fact {
@@ -107,6 +132,8 @@ function fact(r: FactRow): Fact {
     supersedes: r.supersedes === null ? null : Number(r.supersedes),
     reason: r.reason,
     hidden: Number(r.hidden) === 1,
+    mysteryId: r.mystery_id === null || r.mystery_id === undefined ? null : Number(r.mystery_id),
+    stage: r.stage === null || r.stage === undefined ? null : Number(r.stage),
   };
 }
 
@@ -131,6 +158,9 @@ interface BeliefRow {
   prior_status: Status | null;
   contradicted_by_text: string | null;
   contradicted_at: string | null;
+  thread_id: number | null;
+  via: 'glimpse' | null;
+  rel_fact_id: number | null;
 }
 
 function belief(r: BeliefRow): Belief {
@@ -153,6 +183,9 @@ function belief(r: BeliefRow): Belief {
     priorStatus: r.prior_status,
     contradictedBy: r.contradicted_by_text,
     contradictedAt: r.contradicted_at,
+    threadId: n(r.thread_id),
+    via: r.via ?? null,
+    relFactId: n(r.rel_fact_id),
   };
 }
 
@@ -172,11 +205,11 @@ export class Knowledge {
   // -------------------------------------------------------------------------
   // Facts: append-only. There is no update or delete path here (and the schema's triggers refuse one).
 
-  addFact(f: { kind: 'canon' | 'memory'; subject: Subject; aboutAdv?: number | null; text: string; source: 'dm' | 'engine'; advId?: number | null; supersedes?: number | null; reason?: string | null; hidden?: boolean }): Fact {
+  addFact(f: { kind: 'canon' | 'memory'; subject: Subject; aboutAdv?: number | null; text: string; source: 'dm' | 'engine'; advId?: number | null; supersedes?: number | null; reason?: string | null; hidden?: boolean; mysteryId?: number | null; stage?: number | null }): Fact {
     const id = Number(
       this.game.ctx.db
-        .prepare('INSERT INTO facts (kind, subject_kind, subject_ref, about_adv, text, source, created_at, approx_time, adv_id, supersedes, reason, hidden) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)')
-        .run(f.kind, f.subject.kind, f.subject.ref, f.aboutAdv ?? null, f.text, f.source, this.nowIso(), f.advId ?? null, f.supersedes ?? null, f.reason ?? null, f.hidden ? 1 : 0).lastInsertRowid,
+        .prepare('INSERT INTO facts (kind, subject_kind, subject_ref, about_adv, text, source, created_at, approx_time, adv_id, supersedes, reason, hidden, mystery_id, stage) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)')
+        .run(f.kind, f.subject.kind, f.subject.ref, f.aboutAdv ?? null, f.text, f.source, this.nowIso(), f.advId ?? null, f.supersedes ?? null, f.reason ?? null, f.hidden ? 1 : 0, f.mysteryId ?? null, f.stage ?? null).lastInsertRowid,
     );
     return this.fact(id) as Fact;
   }
@@ -204,11 +237,34 @@ export class Knowledge {
 
   /**
    * SECRET DM FACTS for one adventurer's scene: hidden current facts about the
-   * subjects in it, and nothing else. The single gate 5c will narrow by
-   * mystery stage; in 5b every hidden fact about a subject here passes.
+   * subjects in it, and nothing else. THE single gate: a hidden fact with no
+   * mystery passes as in 5b; a mystery's fact only at a stage this adventurer
+   * has reached (phase 5c). Nothing else hands a mystery fact to a DM call.
    */
-  secretsFor(_adv: Adv, subjects: readonly Subject[]): Fact[] {
-    return this.current(subjects, true);
+  secretsFor(adv: Adv, subjects: readonly Subject[]): Fact[] {
+    const stages = new Map<number, number>();
+    const stageOf = (m: number): number => {
+      if (!stages.has(m)) stages.set(m, this.game.mysteries.stageOf(adv.id, m));
+      return stages.get(m) as number;
+    };
+    return this.current(subjects, true).filter((f) => f.mysteryId === null || (f.stage ?? Number.POSITIVE_INFINITY) <= stageOf(f.mysteryId));
+  }
+
+  /**
+   * Phase 5c: a natural 20's glimpse past the gate: ONE current fact of the
+   * stage after this adventurer's, never one they glimpsed before, for this
+   * turn only. The other way a mystery fact reaches a DM call, and only here.
+   */
+  glimpseFor(adv: Adv, mysteryId: number, prefer: (f: Fact) => boolean = () => false): Fact | null {
+    const next = this.game.mysteries.stageOf(adv.id, mysteryId) + 1;
+    const rows = this.game.ctx.db
+      .prepare(
+        `SELECT f.* FROM facts f WHERE f.kind = 'canon' AND f.hidden = 1 AND f.mystery_id = ? AND f.stage = ? AND NOT EXISTS (SELECT 1 FROM facts s WHERE s.supersedes = f.id)
+         AND NOT EXISTS (SELECT 1 FROM knowledge k WHERE k.adventurer_id = ? AND k.via = 'glimpse' AND k.rel_fact_id = f.id) ORDER BY f.id`,
+      )
+      .all(mysteryId, next, adv.id) as unknown as FactRow[];
+    const list = rows.map(fact);
+    return list.find(prefer) ?? list[0] ?? null;
   }
 
   /** What an NPC keeps about one adventurer, oldest first. Never capped in storage. */
@@ -245,16 +301,27 @@ export class Knowledge {
   /** A new belief. Exactly one of factId or text. */
   learn(
     advId: number,
-    b: { status: Exclude<Status, 'contradicted'>; factId?: number | null; text?: string | null; sourceKind: SourceKind; sourceNpcId?: number | null; sourceAdvId?: number | null; placeId?: string | null; relation?: { kind: 'affirms' | 'contradicts'; factId: number | null; field: string | null } | null },
+    b: {
+      status: Exclude<Status, 'contradicted'>;
+      factId?: number | null;
+      text?: string | null;
+      sourceKind: SourceKind;
+      sourceNpcId?: number | null;
+      sourceAdvId?: number | null;
+      placeId?: string | null;
+      relation?: { kind: 'affirms' | 'contradicts'; factId: number | null; field: string | null } | null;
+      threadId?: number | null;
+      via?: 'glimpse' | null;
+    },
   ): number {
     const rel = b.relation ?? null;
     const id = Number(
       this.game.ctx.db
         .prepare(
-          `INSERT INTO knowledge (adventurer_id, status, fact_id, text, relation, rel_fact_id, rel_field, source_kind, source_npc_id, source_adv_id, place_id, learned_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO knowledge (adventurer_id, status, fact_id, text, relation, rel_fact_id, rel_field, source_kind, source_npc_id, source_adv_id, place_id, learned_at, thread_id, via)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
-        .run(advId, b.status, b.factId ?? null, b.factId ? null : (b.text ?? null), rel?.kind ?? null, rel?.factId ?? null, rel?.field ?? null, b.sourceKind, b.sourceNpcId ?? null, b.sourceAdvId ?? null, b.placeId ?? null, this.nowIso()).lastInsertRowid,
+        .run(advId, b.status, b.factId ?? null, b.factId ? null : (b.text ?? null), rel?.kind ?? null, rel?.factId ?? null, rel?.field ?? null, b.sourceKind, b.sourceNpcId ?? null, b.sourceAdvId ?? null, b.placeId ?? null, this.nowIso(), b.threadId ?? null, b.via ?? null).lastInsertRowid,
     );
     this.changed(advId);
     return id;
@@ -302,13 +369,21 @@ export class Knowledge {
     return r?.knowledge_seen_at ?? null;
   }
 
-  /** Lines learned or changed since the panel was last opened. */
+  /** Lines learned or changed since the panel was last opened, and questions opened or answered since (phase 5c). */
   freshCount(advId: number): number {
     const seen = this.seenAt(advId);
     const r = this.game.ctx.db
-      .prepare('SELECT COUNT(*) AS n FROM knowledge WHERE adventurer_id = ? AND (? IS NULL OR COALESCE(changed_at, learned_at) > ?)')
-      .get(advId, seen, seen) as { n: number };
+      .prepare(
+        `SELECT (SELECT COUNT(*) FROM knowledge WHERE adventurer_id = ? AND (? IS NULL OR COALESCE(changed_at, learned_at) > ?))
+              + (SELECT COUNT(*) FROM adventurer_threads WHERE adventurer_id = ? AND (? IS NULL OR COALESCE(answered_at, opened_at) > ?)) AS n`,
+      )
+      .get(advId, seen, seen, advId, seen, seen) as { n: number };
     return Number(r.n);
+  }
+
+  /** The ws nudge, for a change outside this class (a question opened or answered). */
+  touched(advId: number): void {
+    this.changed(advId);
   }
 
   /** The panel was opened: nothing is new any more. */
@@ -323,12 +398,37 @@ export class Knowledge {
     if (a) this.game.emit({ to: 'player', playerId: a.playerId, msg: { t: 'knowledge', advId, fresh: this.freshCount(advId) } });
   }
 
-  /** One adventurer's beliefs for the panel: their own rows only, as words. */
-  panel(advId: number): { lines: KnowledgeLine[]; fresh: number } {
+  /**
+   * One adventurer's beliefs for the panel: their own rows only, as words.
+   * Phase 5c: rows filed under one of their open questions show there (Found,
+   * Went nowhere, Your guesses), not again in the status groups.
+   */
+  panel(advId: number): { lines: KnowledgeLine[]; threads: ThreadLine[]; fresh: number } {
     const a = this.game.adv(advId);
     const from = a ? this.game.worldPos(a) : { x: 0, y: 0 };
     const seen = this.seenAt(advId);
-    const lines = this.beliefs(advId).map((b): KnowledgeLine => {
+    const all = this.beliefs(advId);
+    const opened = this.game.mysteries.openedThreads(advId);
+    const filed = new Set(opened.map((t) => t.threadId));
+    const threads = opened.map((t): ThreadLine => {
+      const rows = all.filter((b) => b.threadId === t.threadId);
+      const answer = t.status === 'answered' ? (all.find((b) => b.factId !== null && b.factId === t.answerFactId && b.status === 'known') ?? null) : null;
+      const at = (b: Belief): string => b.changedAt ?? b.learnedAt;
+      const guess = (b: Belief): boolean => b.status === 'suspected' && (b.sourceKind === 'hunch' || b.via === 'glimpse');
+      const p = t.originPlaceId ? this.game.placeInfo(t.originPlaceId) : null;
+      return {
+        id: t.threadId,
+        question: t.question,
+        origin: p && p.discovered ? p.name : null,
+        at: t.openedAt,
+        answered: t.status === 'answered' && t.answeredAt ? { at: t.answeredAt, text: answer?.text ?? '' } : null,
+        found: rows.filter((b) => b.status !== 'contradicted' && !guess(b) && b !== answer).map((b) => ({ id: b.id, text: b.text, source: this.sourceWords(b), at: at(b) })),
+        nowhere: rows.filter((b) => b.status === 'contradicted').map((b) => ({ id: b.id, text: b.text, by: b.contradictedBy ?? 'something since says otherwise', at: b.contradictedAt ?? at(b) })),
+        guesses: rows.filter(guess).map((b) => ({ id: b.id, text: b.text, source: b.via === 'glimpse' ? 'A glimpse' : 'You said', at: at(b) })),
+      };
+    });
+    const freshThreads = opened.filter((t) => seen === null || (t.answeredAt ?? t.openedAt) > seen).length;
+    const lines = all.filter((b) => b.threadId === null || !filed.has(b.threadId)).map((b): KnowledgeLine => {
       const at = b.status === 'contradicted' ? b.learnedAt : (b.changedAt ?? b.learnedAt);
       const said = this.sourceWords(b);
       const placeId = b.placeId ?? b.leadPlaceId;
@@ -346,7 +446,8 @@ export class Knowledge {
         fresh: seen === null || (b.changedAt ?? b.learnedAt) > seen,
       };
     });
-    return { lines, fresh: lines.filter((l) => l.fresh).length };
+    const freshFiled = all.filter((b) => b.threadId !== null && filed.has(b.threadId) && (seen === null || (b.changedAt ?? b.learnedAt) > seen)).length;
+    return { lines, threads, fresh: lines.filter((l) => l.fresh).length + freshFiled + freshThreads };
   }
 
   /** Where a belief came from, in plain words (engine-made: names only). */

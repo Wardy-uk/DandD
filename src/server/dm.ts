@@ -29,7 +29,7 @@ import { directionTarget } from '../world/direction.ts';
 import { TERRAIN_WORDS, regionOfTile } from '../world/tiles.ts';
 import { CANON_OFF_NOTE, CANON_TOOLS, noteKnowledge, recordFact } from './canon.ts';
 import type { CanonTurn } from './canon.ts';
-import { buildPublicScene, buildScene, here, subjectsOf } from './context.ts';
+import { buildPublicScene, buildScene, here, revealLines, subjectsOf } from './context.ts';
 import type { Pace } from './context.ts';
 import { placeOfPlane } from './dungeons.ts';
 import type { Adv, Game } from './game.ts';
@@ -92,7 +92,7 @@ export type SceneSource = { kind: 'place'; placeId: string } | { kind: 'happenin
 
 type Job =
   | { kind: 'turn'; advId: number; text: string; npcId: number | null; members: number[] }
-  | { kind: 'scene'; advId: number; source: SceneSource; first: boolean; members: number[] }
+  | { kind: 'scene'; advId: number; source: SceneSource; first: boolean; members: number[]; hook?: number | null }
   | { kind: 'region'; advId: number; rx: number; ry: number; first: boolean; members: number[] }
   | { kind: 'fightEnd'; advIds: number[]; summary: string; fallback: string; members: number[]; big: boolean };
 
@@ -100,6 +100,8 @@ type Job =
 export interface TurnState extends CanonTurn {
   checks: Array<{ r: CheckResult; used: boolean }>;
   npcId: number | null;
+  /** Phase 5c: something in this turn made it a big moment (a glimpse). */
+  big: boolean;
 }
 
 /** Text that is never shown to the model as an instruction: angle brackets are neutralised. */
@@ -384,15 +386,17 @@ export class DungeonMaster {
       return;
     }
     this.lastAiTurn.set(speaker.playerId, now);
+    // Phase 5c: a mystery stage reached since their last turn (on arrival, on the clock) is shown now, as a big moment.
+    const revealed = this.game.mysteries.takeReveals(speaker.id);
     // The pace is the engine's: brief when the budget is lean (it wins), a big moment only on the turns that are one.
-    let pace: Pace = plan.brief ? 'brief' : finished?.big ? 'big' : 'normal';
+    let pace: Pace = plan.brief ? 'brief' : finished?.big || revealed.length ? 'big' : 'normal';
     const hook = this.hookTurn(speaker, job.text, finished !== null, now);
     const messages: AiMessageParam[] = [
       {
         role: 'user',
         content: [
           { type: 'text', text: this.sheetText(speaker), cache_control: { type: 'ephemeral' } },
-          { type: 'text', text: this.sceneText(speaker, members, job.npcId, plan.brief, pace, hook) },
+          { type: 'text', text: this.sceneText(speaker, members, job.npcId, plan.brief, pace, hook, revealed) },
           { type: 'text', text: `<player_input speaker="${quoteInput(speaker.name)}">${quoteInput(job.text)}</player_input>` },
         ],
       },
@@ -435,15 +439,19 @@ export class DungeonMaster {
         return { type: 'tool_result', tool_use_id: u.id, content: r.text, ...(r.ok ? {} : { is_error: true }) };
       });
       if (st.canonOff && !wasOff) results.push({ type: 'text', text: CANON_OFF_NOTE });
-      // An arc finished by this turn's own tool call: the rest of it is a big moment (unless the budget is lean).
+      // Phase 5c: the engine checks the mystery stages after this round's tools (canon, checks, trust); a stage
+      // reached now is revealed for the rest of the turn.
+      for (const m of st.members) this.game.mysteries.evaluate(m);
+      const rev = this.game.mysteries.takeReveals(speaker.id);
+      if (rev.length) results.push({ type: 'text', text: revealLines(this.game, speaker, rev).join('\n') });
+      // An arc finished (or a mystery resolved) by this turn's own tool call, a stage revealed or a glimpse: the rest of it is a big moment (unless the budget is lean).
       const now2 = this.finishedFor.get(speaker.id);
-      if (now2) {
-        this.finishedFor.delete(speaker.id);
-        if (now2.big && pace === 'normal') {
-          pace = 'big';
-          results.push({ type: 'text', text: BIG_MOMENT });
-        }
+      if (now2) this.finishedFor.delete(speaker.id);
+      if ((now2?.big || rev.length || st.big) && pace === 'normal') {
+        pace = 'big';
+        results.push({ type: 'text', text: BIG_MOMENT });
       }
+      st.big = false;
       messages.push({ role: 'assistant', content: m.content });
       messages.push({ role: 'user', content: results });
     }
@@ -455,7 +463,7 @@ export class DungeonMaster {
 
   /** A fresh turn's state. */
   turnState(speaker: Adv, npcId: number | null = null): TurnState {
-    return { speaker, members: this.tableOf(speaker), placeId: this.game.localPlace(speaker)?.id ?? null, checks: [], npcId, refusals: 0, canonCalls: 0, canonOff: false, noted: new Map() };
+    return { speaker, members: this.tableOf(speaker), placeId: this.game.localPlace(speaker)?.id ?? null, checks: [], npcId, refusals: 0, canonCalls: 0, canonOff: false, noted: new Map(), big: false };
   }
 
   /**
@@ -504,7 +512,7 @@ export class DungeonMaster {
       case 'move_to':
         return this.toolMove(st, i.place, i.direction, i.distance);
       case 'request_check':
-        return this.toolCheck(st, i.stat, i.skill, i.difficulty, i.reason);
+        return this.toolCheck(st, i.stat, i.skill, i.difficulty, i.reason, i.npc_id);
       case 'talk_effect':
         return this.toolTalk(st, i.kind, i.npc_id, i.lead_id, i.job_id, i.service, i.direction, i.taken_job_id);
       case 'start_fight':
@@ -552,7 +560,7 @@ export class DungeonMaster {
   presentNpc(st: { speaker: Adv; placeId: string | null }, raw: unknown): Npc | null {
     if (typeof raw !== 'number' || !Number.isInteger(raw)) return null;
     const n = this.game.npcs.get(raw);
-    if (!n || !n.alive) return null;
+    if (!n || !n.alive || n.missing) return null;
     if (n.placeId !== null) return st.placeId !== null && n.placeId === st.placeId ? n : null;
     const at = this.game.life.npcPosition(n.id);
     return at && Math.max(Math.abs(at[0] - st.speaker.x), Math.abs(at[1] - st.speaker.y)) <= HAIL_RANGE + 1 ? n : null;
@@ -618,7 +626,7 @@ export class DungeonMaster {
     );
   }
 
-  private toolCheck(st: TurnState, stat: unknown, skill: unknown, difficulty: unknown, reason: unknown): { ok: boolean; text: string } {
+  private toolCheck(st: TurnState, stat: unknown, skill: unknown, difficulty: unknown, reason: unknown, npcRaw: unknown = null): { ok: boolean; text: string } {
     const a = st.speaker;
     if (!a.char) return { ok: false, text: 'The adventurer is not created yet.' };
     if (!isStat(stat) || (skill !== null && skill !== undefined && !isSkill(skill)) || !isDifficulty(difficulty)) return { ok: false, text: 'Invalid check: stat, skill or difficulty.' };
@@ -629,7 +637,12 @@ export class DungeonMaster {
     const r = rollCheck(this.game.rng, a.char, stat, isSkill(skill) ? skill : null, difficulty);
     st.checks.push({ r, used: false });
     this.addLine(this.tableOf(a), 'roll', a.name, checkText(a.name, r), st.placeId);
-    return { ok: true, text: JSON.stringify({ passed: r.passed, total: r.total, dc: r.dc, roll: r.kept, bonus: r.bonus }) };
+    // Phase 5c: a check can meet a mystery route, still move it when failed, resolve it, or (a natural 20 at its settlement) give a glimpse.
+    const npc = this.presentNpc(st, npcRaw);
+    const m = this.game.mysteries.onCheck(st, r, npc?.id ?? null);
+    if (m.big) st.big = true;
+    const result = JSON.stringify({ passed: r.passed, total: r.total, dc: r.dc, roll: r.kept, bonus: r.bonus });
+    return { ok: true, text: m.lines.length ? `${result}\n${m.lines.join('\n')}` : result };
   }
 
   private toolTalk(st: TurnState, kindRaw: unknown, npcRaw: unknown, leadRaw: unknown, jobRaw: unknown, serviceRaw: unknown, directionRaw: unknown = null, takenRaw: unknown = null): { ok: boolean; text: string } {
@@ -898,8 +911,8 @@ export class DungeonMaster {
   }
 
   /** One adventurer's private scene (phase 5b: built by context.ts, in sections). */
-  sceneText(a: Adv, members: Adv[], npcId: number | null, lean: boolean, pace: Pace = lean ? 'brief' : 'normal', hook = false): string {
-    return buildScene(this.game, a, { members, npcId, pace: lean ? 'brief' : pace, hook });
+  sceneText(a: Adv, members: Adv[], npcId: number | null, lean: boolean, pace: Pace = lean ? 'brief' : 'normal', hook = false, revealed: ReadonlyArray<{ mysteryId: number; stage: number }> = []): string {
+    return buildScene(this.game, a, { members, npcId, pace: lean ? 'brief' : pace, hook, revealed });
   }
 
   /**
@@ -1014,7 +1027,7 @@ export class DungeonMaster {
     }
     const here = this.game.npcs.here(a);
     const roadFolk = this.roadFolkNpcs(a);
-    const npcs = [...(here?.npcs ?? []).filter((n) => n.alive), ...roadFolk];
+    const npcs = [...(here?.npcs ?? []).filter((n) => n.alive && !n.missing), ...roadFolk];
     const intent: Intent = parseIntent(text, { places: this.game.discoveredPlaces(), npcs, target: st.npcId });
     switch (intent.k) {
       case 'people':
@@ -1180,6 +1193,15 @@ export class DungeonMaster {
       const region = this.game.ctx.db.prepare('SELECT named_by FROM regions WHERE rx = ? AND ry = ?').get(place.rx, place.ry) as { named_by: string } | undefined;
       if (region?.named_by === 'template') this.game.naming.enqueue('region', `${place.rx},${place.ry}`);
     }
+    // Phase 5c: first contact with a mystery happens BEFORE the scene is built, and this arrival is its hook.
+    const hook = this.game.mysteries.arrive(a, placeId);
+    if (hook !== null) {
+      const v = this.visit(a.id, 'place', sourceKey({ kind: 'place', placeId }));
+      // The table hears it too, but only those the gate has given it (everyone shown the hook has reached it).
+      const members = this.tableOf(a).filter((m) => m.id === a.id || this.game.mysteries.stageOf(m.id, hook) >= 1);
+      this.push({ kind: 'scene', advId: a.id, source: { kind: 'place', placeId }, first: v.first, members: members.map((m) => m.id), hook });
+      return;
+    }
     this.scene(a, { kind: 'place', placeId });
   }
 
@@ -1245,12 +1267,12 @@ export class DungeonMaster {
   }
 
   /** What everyone at a table may know, for narration sent to all of them (phase 5b: built by context.ts). */
-  publicSceneText(a: Adv, members: Adv[], brief: boolean, pace: Pace = brief ? 'brief' : 'normal'): string {
-    return buildPublicScene(this.game, a, members, brief ? 'brief' : pace);
+  publicSceneText(a: Adv, members: Adv[], brief: boolean, pace: Pace = brief ? 'brief' : 'normal', hookMystery: number | null = null): string {
+    return buildPublicScene(this.game, a, members, brief ? 'brief' : pace, hookMystery);
   }
 
   /** One narration call without tools, from public context only. The same system prompt and tool list as turns, so the cached prefix is shared. */
-  private async narrateCall(feature: string, a: Adv, tier: 'dm' | 'fast', event: string, maxTokens: number, members: Adv[], pace: Pace = 'normal'): Promise<string | null> {
+  private async narrateCall(feature: string, a: Adv, tier: 'dm' | 'fast', event: string, maxTokens: number, members: Adv[], pace: Pace = 'normal', hookMystery: number | null = null): Promise<string | null> {
     const res = await this.game.ai.call({
       feature,
       playerId: a.playerId,
@@ -1261,7 +1283,7 @@ export class DungeonMaster {
         {
           role: 'user',
           content: [
-            { type: 'text', text: this.publicSceneText(a, members.length ? members : [a], this.game.ai.band() === 'lean', pace) },
+            { type: 'text', text: this.publicSceneText(a, members.length ? members : [a], this.game.ai.band() === 'lean', pace, hookMystery) },
             { type: 'text', text: `EVENT: ${event}` },
           ],
         },
@@ -1298,16 +1320,20 @@ export class DungeonMaster {
     const src = job.source;
     // Sites (3b) are many: their first arrival is a routine, fast-tier line. So are happenings.
     const site = src.kind === 'place' && !['settlement', 'dungeon', 'ruin', 'landmark'].includes(row.kind);
-    const routine = !job.first || site || src.kind === 'happening';
-    const feature = src.kind === 'happening' ? 'scene_happening' : src.kind === 'opening' ? 'scene_opening' : site && job.first ? 'scene_site_arrival' : job.first ? 'scene_first_arrival' : 'scene_repeat_arrival';
-    const tier: 'dm' | 'fast' = src.kind === 'opening' || (job.first && !site && src.kind === 'place') ? 'dm' : 'fast';
+    // Phase 5c: an arrival that is first contact with a mystery is its hook: a big moment on the DM tier, even on a repeat visit.
+    const hookMystery = src.kind === 'place' ? (job.hook ?? null) : null;
+    const routine = hookMystery === null && (!job.first || site || src.kind === 'happening');
+    const feature = hookMystery !== null ? 'scene_mystery_hook' : src.kind === 'happening' ? 'scene_happening' : src.kind === 'opening' ? 'scene_opening' : site && job.first ? 'scene_site_arrival' : job.first ? 'scene_first_arrival' : 'scene_repeat_arrival';
+    const tier: 'dm' | 'fast' = hookMystery !== null || src.kind === 'opening' || (job.first && !site && src.kind === 'place') ? 'dm' : 'fast';
     let text: string | null = null;
     if (this.mode(routine, a.playerId) === 'ai') {
       const lean = this.game.ai.band() === 'lean';
       // Phase 5b: a first arrival at a settlement, dungeon, ruin or landmark is a big moment (the engine says so; a lean budget wins).
-      const big = job.first && src.kind === 'place' && !site && !lean;
+      const big = (hookMystery !== null || (job.first && src.kind === 'place' && !site)) && !lean;
       let event: string;
-      if (src.kind === 'happening') {
+      if (hookMystery !== null) {
+        event = `${a.name} arrives at ${row.name} (${row.kind})${job.first ? ' for the first time' : ''}, and something happens: play the MYSTERY HOOK in ${lean ? '2 or 3' : 'up to about 8'} sentences: what they see, hear and smell, and the hook itself. Explain nothing. No NPC speech in quotes.`;
+      } else if (src.kind === 'happening') {
         const f = src.facts;
         event = `${a.name} comes upon a happening on the road: ${f.title}. Engine facts: ${happeningTemplate(f)} Who is there: ${f.who ? `${f.who} (${f.whoIs})` : 'nobody living'}. ${f.foes.length ? `What may come: ${f.foeLabel}.` : ''} Set the scene in ${lean ? '1 or 2' : '2 or 3'} sentences. Do not resolve it, do not list the options (buttons show them), no NPC speech in quotes.`;
       } else if (src.kind === 'opening') {
@@ -1319,11 +1345,11 @@ export class DungeonMaster {
           ? `${a.name} arrives at ${row.name} (${row.kind}) for the first time. Set the scene in ${lean || site ? '1 or 2' : 'up to about 8'} sentences: what they see, hear and smell, and one thing that catches the eye. No NPC speech.`
           : `${a.name} is back at ${row.name}. One short sentence noting what has or has not changed.`;
       }
-      text = await this.narrateCall(feature, a, tier, event, tier === 'dm' ? (lean ? 700 : 1500) : 600, members, big ? 'big' : 'normal');
+      text = await this.narrateCall(feature, a, tier, event, tier === 'dm' ? (lean ? 700 : 1500) : 600, members, big ? 'big' : 'normal', hookMystery);
     } else if (this.game.ai.available() && this.game.ai.band() === 'capped') {
       this.game.ai.skipped(feature, a.playerId, a.id);
     }
-    text ??= this.sceneTemplate(src, row, job.first, a);
+    text ??= `${this.sceneTemplate(src, row, job.first, a)}${hookMystery !== null ? ' Something here is not right.' : ''}`;
     this.addLine(members.length ? members : [a], 'dm', 'DM', text, row.placeId);
   }
 
