@@ -884,6 +884,110 @@ export const MIGRATIONS: Migration[] = [
         ORDER BY r.npc_id, r.adventurer_id, j.key;
     `,
   },
+  {
+    // Phase 5c: mysteries, the minimal world clock and Open questions. Additive
+    // only: new tables and nullable columns, nothing rebuilt or dropped. A
+    // mystery's prose lives in facts (hidden, with mystery_id and stage); the
+    // seed column holds its engine-normalised shape (ids, stages, routes,
+    // escalation, the resolving condition).
+    version: 11,
+    sql: `
+      -- The world clock's two epochs: the real moment (ISO) the game clock read clock_game_ms (ms from day 1, 00:00).
+      ALTER TABLE world ADD COLUMN clock_epoch_at TEXT;
+      ALTER TABLE world ADD COLUMN clock_game_ms INTEGER;
+      UPDATE world SET clock_epoch_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), clock_game_ms = 28800000 WHERE clock_epoch_at IS NULL;
+
+      CREATE TABLE mysteries (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        rx INTEGER NOT NULL,
+        ry INTEGER NOT NULL,
+        place_id TEXT NOT NULL REFERENCES places(id),
+        -- NULL: regional. Reserved for 5e personal mysteries.
+        owner_adv INTEGER REFERENCES adventurers(id),
+        status TEXT NOT NULL CHECK (status IN ('active', 'resolved')),
+        seeded_at TEXT NOT NULL,
+        model TEXT,
+        first_contact_at TEXT,
+        resolved_at TEXT,
+        resolved_by INTEGER REFERENCES adventurers(id),
+        seed TEXT NOT NULL CHECK (json_valid(seed)),
+        CHECK (status = 'active' OR resolved_at IS NOT NULL)
+      );
+      -- One primary (regional) mystery active per region at a time.
+      CREATE UNIQUE INDEX mysteries_primary ON mysteries(rx, ry) WHERE status = 'active' AND owner_adv IS NULL;
+
+      -- Reason codes only, never seed prose.
+      CREATE TABLE mystery_attempts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        rx INTEGER NOT NULL,
+        ry INTEGER NOT NULL,
+        at TEXT NOT NULL,
+        attempt INTEGER NOT NULL CHECK (attempt IN (1, 2)),
+        ok INTEGER NOT NULL CHECK (ok IN (0, 1)),
+        why TEXT,
+        cost_usd REAL NOT NULL DEFAULT 0
+      );
+      CREATE INDEX mystery_attempts_region ON mystery_attempts(rx, ry, at);
+
+      CREATE TABLE mystery_threads (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        mystery_id INTEGER NOT NULL REFERENCES mysteries(id),
+        idx INTEGER NOT NULL,
+        question TEXT NOT NULL CHECK (length(trim(question)) > 0),
+        -- The stage whose reaching opens it.
+        opens_at INTEGER NOT NULL,
+        answer_fact_id INTEGER REFERENCES facts(id),
+        npc_ids TEXT NOT NULL DEFAULT '[]',
+        place_ids TEXT NOT NULL DEFAULT '[]',
+        UNIQUE (mystery_id, idx)
+      );
+
+      CREATE TABLE mystery_progress (
+        adventurer_id INTEGER NOT NULL REFERENCES adventurers(id),
+        mystery_id INTEGER NOT NULL REFERENCES mysteries(id),
+        stage INTEGER NOT NULL DEFAULT 0,
+        stage_at TEXT,
+        first_contact_at TEXT,
+        -- Check conditions this adventurer has met (route keys), for routes that need a check passed.
+        met TEXT NOT NULL DEFAULT '[]',
+        PRIMARY KEY (adventurer_id, mystery_id)
+      );
+
+      CREATE TABLE adventurer_threads (
+        adventurer_id INTEGER NOT NULL REFERENCES adventurers(id),
+        thread_id INTEGER NOT NULL REFERENCES mystery_threads(id),
+        opened_at TEXT NOT NULL,
+        origin_place_id TEXT REFERENCES places(id),
+        status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'answered')),
+        answered_at TEXT,
+        PRIMARY KEY (adventurer_id, thread_id),
+        CHECK (status = 'open' OR answered_at IS NOT NULL)
+      );
+
+      -- Escalation steps, applied or skipped for good (skipped: 'unless' or 'protected').
+      CREATE TABLE mystery_harms (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        mystery_id INTEGER NOT NULL REFERENCES mysteries(id),
+        step_idx INTEGER NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('npc_missing', 'ward_fails', 'place_shuts', 'danger_near')),
+        target_ref TEXT,
+        applied_at TEXT,
+        skipped TEXT CHECK (skipped IN ('unless', 'protected')),
+        undone_at TEXT,
+        UNIQUE (mystery_id, step_idx),
+        CHECK ((applied_at IS NOT NULL) + (skipped IS NOT NULL) = 1)
+      );
+
+      ALTER TABLE knowledge ADD COLUMN thread_id INTEGER REFERENCES mystery_threads(id);
+      ALTER TABLE knowledge ADD COLUMN via TEXT CHECK (via IS NULL OR via = 'glimpse');
+      CREATE INDEX knowledge_thread ON knowledge(adventurer_id, thread_id) WHERE thread_id IS NOT NULL;
+
+      ALTER TABLE npcs ADD COLUMN missing_since TEXT;
+      ALTER TABLE npcs ADD COLUMN missing_mystery INTEGER REFERENCES mysteries(id);
+      -- People a mystery's seed added (named_by stays 'dm': its CHECK cannot gain a value without a rebuild).
+      ALTER TABLE npcs ADD COLUMN mystery_id INTEGER REFERENCES mysteries(id);
+    `,
+  },
 ];
 
 export function openDb(path: string): DatabaseSync {

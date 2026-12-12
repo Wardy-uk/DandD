@@ -31,6 +31,8 @@ import {
   XP_FOR_LEVEL,
 } from '../rules/tuning.ts';
 import { STATS } from '../rules/types.ts';
+import { CLOCK_SPEED, CLOCK_START_MS, gameTime } from '../rules/clock.ts';
+import type { ClockEpoch } from '../rules/clock.ts';
 import type { Character, DeathMode, Item, Stat } from '../rules/types.ts';
 import { ChunkProofError, generateChunk, patchSites } from '../world/generate.ts';
 import { findPath } from '../world/pathfind.ts';
@@ -82,6 +84,7 @@ import { Recaps } from './recap.ts';
 import { Walks } from './walks.ts';
 import { WhatNow } from './whatnow.ts';
 import { Knowledge } from './knowledge.ts';
+import { Mysteries } from './mysteries.ts';
 import { standingTier } from '../rules/factions.ts';
 
 export const MAX_ADVENTURERS = 3;
@@ -285,6 +288,8 @@ export class Game {
   ctx: Ctx;
   seed: number;
   worldCreatedAt: string;
+  /** Phase 5c: the world clock's two epochs (fixed: a restart never shifts the clock). */
+  clockEpoch: ClockEpoch;
   rng: Rng;
   dungeons: Dungeons;
   fights: FightManager;
@@ -317,6 +322,8 @@ export class Game {
   whatNow: WhatNow;
   /** Phase 5b: world truth (facts) and what each adventurer believes (knowledge). */
   knowledge: Knowledge;
+  /** Phase 5c: regional mysteries (seeded, gated by stage, escalating on the world clock). */
+  mysteries: Mysteries;
   hooks: GameHooks = { enterRegion: [], arrive: [], fightEnd: [] };
   private generated = new Set<string>();
   private chunks = new Map<string, ChunkState>();
@@ -349,6 +356,12 @@ export class Game {
     }
     this.seed = Number(world.seed);
     this.worldCreatedAt = world.created_at;
+    // Phase 5c: the world clock's epochs (set by migration 11 for an old world, here for a new one).
+    const ep = db.prepare('SELECT clock_epoch_at, clock_game_ms FROM world WHERE id = 1').get() as { clock_epoch_at: string | null; clock_game_ms: number | null };
+    if (ep.clock_epoch_at === null || ep.clock_game_ms === null) {
+      db.prepare('UPDATE world SET clock_epoch_at = ?, clock_game_ms = ? WHERE id = 1').run(ctx.clock().toISOString(), CLOCK_START_MS);
+      this.clockEpoch = { epochAt: ctx.clock().getTime(), gameMs: CLOCK_START_MS };
+    } else this.clockEpoch = { epochAt: Date.parse(ep.clock_epoch_at), gameMs: Number(ep.clock_game_ms) };
     this.dungeons = new Dungeons(ctx, this.seed);
     for (const r of db.prepare('SELECT cx, cy FROM chunks').all() as Array<{ cx: number; cy: number }>) {
       this.generated.add(chunkKey(r.cx, r.cy));
@@ -377,6 +390,7 @@ export class Game {
     this.walks = new Walks(this);
     this.whatNow = new WhatNow(this);
     this.knowledge = new Knowledge(this);
+    this.mysteries = new Mysteries(this);
     this.ai = new Ai(ctx, options.aiTransport ?? null);
     this.chronicle = new Chronicle(this);
     this.factions = new Factions(this);
@@ -1115,6 +1129,8 @@ export class Game {
     this.living.tick(now);
     this.worldTick.tick(now);
     this.whatNow.tick(now);
+    // Phase 5c: escalation and the stage routes, at most once a real minute (never in the What now tick).
+    this.mysteries.tick(now);
   }
 
   /**
@@ -1276,7 +1292,7 @@ export class Game {
     // Wanted here: the guards come for you, and nobody will deal with you.
     const wanted = a.char ? this.npcs.wantedAt(a.id, placeId) : null;
     if (wanted && a.fightId === null) {
-      const guards = npcs.filter((n) => n.role === 'guard' && n.alive);
+      const guards = npcs.filter((n) => n.role === 'guard' && n.alive && !n.missing);
       this.notice(a.playerId, `You are wanted in ${wanted.placeName ?? 'this place'} (${wanted.bounty} gold).${guards.length ? ' The guards have seen you.' : ''}`);
       const danger = regionDanger(regionOfTile(a.x), regionOfTile(a.y));
       if (guards.length) this.fights.startNpcFight(a, placeId, guards, danger, 'hero');
@@ -1286,7 +1302,7 @@ export class Game {
     if (holder && a.char) {
       this.factions.meet(a.id, holder.id);
       if (!wanted && a.fightId === null && this.factions.hunted(a.id, placeId)) {
-        const guards = npcs.filter((n) => n.role === 'guard' && n.alive);
+        const guards = npcs.filter((n) => n.role === 'guard' && n.alive && !n.missing);
         this.notice(a.playerId, `${holder.name} hold ${town.name}, and they are hunting you.${guards.length ? ' The guards have seen you.' : ''}`);
         if (guards.length) this.fights.startNpcFight(a, placeId, guards, regionDanger(regionOfTile(a.x), regionOfTile(a.y)), 'hero');
       }
@@ -1994,6 +2010,16 @@ export class Game {
       by.set(r.adventurer_id, list);
     }
     return [...by].map(([id, points]) => ({ id, points }));
+  }
+
+  /** Phase 5c: game time now (ms from day 1, 00:00), from the fixed epochs and the real clock. */
+  gameNow(realNow: number = this.ctx.clock().getTime()): number {
+    return gameTime(this.clockEpoch, realNow);
+  }
+
+  /** What a client needs to run the clock itself: the epochs and the speed, sent once. */
+  clockView(): { epochAt: string; gameMs: number; speed: number } {
+    return { epochAt: new Date(this.clockEpoch.epochAt).toISOString(), gameMs: this.clockEpoch.gameMs, speed: CLOCK_SPEED };
   }
 
   regions(): Array<{ rx: number; ry: number; name: string; theme: string; danger: number; namedBy: string }> {

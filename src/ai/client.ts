@@ -11,7 +11,8 @@ export type AiToolResult = Anthropic.Beta.Messages.BetaToolResultBlockParam;
 export type AiToolUse = Anthropic.Beta.Messages.BetaToolUseBlock;
 
 export interface AiTransport {
-  create(params: AiParams): Promise<AiMessage>;
+  /** opts.timeoutMs: for a long call (phase 5c's mystery seed); otherwise the client's default. */
+  create(params: AiParams, opts?: { timeoutMs?: number }): Promise<AiMessage>;
 }
 
 /**
@@ -22,7 +23,7 @@ export interface AiTransport {
 export function anthropicTransport(env: Record<string, string | undefined> = process.env): AiTransport | null {
   if (!env.ANTHROPIC_API_KEY) return null;
   const client = new Anthropic({ maxRetries: 1, timeout: 90_000 });
-  return { create: (params) => client.beta.messages.create(params) };
+  return { create: (params, opts) => client.beta.messages.create(params, opts?.timeoutMs ? { timeout: opts.timeoutMs } : undefined) };
 }
 
 /** A short, key-free description of a failure for the log. */

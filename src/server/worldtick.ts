@@ -57,7 +57,7 @@ import { regionOfTile } from '../world/tiles.ts';
 import { tx } from './db.ts';
 import type { Game } from './game.ts';
 import { quoteInput } from './dm.ts';
-import { KEY_ROLES, npcLabel, strHash } from './npcs.ts';
+import { npcLabel, npcProtected, strHash } from './npcs.ts';
 import { Snap, conflicts, pruneSnapshots, revert } from './snapshot.ts';
 import type { Conflict } from './snapshot.ts';
 
@@ -297,6 +297,12 @@ export class WorldTick {
     } finally {
       this.snap = null;
     }
+    // Phase 5c: a region with no active mystery (a failed seed, or its last one resolved) may be seeded now, at most once a real day.
+    try {
+      this.game.mysteries.nightly(active);
+    } catch (err) {
+      console.error('[quest] mystery nightly seeding failed:', err instanceof Error ? err.message : err);
+    }
     this.work = this.storyHalf(snap, active, story, now)
       .then(() => this.finish(snap, null))
       .catch((err: unknown) => this.finish(snap, err));
@@ -515,8 +521,9 @@ export class WorldTick {
     const stanceOf = (a: string, b: string): Stance | null => g.factions.relations(a).find((r) => r.other === b)?.stance ?? null;
     // People: alive, placed in this region; never the starting town's people, never a smith, healer,
     // shopkeeper or board-keeper anywhere (a town's services), never someone an open arc still needs.
-    const npcs = (db.prepare('SELECT n.id, n.place_id, n.role FROM npcs n JOIN places p ON p.id = n.place_id WHERE p.rx = ? AND p.ry = ? AND n.alive = 1 AND p.is_start = 0 ORDER BY n.id').all(rx, ry) as Array<{ id: number; place_id: string; role: string }>)
-      .filter((n) => !(KEY_ROLES as readonly string[]).includes(n.role) && !this.arcNeeds(Number(n.id)) && !touched('npcs', { id: Number(n.id) }))
+    // Phase 5c: the guardrails are one shared function (npcProtected), also used by mysteries; a missing NPC is not here to die.
+    const npcs = (db.prepare('SELECT n.id, n.place_id, n.role FROM npcs n JOIN places p ON p.id = n.place_id WHERE p.rx = ? AND p.ry = ? AND n.alive = 1 AND n.missing_since IS NULL AND p.is_start = 0 ORDER BY n.id').all(rx, ry) as Array<{ id: number; place_id: string; role: string }>)
+      .filter((n) => !npcProtected(db, Number(n.id)) && !touched('npcs', { id: Number(n.id) }))
       .sort((a, b) => order(`npc${a.id}`) - order(`npc${b.id}`))
       .slice(0, 3)
       .map((n, i): Move => ({ id: '', k: 'npc_dies', npcId: Number(n.id), placeId: n.place_id, why: DEATHS[(order(`why${n.id}`) + i) % DEATHS.length] }));
@@ -563,13 +570,6 @@ export class WorldTick {
       for (const l of lists) if (i < l.length && out.length < CANDIDATES_MAX) out.push({ ...l[i], id: `m${out.length + 1}` });
     }
     return out;
-  }
-
-  /** Whether an offered or active arc still has a step with this NPC. */
-  private arcNeeds(npcId: number): boolean {
-    return !!this.game.ctx.db
-      .prepare("SELECT 1 FROM arc_beats b JOIN arcs a ON a.id = b.arc_id WHERE a.status IN ('offered', 'active') AND b.done_at IS NULL AND json_extract(b.spec, '$.npcId') = ? LIMIT 1")
-      .get(npcId);
   }
 
   /** A move in words: plain names for the admin, place words for the planner (an unfound place is never named to it). */
@@ -692,7 +692,7 @@ export class WorldTick {
         const n = g.npcs.get(m.npcId);
         const p = g.placeInfo(m.placeId);
         // Checked again after the AI's wait: an arc may need them now.
-        if (!n || !n.alive || n.placeId !== m.placeId || !p || this.arcNeeds(n.id)) return false;
+        if (!n || !n.alive || n.missing || n.placeId !== m.placeId || !p || npcProtected(db, n.id)) return false;
         snap.touch(rx, ry, 'npcs', { id: n.id });
         db.prepare('UPDATE npcs SET alive = 0, died_at = ?, killed_by = NULL WHERE id = ? AND alive = 1').run(iso(this.now()), n.id);
         const holder = g.factions.ownerOf(p.id);

@@ -475,6 +475,11 @@ input[aria-invalid='true'] {
   font-size: 0.875rem;
   color: var(--muted);
 }
+/* Phase 5c: the world time on the location line, in the brighter text colour. */
+.readout-pos b {
+  font-weight: 600;
+  color: var(--text);
+}
 .list {
   list-style: none;
   margin: 0;
@@ -2136,6 +2141,47 @@ input[aria-invalid='true'] {
   color: var(--muted);
   text-decoration: line-through;
   text-decoration-color: #6b6760;
+}
+/* Phase 5c: Open questions, the first group in What you know. Each thread is
+   its question, where it began, and Found / Went nowhere / Your guesses;
+   answered threads stay, muted, with the answer as the adventurer learned it. */
+.know-q {
+  margin: 0;
+  font-family: var(--display);
+  font-size: 1.125rem;
+  font-weight: 600;
+  line-height: 1.25;
+  color: #efe9dc;
+  overflow-wrap: anywhere;
+}
+.know-q span {
+  font-family: var(--body);
+  font-size: 0.82rem;
+  font-weight: 500;
+  color: var(--muted);
+}
+.know-sub {
+  margin: 0.4rem 0 0.05rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.know-li {
+  margin: 0.15rem 0 0;
+  font-size: 0.9rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.know-li span {
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+.know-li.is-nowhere,
+.know-thread.is-answered .know-q {
+  color: var(--muted);
 }
 .button.has-fresh {
   border-color: var(--accent);

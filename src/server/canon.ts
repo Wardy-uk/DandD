@@ -82,7 +82,7 @@ function subjectOf(g: Game, st: CanonTurn, raw: unknown): { subject: Subject; na
   const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
   const kind = r.kind;
   const ref = typeof r.id === 'number' ? String(r.id) : typeof r.id === 'string' ? r.id.trim() : '';
-  if (typeof kind !== 'string' || !(SUBJECT_KINDS as readonly string[]).includes(kind) || !ref) return 'The subject needs a kind (npc, place, faction or arc) and an id from the scene.';
+  if (typeof kind !== 'string' || !(SUBJECT_KINDS as readonly string[]).includes(kind) || !ref) return 'The subject needs a kind (npc, place, faction, arc or thread) and an id from the scene.';
   const subject = { kind: kind as SubjectKind, ref };
   const a = st.speaker;
   if (kind === 'npc') {
@@ -102,8 +102,20 @@ function subjectOf(g: Game, st: CanonTurn, raw: unknown): { subject: Subject; na
     const here = f && placeOfPlane(a.plane) === null && g.factions.inRegion(regionOfTile(a.x), regionOfTile(a.y)).some((x) => x.id === f.id);
     return f && here ? { subject, name: `${f.name} (faction ${f.id})` } : `Faction ${ref} is not of this region.`;
   }
+  if (kind === 'thread') {
+    // Phase 5c: one of this adventurer's open questions, by its t id.
+    const t = threadId(ref);
+    return t !== null && g.mysteries.hasThread(a.id, t) ? { subject: { kind: 'thread', ref: String(t) }, name: `thread t${t}` } : `Thread ${ref} is not one of this adventurer's open questions.`;
+  }
   const id = /^\d+$/.test(ref) ? Number(ref) : null;
   return id !== null && g.arcs.idsFor(a.id).includes(id) ? { subject, name: `arc ${id}` } : `Arc ${ref} is not one of this adventurer's.`;
+}
+
+/** A thread id as the scene shows it ("t12") or as a number. */
+function threadId(v: unknown): number | null {
+  if (typeof v === 'number' && Number.isInteger(v)) return v;
+  const m = typeof v === 'string' ? /^t?(\d+)$/i.exec(v.trim()) : null;
+  return m ? Number(m[1]) : null;
 }
 
 /** An asserted structured field against the engine's own state: null when it holds, else why not (refused: a real clash; else a malformed assert). */
@@ -298,6 +310,12 @@ export function noteKnowledge(g: Game, st: CanonTurn, i: Record<string, unknown>
   if (typeof src === 'string') return { ok: false, text: src };
   const rel = relationOf(g, i.relation);
   if (typeof rel === 'string') return { ok: false, text: rel };
+  // Phase 5c: filed under one of the speaker's open questions (a fact that bears on a thread files itself).
+  let thread: number | null = null;
+  if (i.thread !== null && i.thread !== undefined) {
+    thread = threadId(i.thread);
+    if (thread === null || !g.mysteries.hasThread(st.speaker.id, thread)) return { ok: false, text: `t${String(i.thread).replace(/^t/i, '')} is not one of this adventurer's open questions.` };
+  } else if (factId !== null) thread = g.mysteries.threadOfFact(factId);
   // An adventurer's words reach the OTHERS at the table; anything else this adventurer, or the table when asked.
   const who = src.kind === 'adventurer' ? st.members.filter((m) => m.id !== src.advId) : i.to === 'table' ? st.members : [st.speaker];
   if (!who.length) return { ok: false, text: 'Nobody else is at the table to hear it.' };
@@ -305,7 +323,7 @@ export function noteKnowledge(g: Game, st: CanonTurn, i: Record<string, unknown>
   const made: string[] = [];
   for (const m of who) {
     if (factId !== null && g.knowledge.holds(m.id, factId)) continue;
-    const k = g.knowledge.learn(m.id, { status, factId, text: factId === null ? words : null, sourceKind: src.kind, sourceNpcId: src.npcId, sourceAdvId: src.advId, placeId: st.placeId, relation: rel });
+    const k = g.knowledge.learn(m.id, { status, factId, text: factId === null ? words : null, sourceKind: src.kind, sourceNpcId: src.npcId, sourceAdvId: src.advId, placeId: st.placeId, relation: rel, threadId: thread !== null && g.mysteries.hasThread(m.id, thread) ? thread : null });
     note(st, m.id, words);
     made.push(`k${k} for ${m.name}`);
   }

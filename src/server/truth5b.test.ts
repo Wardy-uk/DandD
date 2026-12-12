@@ -128,7 +128,7 @@ describe('the context builder, one section at a time', () => {
       const adv = adventurerLines(h);
       assert.equal(adv[0], 'ADVENTURER');
       assert.match(adv[1], /^Ada, Warrior level 1\. Condition: \d+ of \d+ HP\. Gold: \d+\./);
-      assert.deepEqual(threadLines(), ['OPEN THREADS touching this scene: none yet.']);
+      assert.deepEqual(threadLines(h), ['OPEN THREADS touching this scene: none yet.']);
       assert.deepEqual(rulesLines('brief', false), ['RULES FOR THIS TURN', BREVITY, CANON_RULE]);
       assert.deepEqual(rulesLines('big', true), ['RULES FOR THIS TURN', BIG_MOMENT, HOOK_RULE, CANON_RULE]);
       assert.deepEqual(rulesLines('normal', false), ['RULES FOR THIS TURN', NORMAL_PACE, CANON_RULE]);

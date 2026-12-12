@@ -8,13 +8,13 @@ import { ChartView } from './ChartView.tsx';
 import { MapView } from './MapView.tsx';
 import { Connection } from './net.ts';
 import { ROLE_NAMES, WORLD, WorldStore, direction, errorText, timeAgo } from './store.ts';
-import type { Adventurer, Place } from './store.ts';
+import type { Adventurer, ClockView, Place } from './store.ts';
 import { CreateCharacter, FightEndCard, FightHud, HpBar, RestBar, RestMini, SheetView, ShopView, TradeView } from './panels.tsx';
 import { combatantAt, fightView } from './overlays.ts';
 import { chebyshev } from '../../rules/battlemap.ts';
 import { LeadsList, StoryPanel } from './story.tsx';
 import { ArcsView } from './arcs.tsx';
-import { freshText } from './know.ts';
+import { freshText, worldTimeText } from './know.ts';
 import { KnowledgeView } from './knowledge.tsx';
 import { WhatNowBlock } from './whatnow.tsx';
 import type { ShopTab } from './panels.tsx';
@@ -630,12 +630,28 @@ function Readout({ me, store, wide }: { me: Adventurer | null; store: WorldStore
       ) : (
         <span className="readout-pos">
           {below ? `Below ground: ${store.dungeon?.name ?? 'a dungeon'} (danger ${store.dungeon?.danger ?? 'not known yet'})` : `${me.x}, ${me.y}${settled ? ` · in ${settled.name}${region ? `, ${region.name}` : ''}` : region ? ` · ${underfoot ? `${underfoot}, ${region.name} (danger ${region.danger})` : `${region.name} (${region.theme}, danger ${region.danger})`}` : ''}`}
+          {store.clock ? <WorldTime clock={store.clock} /> : null}
         </span>
       )}
       {!fv && start && !below && wide && settled?.id !== start.id ? <span className="readout-home">{start.name}: {distanceText(me, start)}</span> : null}
       {sheet?.rest && !wide ? <RestMini store={store} /> : null}
       {sheet?.pending && !fv ? <span className="level-banner">Level {sheet.pending.level}: a talent to choose</span> : null}
     </span>
+  );
+}
+
+/** Phase 5c: " · 23:18 · Night" from the shared clock, run locally and redrawn about once a game minute. */
+function WorldTime({ clock }: { clock: ClockView }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 10_000);
+    return () => clearInterval(t);
+  }, []);
+  return (
+    <>
+      {' · '}
+      <b>{worldTimeText(clock, now)}</b>
+    </>
   );
 }
 

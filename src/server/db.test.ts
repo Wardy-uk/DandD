@@ -253,7 +253,7 @@ test('phase 5b: schema 10 migrates a schema 9 database additively (heard leads b
     const tables = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all() as Array<{ name: string }>).map((r) => r.name);
     const count = (t: string): number => Number((db.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get() as { n: number }).n);
     const before = Object.fromEntries(tables.map((t) => [t, count(t)]));
-    assert.equal(migrate(db, clock), MIGRATIONS[MIGRATIONS.length - 1].version);
+    assert.equal(migrate(db, clock, MIGRATIONS.filter((m) => m.version <= 10)), 10);
     assert.equal(schemaVersion(db), 10);
     for (const t of tables) assert.equal(count(t), before[t] + (t === 'schema_version' ? 1 : 0), `${t} kept (nothing dropped or emptied)`);
     // Heard leads: rumours that point at the lead (no copied words), in the order they were heard, times and sources kept.
@@ -283,7 +283,44 @@ test('phase 5b: schema 10 migrates a schema 9 database additively (heard leads b
     assert.deepEqual((db.prepare('SELECT knowledge_seen_at FROM adventurers ORDER BY id').all() as Array<{ knowledge_seen_at: string | null }>).map((r) => r.knowledge_seen_at), [null, null]);
     assert.equal(count('canon_refusals'), 0);
     assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
-    assert.equal(migrate(db, clock), 10, 'idempotent');
+    assert.equal(migrate(db, clock, MIGRATIONS.filter((m) => m.version <= 10)), 10, 'idempotent');
+  } finally {
+    db.close();
+  }
+});
+
+test('phase 5c: schema 11 migrates a schema 10 database additively (the clock epochs on the world row, new empty tables, nullable columns)', () => {
+  const db = openDb(join(dir, 'from10.db'));
+  try {
+    const clock = pinnedClock();
+    assert.equal(migrate(db, clock, MIGRATIONS.filter((m) => m.version <= 10)), 10);
+    const now = clock().toISOString();
+    db.prepare("INSERT INTO world (id, seed, created_at) VALUES (1, 42, ?)").run(now);
+    db.prepare("INSERT INTO players (username, password_hash, created_at) VALUES ('wren', 'x', ?)").run(now);
+    db.prepare("INSERT INTO adventurers (player_id, name, x, y, created_at, last_seen_at) VALUES (1, 'Ada', 0, 0, ?, ?)").run(now, now);
+    db.prepare("INSERT INTO regions (rx, ry, name, theme, danger, named_by, created_at) VALUES (0, 0, 'Ashford', 'meadow', 1, 'template', ?)").run(now);
+    db.prepare("INSERT INTO places (id, rx, ry, kind, name, named_by, x, y, created_at) VALUES ('0_0_p0', 0, 0, 'settlement', 'Brackwell', 'template', 0, 0, ?)").run(now);
+    db.prepare("INSERT INTO npcs (place_id, slot, role, name, named_by, x, y, created_at) VALUES ('0_0_p0', 0, 'smith', 'Hild Wick', 'template', 0, 0, ?)").run(now);
+    db.prepare("INSERT INTO knowledge (adventurer_id, status, text, source_kind, learned_at) VALUES (1, 'suspected', 'The well is bad.', 'hunch', ?)").run(now);
+    const tables = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all() as Array<{ name: string }>).map((r) => r.name);
+    const count = (t: string): number => Number((db.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get() as { n: number }).n);
+    const before = Object.fromEntries(tables.map((t) => [t, count(t)]));
+    assert.equal(migrate(db, clock), 11);
+    for (const t of tables) assert.equal(count(t), before[t] + (t === 'schema_version' ? 1 : 0), `${t} kept`);
+    for (const t of ['mysteries', 'mystery_attempts', 'mystery_threads', 'mystery_progress', 'adventurer_threads', 'mystery_harms']) assert.equal(count(t), 0, `${t} starts empty`);
+    const w = db.prepare('SELECT clock_epoch_at, clock_game_ms FROM world').get() as { clock_epoch_at: string; clock_game_ms: number };
+    assert.match(w.clock_epoch_at, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/);
+    assert.equal(Number(w.clock_game_ms), 8 * 3_600_000, 'day 1, 08:00');
+    const k = db.prepare('SELECT thread_id, via FROM knowledge').get() as { thread_id: number | null; via: string | null };
+    assert.deepEqual([k.thread_id, k.via], [null, null]);
+    const n = db.prepare('SELECT missing_since, missing_mystery, mystery_id FROM npcs').get() as Record<string, unknown>;
+    assert.deepEqual(Object.values(n), [null, null, null]);
+    // The new CHECKs hold, NULL cases included.
+    assert.throws(() => db.prepare("UPDATE knowledge SET via = 'dream'").run());
+    assert.throws(() => db.prepare("INSERT INTO mystery_harms (mystery_id, step_idx, kind) VALUES (1, 0, 'npc_missing')").run(), 'neither applied nor skipped');
+    assert.throws(() => db.prepare("INSERT INTO mysteries (rx, ry, place_id, status, seeded_at, seed) VALUES (0, 0, '0_0_p0', 'resolved', ?, '{}')").run(now), 'resolved needs a time');
+    assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+    assert.equal(migrate(db, clock), 11, 'idempotent');
   } finally {
     db.close();
   }

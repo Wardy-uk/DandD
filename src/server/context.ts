@@ -17,6 +17,7 @@
 import { bandBrief } from '../ai/bands.ts';
 import { BIG_MOMENT, BREVITY, NORMAL_PACE } from '../ai/prompts.ts';
 import { maxHp } from '../rules/character.ts';
+import { PHASE_LIGHT, clockText, phaseOf } from '../rules/clock.ts';
 import { FACTION_DEFS, standingTier } from '../rules/factions.ts';
 import { CALLING_DEFS } from '../rules/talents.ts';
 import { tilesBetween, whereText } from '../world/bearing.ts';
@@ -65,7 +66,7 @@ export function here(g: Game, a: Adv): Here {
   const local = g.localPlace(a);
   const town = g.settlementAt(a);
   const people = local ? g.npcs.ensure(local.id) : [];
-  const present = [...people.filter((n) => n.alive), ...g.dm.roadFolkNpcs(a)];
+  const present = [...people.filter((n) => n.alive && !n.missing), ...g.dm.roadFolkNpcs(a)];
   const news = town ? (g.living.newsAt(town.id, now)?.lines ?? []) : [];
   const factionIds = dPlace === null ? g.factions.inRegion(regionOfTile(a.x), regionOfTile(a.y)).map((f) => f.id) : [];
   return { g, a, now, dPlace, local, town, people, present, news, factionIds };
@@ -128,7 +129,7 @@ export function adventurerLines(h: Here): string[] {
 
 export function sceneLines(h: Here, members: readonly Adv[], npcId: number | null): string[] {
   const { g, a, now, local, town } = h;
-  const out: string[] = ['HERE AND NOW'];
+  const out: string[] = ['HERE AND NOW', timeLine(g, now)];
   if (h.dPlace !== null) {
     const d = g.dungeons.get(h.dPlace);
     out.push(`Where: below ground in ${g.discoveredPlaces().find((p) => p.id === h.dPlace)?.name ?? 'a dungeon'} (danger ${d?.danger ?? '?'}).`);
@@ -153,10 +154,16 @@ export function sceneLines(h: Here, members: readonly Adv[], npcId: number | nul
     for (const n of list) out.push(`- ${n.id} | ${n.name} | ${npcLabel(n)} | ${whereIs(n)} | ${n.traits.manner ?? '-'} | ${n.traits.wants ?? '-'} | ${g.npcs.relation(n.id, a.id).disposition}`);
   };
   const dead = h.people.filter((n) => !n.alive);
+  // Phase 5c: the missing are gone from here (a mystery's harm): listed, never present.
+  const missing = h.people.filter((n) => n.alive && n.missing);
+  const missingLine = (): void => {
+    if (missing.length) out.push(`Missing from here (GONE: never present, never speaking): ${missing.map((n) => `${n.name} the ${npcLabel(n)}`).join('; ')}.`);
+  };
   if (local && !town) {
     out.push(`At ${local.name} (a ${local.kind}, id ${local.id}).`);
-    if (h.people.some((x) => x.alive)) table(h.people.filter((x) => x.alive));
+    if (h.people.some((x) => x.alive && !x.missing)) table(h.people.filter((x) => x.alive && !x.missing));
     if (dead.length) out.push(`The dead, remembered here (DEAD: never present, never speaking): ${dead.map((n) => `${n.name} the ${npcLabel(n)}`).join('; ')}.`);
+    missingLine();
   }
   // Road folk beside the adventurer: the ones they hailed can be talked to (an NPC id is made only on a hail).
   if (a.plane === WORLD) {
@@ -179,13 +186,14 @@ export function sceneLines(h: Here, members: readonly Adv[], npcId: number | nul
   if (town) {
     const wanted = g.npcs.wantedAt(a.id, town.id);
     out.push(`In the ${town.kind} of ${town.name} (id ${town.id}).${wanted ? ` WANTED HERE: bounty ${wanted.bounty} gold. Nobody will trade; guards are hostile.` : ''}`);
-    table(h.people.filter((x) => x.alive));
+    table(h.people.filter((x) => x.alive && !x.missing));
     if (dead.length) out.push(`The dead, remembered here (DEAD: never present, never speaking): ${dead.map((n) => `${n.name} the ${npcLabel(n)}, killed ${n.diedAt ? ago(n.diedAt, now) : 'once'}`).join('; ')}.`);
+    missingLine();
     const services = g.servicesAt(town);
     const shut = g.living.shutReason(town.id);
     const counters = (['shop', 'healer', 'forge', 'board'] as const).map((svc) => {
       if (!services.includes(svc)) return `${svc} none here`;
-      if (shut) return `${svc} shut (burnt)`;
+      if (shut) return `${svc} shut`;
       const r = g.npcs.service(town.id, svc);
       return `${svc} ${r.ok ? `open (${r.npc.name})` : 'shut'}`;
     });
@@ -211,10 +219,17 @@ export function sceneLines(h: Here, members: readonly Adv[], npcId: number | nul
   out.push(others.length ? `Others at the table (they hear everything): ${others.map((o) => `${o.name}${o.char ? ` (${CALLING_DEFS[o.char.calling].name} ${o.char.level}, ${o.hp}/${maxHp(o.char)} HP)` : ''}`).join(', ')}.` : 'Nobody else is with them.');
   if (npcId !== null) {
     const n = g.npcs.get(npcId);
-    const isHere = n && n.alive && (n.placeId === null ? g.life.npcPosition(n.id) !== null : local !== null && n.placeId === local.id);
+    const isHere = n && n.alive && !n.missing && (n.placeId === null ? g.life.npcPosition(n.id) !== null : local !== null && n.placeId === local.id);
     if (n && isHere) out.push(`The player is addressing ${n.name} (id ${n.id}) directly.`);
   }
   return out;
+}
+
+/** Phase 5c: the world clock, from the engine (the DM never invents the time). */
+export function timeLine(g: Game, now: number): string {
+  const t = g.gameNow(now);
+  const phase = phaseOf(t);
+  return `World time: ${clockText(t)}, ${phase} (${PHASE_LIGHT[phase]}).`;
 }
 
 /** The factions of the region the adventurer stands in, and this adventurer's standing with each. */
@@ -293,10 +308,43 @@ function beliefMeta(h: Here, b: Belief, lead: ReturnType<Game['dm']['leadsOf']>[
 }
 
 // ---------------------------------------------------------------------------
-// 6. Open threads touching this scene (5c fills it).
+// 6. Open threads touching this scene (phase 5c): this adventurer's own, with
+// counts of their own rows only; and STAGE REVEALED when the engine moved
+// them on (the facts themselves are in SECRET DM FACTS, through the gate).
 
-export function threadLines(): string[] {
-  return ['OPEN THREADS touching this scene: none yet.'];
+export function threadLines(h: Here, revealed: ReadonlyArray<{ mysteryId: number; stage: number }> = []): string[] {
+  const list = h.g.mysteries.sceneThreads(h.a, h.local?.id ?? h.dPlace, h.present.map((n) => n.id));
+  const out = list.length
+    ? [
+        'OPEN THREADS touching this scene (t id | their question | what they have so far; note_knowledge with thread):',
+        ...list.map((t) => `- t${t.id} | ${flat(t.question)} | ${t.answered ? 'answered' : `${t.found} found, ${t.guesses} guessed, ${t.nowhere} ruled out`}`),
+      ]
+    : ['OPEN THREADS touching this scene: none yet.'];
+  if (revealed.length) {
+    const ids = new Set(revealed.map((r) => `${r.mysteryId}:${r.stage}`));
+    const fresh = h.g.knowledge.secretsFor(h.a, subjectsOf(h)).filter((f) => f.mysteryId !== null && ids.has(`${f.mysteryId}:${f.stage}`));
+    out.push(`STAGE REVEALED (the engine: they have come to understand more; this is a big moment). Newly open to them in SECRET DM FACTS: ${fresh.length ? fresh.map((f) => `f${f.id}`).join(', ') : 'nothing more here'}. Let one surface through the scene; never all at once.`);
+  }
+  return out;
+}
+
+/** Phase 5c: the reveal for the rest of a turn already running (its scene was built before the stage was reached). */
+export function revealLines(g: Game, a: Adv, revealed: ReadonlyArray<{ mysteryId: number; stage: number }>): string[] {
+  const h = here(g, a);
+  const ids = new Set(revealed.map((r) => `${r.mysteryId}:${r.stage}`));
+  const fresh = g.knowledge.secretsFor(a, subjectsOf(h)).filter((f) => f.mysteryId !== null && ids.has(`${f.mysteryId}:${f.stage}`));
+  return [`STAGE REVEALED (the engine, just now: they have come to understand more; this is a big moment). Newly open SECRET DM FACTS (never say them outright; let one surface):`, ...fresh.map((f) => factLine(h, f))];
+}
+
+/** Phase 5c: a mystery's hook, for the arrival that is first contact: only when every one at the table has reached it (the gate). */
+export function hookLines(g: Game, table: readonly Adv[], mysteryId: number | null, subjects: readonly Subject[]): { lines: string[]; factId: number | null } {
+  const id = mysteryId === null ? null : g.mysteries.hookFact(mysteryId);
+  const f = id === null ? null : g.knowledge.fact(id);
+  if (!f) return { lines: [], factId: null };
+  const subject = { kind: f.subjectKind, ref: f.subjectRef };
+  const all = [...subjects, subject];
+  if (!table.every((m) => g.knowledge.secretsFor(m, all).some((x) => x.id === f.id))) return { lines: [], factId: null };
+  return { lines: [`MYSTERY HOOK (it happens now, as they arrive: show it, explain nothing, answer nothing): ${flat(f.text)}`], factId: f.id };
 }
 
 // ---------------------------------------------------------------------------
@@ -341,6 +389,8 @@ export function subjectsOf(h: Here, arcsOf: readonly Adv[] = [h.a]): Subject[] {
   if (place) add({ kind: 'place', ref: place });
   for (const f of h.factionIds) add({ kind: 'faction', ref: f });
   for (const m of arcsOf) for (const id of h.g.arcs.idsFor(m.id)) add({ kind: 'arc', ref: String(id) });
+  // Phase 5c: the threads of a mystery this scene touches (its settlement, or a thread's place or person here).
+  for (const s of h.g.mysteries.threadSubjects(place ?? null, h.present.map((n) => n.id))) add(s);
   return out;
 }
 
@@ -430,6 +480,8 @@ export interface SceneOptions {
   npcId: number | null;
   pace: Pace;
   hook: boolean;
+  /** Phase 5c: mystery stages the engine just moved this adventurer to. */
+  revealed?: ReadonlyArray<{ mysteryId: number; stage: number }>;
 }
 
 /** One adventurer's private scene for a DM turn: only what this adventurer may know, plus canon and this scene's secrets. */
@@ -443,7 +495,7 @@ export function buildScene(g: Game, a: Adv, o: SceneOptions): string {
     ...sceneLines(h, o.members, o.npcId),
     ...peopleLines(h),
     ...knowledgeLines(h),
-    ...threadLines(),
+    ...threadLines(h, o.revealed ?? []),
     ...recentLines(h),
     ...canonLines(h, subjects),
     ...secretLines(h, g.knowledge.secretsFor(a, subjects)),
@@ -459,17 +511,17 @@ export function buildScene(g: Game, a: Adv, o: SceneOptions): string {
  * adventurer's pack, beliefs, heard leads, what NPCs remember of them, or
  * whether they are wanted.
  */
-export function buildPublicScene(g: Game, a: Adv, members: readonly Adv[], pace: Pace): string {
+export function buildPublicScene(g: Game, a: Adv, members: readonly Adv[], pace: Pace, hookMystery: number | null = null): string {
   const h = here(g, a);
   const table = members.length ? members : [a];
-  const out: string[] = ['SCENE (public: what everyone here can see)', ...toneLines(h)];
+  const out: string[] = ['SCENE (public: what everyone here can see)', ...toneLines(h), timeLine(g, h.now)];
   if (h.dPlace !== null) {
     out.push(`Where: below ground in ${g.discoveredPlaces().find((p) => p.id === h.dPlace)?.name ?? 'a dungeon'}.`);
   } else {
     const inside = g.dm.insideLine(a);
     if (inside) out.push(inside);
     out.push(`${g.dm.terrainSummary(a)}.`);
-    if (h.town) out.push(`In ${h.town.name}. People about: ${h.people.filter((n) => n.alive).map((n) => `${n.name} the ${ROLE_LABEL[n.role]}`).join(', ')}.`);
+    if (h.town) out.push(`In ${h.town.name}. People about: ${h.people.filter((n) => n.alive && !n.missing).map((n) => `${n.name} the ${ROLE_LABEL[n.role]}`).join(', ')}.`);
   }
   const look = (m: Adv): string => {
     if (!m.char || m.hp === null) return m.name;
@@ -486,8 +538,11 @@ export function buildPublicScene(g: Game, a: Adv, members: readonly Adv[], pace:
   // Canon and secrets for the place and its people only (no one adventurer's arcs).
   const subjects = subjectsOf(h, []).filter((s) => s.kind !== 'faction');
   out.push(...canonLines(h, subjects));
+  // Phase 5c: the hook of a mystery this arrival is first contact with (fenced, gated like every secret).
+  const hook = hookLines(g, table, hookMystery, subjects);
   const sets = table.map((m) => new Set(g.knowledge.secretsFor(m, subjects).map((f) => f.id)));
-  out.push(...secretLines(h, g.knowledge.secretsFor(a, subjects).filter((f) => sets.every((s) => s.has(f.id)))));
+  out.push(...secretLines(h, g.knowledge.secretsFor(a, subjects).filter((f) => f.id !== hook.factId && sets.every((s) => s.has(f.id)))));
+  out.push(...hook.lines);
   out.push(paceLine(pace));
   return out.join('\n');
 }
