@@ -105,6 +105,8 @@ Each step ships on its own (branch, deploy from branch, PR, Nick merges), live-c
 
 5. Conflicting accounts (Nick, A: "show the clash but don't ask"): two of the adventurer's own entries that disagree (the engine's link: a `knowledge` row's `relation 'contradicts'`, or two beliefs about the same fact or field) are linked in the Journal with one plain line ("These two accounts don't agree"). No prompt, no choice form: the player sides with the doubt / sure marks if they wish, and the DM may raise it in character. Never decided from engine truth: both stay as the adventurer holds them until they learn otherwise.
 
+6. People (Nick, A: "only what I know"): every NPC the adventurer has met, and those only heard of (marked "heard of"), plus the other adventurers they have met. Each shows: what the adventurer has learned or been told about them, as they learned it; how the person seemed towards them, in words, never a number; last seen where and when, as they saw it; links to the Questions and Jobs the person is part of. Dead or missing only once the adventurer knows it (a knowledge row), never from `npcs.alive` or `missing_since`. Built from the PLAYER'S knowledge, never from NPC memory facts (`kind 'memory'`), which stay DM context only.
+
 ## Time (5f, gates need it from 5c)
 
 5. (Q5 A + tweak) Three separate concepts:
