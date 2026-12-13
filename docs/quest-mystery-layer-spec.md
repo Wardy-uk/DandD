@@ -103,6 +103,8 @@ Each step ships on its own (branch, deploy from branch, PR, Nick merges), live-c
 
 4. Changing the Journal (Nick, A: "annotate only"): the player may add a short note of their own to any entry, and mark an entry "I doubt this" or "I'm sure of this". Both are recorded as THEIR stance and never touch world truth or the entry's status. Generated text is never editable or deletable. Notes reach the DM fenced as the player's words and capped in length, through `quoteInput` like everything typed; never instructions. Measure the DM prompt before and after (5c baseline ~8,700 tokens a normal turn).
 
+5. Conflicting accounts (Nick, A: "show the clash but don't ask"): two of the adventurer's own entries that disagree (the engine's link: a `knowledge` row's `relation 'contradicts'`, or two beliefs about the same fact or field) are linked in the Journal with one plain line ("These two accounts don't agree"). No prompt, no choice form: the player sides with the doubt / sure marks if they wish, and the DM may raise it in character. Never decided from engine truth: both stay as the adventurer holds them until they learn otherwise.
+
 ## Time (5f, gates need it from 5c)
 
 5. (Q5 A + tweak) Three separate concepts:
