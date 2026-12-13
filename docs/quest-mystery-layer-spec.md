@@ -101,6 +101,8 @@ Each step ships on its own (branch, deploy from branch, PR, Nick merges), live-c
 
 3. The Journal (Nick, A: "over the map"): one Journal replaces What you know, the Arcs panel and the "Places, leads and adventurers" fold. Six tabs, Questions first: Questions (5c's Open questions, every rule of 5c decision 4 kept), Jobs (what Arcs shows today), People (other adventurers met go here too), Places (with leads), Things, Notes (5b's status groups). Each tab shows its own count of new entries; the Journal button's badge is their sum. Desktop: it opens OVER THE MAP COLUMN, under the status band, and the chat stays visible beside it (read a clue and type to the DM at once); closing it brings the map back. Phone: a full-screen sheet with the same tabs; Back returns to the chat.
 
+4. Changing the Journal (Nick, A: "annotate only"): the player may add a short note of their own to any entry, and mark an entry "I doubt this" or "I'm sure of this". Both are recorded as THEIR stance and never touch world truth or the entry's status. Generated text is never editable or deletable. Notes reach the DM fenced as the player's words and capped in length, through `quoteInput` like everything typed; never instructions. Measure the DM prompt before and after (5c baseline ~8,700 tokens a normal turn).
+
 ## Time (5f, gates need it from 5c)
 
 5. (Q5 A + tweak) Three separate concepts:
